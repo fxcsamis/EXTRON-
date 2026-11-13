@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en" style="background:transparent">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puddle avatar</title>
+<style>
+  html, body { height:100%; margin:0; }
+  body { display:flex; align-items:center; justify-content:center; background:transparent; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; touch-action:manipulation; }
+  #root { display:flex; flex-direction:column; align-items:center; gap:16px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="module">
+  // Real mouse hover ko library tak jaane se rokte hain (isTrusted = asli input).
+  // Sirf hamare banaye hue (synthetic) move events pass honge.
+  for (const t of ["pointermove", "mousemove", "mouseover", "touchmove"])
+    window.addEventListener(t, e => { if (e.isTrusted) e.stopImmediatePropagation(); }, true);
+
+  // Tap hone par: pehle usi point par ek synthetic pointermove bhejo,
+  // phir asli tap library tak jaata hai. Isse library khud accurately
+  // tap ki taraf dekhti hai aur ghost par tap karne se hop bhi karta hai.
+  window.addEventListener("pointerdown", e => {
+    if (!e.isTrusted) return;
+    window.dispatchEvent(new PointerEvent("pointermove", {
+      clientX: e.clientX, clientY: e.clientY,
+      pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: true,
+      bubbles: true, cancelable: true
+    }));
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    if (el) el.dispatchEvent(new PointerEvent("pointermove", {
+      clientX: e.clientX, clientY: e.clientY,
+      pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: true,
+      bubbles: true, cancelable: true
+    }));
+  }, true);
+
+  // Offline fallback: if the avatar library cannot be downloaded (no internet / VPN blocks esm.sh), draw a simple built-in avatar instead of an error text.
+  function renderFallback(root, type) {
+    const colors = {alien:"#7ddc6b",blob:"#ff9ec7",cat:"#ffb347",circle:"#6cc4ff",cloud:"#cfe8ff",droid:"#9aa7b5",drop:"#4db8ff",flower:"#ff8fb1",ghost:"#e6e0ff",hexagon:"#b79cff",mech:"#8c98a8",pebble:"#b8a58f",pill:"#ff7a7a",puddle:"#6fd3c4",square:"#ffd166",star:"#ffe14d",triangle:"#ff9a62"};
+    const c = colors[type] || "#b79cff";
+    root.innerHTML = '<svg width="64" height="64" viewBox="0 0 64 64" style="animation:bob 2.4s ease-in-out infinite"><style>@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}</style><rect x="6" y="8" width="52" height="48" rx="22" fill="' + c + '"/><circle cx="23" cy="30" r="4" fill="#222"/><circle cx="41" cy="30" r="4" fill="#222"/><path d="M24 42 Q32 49 40 42" stroke="#222" stroke-width="3" fill="none" stroke-linecap="round"/></svg>';
+  }
+
+  try {
+    const React = (await import("https://esm.sh/react@18.3.1")).default;
+    const { createRoot } = await import("https://esm.sh/react-dom@18.3.1/client?deps=react@18.3.1");
+    const { BotAvatar } = await import("https://esm.sh/bot-avatars?deps=react@18.3.1,react-dom@18.3.1");
+    const { createElement: h } = React;
+
+    createRoot(document.getElementById("root")).render(
+      h(BotAvatar, { type: "puddle", face: "mouth", size: 64, shading: "fabric", interactive: true })
+    );
+  } catch (e) {
+    renderFallback(document.getElementById("root"), "puddle");
+  }
+</script>
+</body>
+</html>

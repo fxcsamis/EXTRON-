@@ -1,0 +1,6 @@
+{
+  "name": "ARKITAK",
+  "description": "On-device AI voice assistant with offline wake word, camera vision, live GPS location, and system automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

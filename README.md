@@ -1,11 +1,51 @@
-<div align="center">
+# ARKITAK
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+An Android voice assistant (Kotlin + Gemini Live) with offline wake word, accessibility automation,
+screen sharing and live GPS location. **Made by Shanto.**
 
-  <h1>Built with AI Studio</h2>
+## Credits (required by the license)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+ARKITAK is a customized version of the open-source **JARVIS** project by **Tech GPTx**
+(https://github.com/techgptx/Playlist), used under the TAMCL v1.0 license. See [LICENSE](LICENSE).
+Keep this credit and the LICENSE file in every copy or fork, as the license requires.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Project
 
-</div>
+- Module: `app` | Application ID: `com.arkitak.assistant` | Version 2.0.0 (code 200)
+- Min Android 8.0 (API 26), compile/target SDK 34
+- Add your own Gemini API key in the app Settings, then grant the permissions it asks for.
+
+## Build
+
+```bash
+./gradlew :app:assembleDebug      # debug APK
+./gradlew :app:assembleRelease    # release APK (debug-signed unless you set the keystore below)
+```
+
+Optional release signing (set as Gradle properties or environment variables, never commit them):
+`ARKITAK_RELEASE_STORE_FILE`, `ARKITAK_RELEASE_STORE_PASSWORD`, `ARKITAK_RELEASE_KEY_ALIAS`, `ARKITAK_RELEASE_KEY_PASSWORD`.
+
+## Location
+
+"Where am I?" calls the `get_current_location` tool: it reads the phone's own GPS / network location
+(never the IP address, so VPN or proxy does not change it), speaks the address, and never opens a map.
+Weather on Home uses the same location code with timeouts, and works with approximate-only permission.
+
+## Memory and nicknames
+
+- Memory and learned settings are copied to the SD card / phone storage (folder `ARKITAK-Memory`, needs "All files access") and restored automatically after a reinstall.
+- Song/file nicknames: say "call this song Barsat", then "Barsat play koro". See `FIXES_CHAT_LLM_CALL_VOICE.md`.
+
+## Features added in v2
+
+- Start-up permission screen (asks again until Microphone, Location and Notifications are allowed).
+- Phone scan: hardware, Android version, installed apps and versions, root status; rescans on app install/removal.
+- Control panel toggles (Wi-Fi, Bluetooth, mobile data, location): silent on rooted phones, quick-settings tiles otherwise.
+- Voice-taught tasks (`save_learned_task`) that are repeated exactly later.
+- Test Mode (DebugTestActivity; the red TEST bubble was removed from the main screen) runs self-tests and live prompt tests with timings and failures.
+- The assistant addresses the user as "My King".
+
+## Wake word
+
+Say "Hey Ark it tack" (spoken as ARKITAK). The offline recognizer has no real word "arkitak", so it
+listens for that sound-alike phrase; the old wake phrases still work as a fallback.

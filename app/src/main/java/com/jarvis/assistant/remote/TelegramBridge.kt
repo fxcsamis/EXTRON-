@@ -1,0 +1,1022 @@
+package com.jarvis.assistant.remote
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.Settings
+import android.util.Log
+import com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService
+import com.jarvis.assistant.chat.ChatLlm
+import com.jarvis.assistant.offline.OfflineCommands
+import com.jarvis.assistant.offline.OfflineMode
+import com.jarvis.assistant.shizuku.ShizukuGrant
+import com.jarvis.assistant.shizuku.ShizukuManager
+import com.jarvis.assistant.util.PermissionHelper
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Telegram Bot API transport & two-LLM router for ARKITAK:
+ * 1. Long-polls Telegram (`getUpdates` for `message` and `callback_query`), deduplicating by `update_id`.
+ * 2. Allows task/command execution ONLY from the linked allowlisted owner `chatId`.
+ * 3. Keeps casual chat inside [ChatLlm] (never waking the voice app or interrupting a live voice session).
+ * 4. Routes delegated device tasks through [TelegramRouter.routeTelegramRequest], handles accessibility
+ *    preflight (`YES`/`NO`), per-task sensitive tool `YES`/`NO` confirmations, and live-voice queuing.
+ */
+object TelegramBridge {
+
+    private const val TAG = "TelegramBridge"
+    private const val API = "https://api.telegram.org"
+    private const val STATE_PREFS = "arkitak_telegram_bridge"
+    private const val K_OFFSET = "update_offset"
+    private const val MAX_TEXT = 4000 // Telegram's hard limit is 4096 characters per message
+
+    const val A11Y_PROMPT_TEXT =
+        "To do this, ARKITAK needs the Accessibility permission so it can read the screen and tap for you. Reply YES to turn it on, NO to cancel."
+
+    enum class State { STOPPED, STARTING, RUNNING, ERROR }
+
+    data class SendResult(val ok: Boolean, val error: String?, val messageId: Long = 0L)
+
+    private class PendingA11yPrompt(val chatId: String, val task: String, val askedAt: Long)
+    private class PendingSensitiveConfirm(
+        val id: String,
+        val chatId: String,
+        val toolName: String,
+        val argsSummary: String,
+        val deferred: CompletableDeferred<Boolean>,
+        val askedAt: Long
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var job: Job? = null
+    @Volatile private var worker: Job? = null
+
+    private val work = Channel<JSONObject>(Channel.UNLIMITED)
+    private val deduper = UpdateIdDeduper(maxEntries = 512)
+    private val confirmSeq = AtomicLong(1L)
+
+    @Volatile private var state = State.STOPPED
+    @Volatile private var detail = "not started"
+    @Volatile private var lastPollAt = 0L
+    @Volatile private var lastReplyAt = 0L
+    @Volatile private var lastSendError: String? = null
+    @Volatile private var handled = 0
+
+    private val histories = HashMap<String, MutableList<Pair<String, String>>>()
+
+    private class PendingOnline(val task: String, val remainingAtPause: Long, val askedAt: Long)
+    private val pendingOnline = HashMap<String, PendingOnline>()
+    private val pendingA11y = ConcurrentHashMap<String, PendingA11yPrompt>()
+    private val pendingSensitive = ConcurrentHashMap<String, PendingSensitiveConfirm>()
+    private val latestSensitiveByChat = ConcurrentHashMap<String, String>()
+
+    private val YES_WORDS = setOf(
+        "yes", "ya", "yeah", "yep", "ok", "okay", "sure", "go", "go online", "online",
+        "hae", "ha", "hya", "hyan", "হ্যাঁ", "হা", "হ্যা", "করো", "কর", "অনলাইন"
+    )
+    private val NO_WORDS = setOf("no", "na", "nah", "nope", "cancel", "না", "নাহ", "বাতিল")
+    private val lastStartHint = HashMap<String, Long>()
+
+    private val pollHttp by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+    private val sendHttp by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun store(ctx: Context) = ctx.applicationContext.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+
+    fun resetOffset(ctx: Context) {
+        store(ctx).edit().remove(K_OFFSET).apply()
+    }
+
+    private fun set(s: State, d: String) {
+        state = s
+        detail = TelegramRouter.redactBotToken(d)
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    @Synchronized
+    fun start(ctx: Context) {
+        val app = ctx.applicationContext
+        if (!TelegramRemote.isLinked(app) || !TelegramRemote.isEnabled(app)) {
+            stop()
+            return
+        }
+        if (job?.isActive == true) return
+        set(State.STARTING, "connecting to Telegram")
+        TelegramAgent.attach(app)
+        ensureWorker(app)
+        job = scope.launch { runLoop(app) }
+    }
+
+    @Synchronized
+    private fun ensureWorker(app: Context) {
+        if (worker?.isActive == true) return
+        TelegramAgent.attach(app)
+        worker = scope.launch { for (u in work) runHandler(app, u) }
+    }
+
+    @Synchronized
+    fun stop() {
+        job?.cancel()
+        job = null
+        worker?.cancel()
+        worker = null
+        clearPendingConfirmations()
+        TelegramAgent.detach()
+        set(State.STOPPED, "stopped")
+    }
+
+    @Synchronized
+    fun restart(ctx: Context) {
+        stop()
+        start(ctx)
+    }
+
+    fun statusText(ctx: Context): String {
+        val app = ctx.applicationContext
+        if (!TelegramRemote.isLinked(app)) return "Not linked: bot token and chat id are both needed."
+        if (!TelegramRemote.isEnabled(app)) return "Linked, but the remote is OFF."
+        val ago = if (lastPollAt > 0) "${(System.currentTimeMillis() - lastPollAt) / 1000}s ago" else "never"
+        val base = when (state) {
+            State.RUNNING -> "Connected. Listening for Telegram messages (last check $ago, $handled handled)."
+            State.STARTING -> "Connecting to Telegram..."
+            State.ERROR -> "NOT WORKING: ${TelegramRouter.redactBotToken(detail)}"
+            State.STOPPED -> "Enabled, but the listener is not running yet."
+        }
+        val sendErr = lastSendError?.let { TelegramRouter.redactBotToken(it) }
+        return if (sendErr != null && state != State.ERROR) "$base Last reply FAILED: $sendErr" else base
+    }
+
+    // ------------------------------------------------------------------ polling loop
+
+    private suspend fun runLoop(app: Context) {
+        var backoff = 2_000L
+        while (currentCoroutineContext().isActive) {
+            val token = TelegramRemote.token(app)
+            val chat = TelegramRemote.chatId(app)
+            if (token.isBlank() || chat.isBlank() || !TelegramRemote.isEnabled(app)) {
+                set(State.STOPPED, "remote is off or not linked")
+                return
+            }
+            try {
+                val offset = store(app).getLong(K_OFFSET, 0L)
+                val url = "$API/bot$token/getUpdates".toHttpUrl().newBuilder()
+                    .addQueryParameter("timeout", "25")
+                    .addQueryParameter("offset", offset.toString())
+                    .addQueryParameter("allowed_updates", "[\"message\",\"callback_query\"]")
+                    .build()
+                pollHttp.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    val json = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+                    when {
+                        resp.isSuccessful && json.optBoolean("ok") -> {
+                            lastPollAt = System.currentTimeMillis()
+                            set(State.RUNNING, "listening")
+                            backoff = 2_000L
+                            val results = json.optJSONArray("result") ?: JSONArray()
+                            for (i in 0 until results.length()) {
+                                val u = results.optJSONObject(i) ?: continue
+                                store(app).edit().putLong(K_OFFSET, u.optLong("update_id") + 1).apply()
+                                dispatch(app, u)
+                            }
+                        }
+                        resp.code == 401 -> {
+                            set(State.ERROR, "Telegram rejected the bot token (401 Unauthorized). Copy the token again from @BotFather.")
+                            return
+                        }
+                        resp.code == 409 -> {
+                            val desc = TelegramRouter.redactBotToken(json.optString("description"))
+                            if (desc.contains("webhook", ignoreCase = true)) {
+                                val del = deleteWebhook(token)
+                                set(State.ERROR, if (del) "A webhook was set on the bot; removed it, retrying." else "A webhook is set on the bot and could not be removed: $desc")
+                            } else {
+                                set(State.ERROR, "Another program is already reading this bot's messages (409 Conflict). Stop the other copy: $desc")
+                            }
+                            delay(10_000L)
+                        }
+                        resp.code == 429 -> {
+                            val wait = json.optJSONObject("parameters")?.optLong("retry_after", 5L) ?: 5L
+                            set(State.ERROR, "Telegram says too many requests; waiting ${wait}s")
+                            delay((wait + 1) * 1_000L)
+                        }
+                        else -> {
+                            set(State.ERROR, "Telegram answered HTTP ${resp.code}: ${json.optString("description").take(120)}")
+                            delay(backoff)
+                            backoff = (backoff * 2).coerceAtMost(60_000L)
+                        }
+                    }
+                }
+            } catch (e: IOException) {
+                set(State.ERROR, "No connection to Telegram (${TelegramRouter.redactBotToken(e.message)?.take(80) ?: e.javaClass.simpleName}). Retrying.")
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(60_000L)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val safeMsg = TelegramRouter.redactBotToken(e.message)
+                Log.w(TAG, "poll error: $safeMsg")
+                set(State.ERROR, "Unexpected error: ${safeMsg.take(100)}")
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(60_000L)
+            }
+        }
+    }
+
+    private fun deleteWebhook(token: String): Boolean = try {
+        val req = Request.Builder().url("$API/bot$token/deleteWebhook").post(FormBody.Builder().build()).build()
+        sendHttp.newCall(req).execute().use { it.isSuccessful }
+    } catch (_: Exception) {
+        false
+    }
+
+    // ------------------------------------------------------------------ update ingestion & deduping
+
+    /** Injects a synthetic or debug Telegram update JSON object through the same deduplication & routing path. */
+    fun injectUpdate(ctx: Context, update: JSONObject): Boolean {
+        val app = ctx.applicationContext
+        if (update.has("update_id")) {
+            val uid = update.optLong("update_id")
+            if (deduper.markAndCheckDuplicate(uid)) {
+                Log.i(TAG, "Ignored duplicate injected update_id=$uid")
+                return false
+            }
+        }
+        ensureWorker(app)
+        dispatchInternal(app, update)
+        return true
+    }
+
+    private fun dispatch(app: Context, update: JSONObject) {
+        if (update.has("update_id")) {
+            val uid = update.optLong("update_id")
+            if (deduper.markAndCheckDuplicate(uid)) {
+                Log.d(TAG, "Ignored duplicate update_id=$uid")
+                return
+            }
+        }
+        dispatchInternal(app, update)
+    }
+
+    private fun dispatchInternal(app: Context, update: JSONObject) {
+        if (update.has("callback_query")) {
+            scope.launch { runHandler(app, update) }
+            return
+        }
+        val msg = update.optJSONObject("message")
+        val chatId = msg?.optJSONObject("chat")?.optLong("id")?.toString().orEmpty()
+        val text = msg?.optString("text").orEmpty().trim()
+        val pendingYesNo = hasPendingConfirmation(chatId) && SensitiveRemoteToolPolicy.parseDecision(text) != null
+        if (pendingYesNo || TelegramAgent.isInstant(normalizeCommand(text))) {
+            scope.launch { runHandler(app, update) }
+        } else {
+            ensureWorker(app)
+            work.trySend(update)
+        }
+    }
+
+    private fun hasPendingConfirmation(chatId: String): Boolean {
+        if (chatId.isBlank()) return false
+        return pendingSensitive.values.any { it.chatId == chatId } || pendingA11y.containsKey(chatId)
+    }
+
+    private suspend fun runHandler(app: Context, update: JSONObject) {
+        try {
+            handleUpdate(app, TelegramRemote.token(app), TelegramRemote.chatId(app), update)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "update failed: ${TelegramRouter.redactBotToken(e.message)}")
+        }
+    }
+
+    private suspend fun handleUpdate(app: Context, token: String, savedChat: String, update: JSONObject) {
+        update.optJSONObject("callback_query")?.let { cb ->
+            handleCallbackQuery(app, token, savedChat, cb)
+            return
+        }
+
+        val msg = update.optJSONObject("message") ?: return
+        val chatId = msg.optJSONObject("chat")?.optLong("id")?.toString() ?: return
+        val text = msg.optString("text").trim()
+
+        if (savedChat.isBlank() || chatId != savedChat.trim()) {
+            // Sender is NOT on the allowlist: never start any agent task or mutate device state.
+            if (text.startsWith("/start") || text.startsWith("/id")) {
+                val now = System.currentTimeMillis()
+                if (now - (lastStartHint[chatId] ?: 0L) > 60_000L) {
+                    lastStartHint[chatId] = now
+                    sendMessage(token, chatId, "ARKITAK: this chat is not linked. Your chat id is $chatId. Enter it in ARKITAK > Telegram Remote to link it.")
+                }
+            } else {
+                Log.w(TAG, "ignored a message from an unlinked chat")
+            }
+            return
+        }
+
+        handled++
+        if (text.isEmpty()) {
+            reply(app, token, chatId, "ARKITAK can read text messages only. Send a text command, or /help.")
+            return
+        }
+
+        // Handle pending explicit YES / NO confirmations immediately without starting a second LLM turn.
+        resolvePendingConfirmationText(app, token, chatId, text)?.let { confirmationReply ->
+            reply(app, token, chatId, confirmationReply)
+            return
+        }
+
+        val command = normalizeCommand(text)
+        if (TelegramAgent.isInstant(command)) {
+            reply(app, token, chatId, answer(app, token, chatId, command))
+            return
+        }
+
+        val id = sendPlaceholder(token, chatId)
+        val thinking = if (id != 0L) Thinking(id) else null
+        if (thinking != null) startThinkingAnimation(token, chatId, thinking)
+        currentThinking = thinking
+        val answer = try {
+            answer(app, token, chatId, command)
+        } finally {
+            currentThinking = null
+        }
+
+        if (answer == TelegramAgent.DEFERRED) {
+            if (thinking == null || !thinking.handedOver) {
+                thinking?.animation?.cancel()
+                if (thinking != null) replaceWithAnswer(token, chatId, thinking.messageId, "Working on it. The answer will come here.")
+                else reply(app, token, chatId, "Working on it. The answer will come here.")
+            }
+            return
+        }
+        if (thinking != null) {
+            thinking.animation?.cancel()
+            val r = replaceWithAnswer(token, chatId, thinking.messageId, answer)
+            if (!r.ok) { lastSendError = TelegramRouter.redactBotToken(r.error); Log.w(TAG, "reply NOT delivered: $lastSendError") }
+        } else {
+            reply(app, token, chatId, answer)
+        }
+    }
+
+    private suspend fun handleCallbackQuery(app: Context, token: String, savedChat: String, cb: JSONObject) {
+        val cbId = cb.optString("id")
+        val chatId = cb.optJSONObject("message")?.optJSONObject("chat")?.optLong("id")?.toString()
+            ?: cb.optJSONObject("from")?.optLong("id")?.toString()
+            ?: return
+        val data = cb.optString("data")
+
+        if (savedChat.isBlank() || chatId != savedChat.trim()) {
+            if (cbId.isNotBlank() && token.isNotBlank()) answerCallbackQuery(token, cbId, "Unlinked chat.")
+            return
+        }
+        handled++
+        if (cbId.isNotBlank() && token.isNotBlank()) answerCallbackQuery(token, cbId, "Got it")
+
+        when {
+            data == "a11y:yes" -> {
+                val msg = resolveAccessibilityDecision(app, token, chatId, approved = true)
+                if (msg != null && msg != TelegramAgent.DEFERRED) reply(app, token, chatId, msg)
+            }
+            data == "a11y:no" -> {
+                val msg = resolveAccessibilityDecision(app, token, chatId, approved = false)
+                if (msg != null) reply(app, token, chatId, msg)
+            }
+            data.startsWith("sens:") -> {
+                val parts = data.split(':')
+                val cid = parts.getOrNull(1).orEmpty()
+                val approved = parts.getOrNull(2) == "yes"
+                val notice = resolveSensitiveConfirmById(cid, chatId, approved)
+                if (notice != null) reply(app, token, chatId, notice)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ confirmations (A11y preflight & Sensitive tools)
+
+    internal fun clearPendingConfirmations() {
+        pendingA11y.clear()
+        for ((_, item) in pendingSensitive) {
+            item.deferred.complete(false)
+        }
+        pendingSensitive.clear()
+        latestSensitiveByChat.clear()
+    }
+
+    /**
+     * Suspends waiting up to 60s for explicit owner `YES`/`NO` in Telegram before running a sensitive tool
+     * during a Telegram-initiated task. Does NOT touch the spoken voice path.
+     */
+    suspend fun requestSensitiveToolConfirmation(
+        ctx: Context,
+        taskId: String,
+        toolName: String,
+        argsSummary: String
+    ): Boolean {
+        val app = ctx.applicationContext
+        val token = TelegramRemote.token(app)
+        val chatId = TelegramRemote.chatId(app).trim()
+        if (token.isBlank() || chatId.isBlank()) return false
+
+        val confirmId = "s${confirmSeq.getAndIncrement()}"
+        val deferred = CompletableDeferred<Boolean>()
+        val item = PendingSensitiveConfirm(
+            id = confirmId,
+            chatId = chatId,
+            toolName = toolName,
+            argsSummary = argsSummary.take(140),
+            deferred = deferred,
+            askedAt = System.currentTimeMillis()
+        )
+        pendingSensitive[confirmId] = item
+        latestSensitiveByChat[chatId] = confirmId
+
+        val promptText = "Confirm sensitive action for task ($taskId):\n" +
+            "Tool: $toolName\n" +
+            (if (argsSummary.isNotBlank()) "Details: ${argsSummary.take(140)}\n\n" else "\n") +
+            "Reply YES to allow or NO to cancel (expires in 60s)."
+
+        val sent = sendYesNoMessage(token, chatId, promptText, "sens:$confirmId:yes", "sens:$confirmId:no")
+        if (!sent.ok) {
+            pendingSensitive.remove(confirmId)
+            if (latestSensitiveByChat[chatId] == confirmId) latestSensitiveByChat.remove(chatId)
+            return false
+        }
+
+        return try {
+            withTimeoutOrNull(60_000L) { deferred.await() } ?: false
+        } finally {
+            pendingSensitive.remove(confirmId)
+            if (latestSensitiveByChat[chatId] == confirmId) latestSensitiveByChat.remove(chatId)
+        }
+    }
+
+    private fun resolveSensitiveConfirmById(confirmId: String, chatId: String, approved: Boolean): String? {
+        val item = pendingSensitive.remove(confirmId) ?: return "This confirmation already expired."
+        if (item.chatId != chatId) return null
+        if (latestSensitiveByChat[chatId] == confirmId) latestSensitiveByChat.remove(chatId)
+        item.deferred.complete(approved)
+        return if (approved) "Allowed '${item.toolName}'." else "Cancelled '${item.toolName}'."
+    }
+
+    /** Sends ONE Telegram prompt with YES/NO explaining why Accessibility is required before launching an agent task. */
+    internal suspend fun requestAccessibilityBeforeTask(
+        app: Context,
+        token: String,
+        chatId: String,
+        taskDescription: String
+    ): String {
+        val cleanChat = chatId.trim()
+        pendingA11y[cleanChat] = PendingA11yPrompt(cleanChat, taskDescription, System.currentTimeMillis())
+
+        val th = currentThinking
+        if (th != null && th.messageId != 0L) {
+            th.animation?.cancel()
+            th.handedOver = true
+            val res = editMessageWithYesNo(token, cleanChat, th.messageId, A11Y_PROMPT_TEXT, "a11y:yes", "a11y:no")
+            if (res.ok) return TelegramAgent.DEFERRED
+        }
+        sendYesNoMessage(token, cleanChat, A11Y_PROMPT_TEXT, "a11y:yes", "a11y:no")
+        return TelegramAgent.DEFERRED
+    }
+
+    private suspend fun resolvePendingConfirmationText(
+        app: Context,
+        token: String,
+        chatId: String,
+        rawText: String
+    ): String? {
+        val decision = SensitiveRemoteToolPolicy.parseDecision(rawText) ?: return null
+
+        val sensId = latestSensitiveByChat[chatId]
+        if (sensId != null) {
+            val item = pendingSensitive[sensId]
+            if (item != null && System.currentTimeMillis() - item.askedAt <= 65_000L) {
+                return resolveSensitiveConfirmById(sensId, chatId, decision)
+            }
+        }
+
+        val a11yPrompt = pendingA11y[chatId]
+        if (a11yPrompt != null) {
+            return resolveAccessibilityDecision(app, token, chatId, decision)
+        }
+        return null
+    }
+
+    private suspend fun resolveAccessibilityDecision(
+        app: Context,
+        token: String,
+        chatId: String,
+        approved: Boolean
+    ): String? {
+        val pending = pendingA11y.remove(chatId) ?: return "No pending permission prompt right now."
+        if (System.currentTimeMillis() - pending.askedAt > 120_000L) {
+            return "That Accessibility prompt timed out. Please send the task again."
+        }
+        if (!approved) {
+            return "Cancelled. Accessibility was kept OFF and no phone task was started."
+        }
+
+        if (JarvisAccessibilityService.instance == null) {
+            var openedSettings = false
+            withContext(Dispatchers.IO) {
+                when {
+                    ShizukuManager.hasPermission() -> {
+                        ShizukuGrant.enableAccessibility(app)
+                    }
+                    hasWriteSecureSettings(app) -> {
+                        enableAccessibilityViaSecureSettings(app)
+                    }
+                    else -> {
+                        openedSettings = true
+                        withContext(Dispatchers.Main) { PermissionHelper.openAccessibilitySettings(app) }
+                    }
+                }
+            }
+            if (openedSettings && token.isNotBlank()) {
+                sendMessage(token, chatId, "Opened Android Accessibility Settings on your phone. Waiting up to 12 seconds for ARKITAK Accessibility to connect...")
+            }
+            var checks = 0
+            while (checks < 24 && JarvisAccessibilityService.instance == null) {
+                delay(500L)
+                checks++
+            }
+        }
+
+        if (JarvisAccessibilityService.instance == null) {
+            return "Accessibility permission could not be connected automatically. Please enable ARKITAK under Settings > Accessibility and send your request again."
+        }
+        return TelegramAgent.routeDelegatedTask(app, token, chatId, pending.task)
+    }
+
+    private fun hasWriteSecureSettings(ctx: Context): Boolean = try {
+        ctx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun enableAccessibilityViaSecureSettings(ctx: Context): Boolean = try {
+        val flat = ComponentName(ctx, JarvisAccessibilityService::class.java).flattenToString()
+        val cur = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        val already = cur.split(':').any { it.equals(flat, true) }
+        val merged = if (already) cur else if (cur.isBlank()) flat else "$cur:$flat"
+        val r1 = Settings.Secure.putString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, merged)
+        val r2 = Settings.Secure.putInt(ctx.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+        r1 && r2
+    } catch (e: Exception) {
+        Log.w(TAG, "WRITE_SECURE_SETTINGS accessibility write failed: ${e.message}")
+        false
+    }
+
+    // ------------------------------------------------------------------ answering & two-LLM routing
+
+    private suspend fun reply(app: Context, token: String, chatId: String, text: String) {
+        val r = sendMessage(token, chatId, text)
+        if (r.ok) {
+            lastReplyAt = System.currentTimeMillis()
+            lastSendError = null
+        } else {
+            lastSendError = TelegramRouter.redactBotToken(r.error)
+            Log.w(TAG, "reply NOT delivered: $lastSendError")
+        }
+    }
+
+    private suspend fun answer(app: Context, token: String, chatId: String, command: String): String {
+        if (command == "start" || command == "help" || command == "commands") {
+            return "ARKITAK Telegram remote is connected.\n\n" + TelegramAgent.HELP + "\n\nShort offline commands also work:\n" + OfflineCommands.HELP
+        }
+        // 1. Explicit remote commands (agent, sh, task, stop, status, shot, chats ...)
+        TelegramAgent.handle(app, token, chatId, command)?.let { return it }
+
+        // 2. Short offline commands (no LLM needed): status, battery, torch on, ring ...
+        val words = command.trim().split(Regex("\\s+")).size
+        if (words <= 3) {
+            val offline = try {
+                withContext(Dispatchers.Main) { OfflineCommands.handle(app, command, null, viaSms = true) }
+            } catch (e: Exception) {
+                return "Error: ${TelegramRouter.redactBotToken(e.message)}"
+            }
+            if (offline != null) return offline
+        }
+
+        // 3. Offline mode confirmation
+        if (OfflineMode.isOffline(app)) return offlineReply(app, token, chatId, command)
+
+        // 4. Two-LLM entry point: ChatLlm decides between normal chat or delegate_to_arkitak(task_description)
+        sendChatAction(token, chatId)
+        val history = synchronized(histories) { histories.getOrPut(chatId) { mutableListOf() } }
+        val turns = synchronized(history) {
+            history.add("user" to command)
+            while (history.size > 12 || (history.isNotEmpty() && history.first().first != "user")) history.removeAt(0)
+            history.toList()
+        }
+
+        val outcome = ChatLlm.chatForTelegram(app, SYSTEM_CHAT_OR_DELEGATE, turns)
+        val delegated = outcome.delegatedTask
+        if (!delegated.isNullOrBlank()) {
+            synchronized(history) {
+                history.add("model" to "[Delegated to ARKITAK phone agent: ${delegated.take(120)}]")
+            }
+            return TelegramAgent.routeDelegatedTask(app, token, chatId, delegated)
+        }
+
+        val text = outcome.text
+        return if (!text.isNullOrBlank()) {
+            synchronized(history) { history.add("model" to text) }
+            TelegramRouter.redactBotToken(text)
+        } else {
+            synchronized(history) { if (history.isNotEmpty() && history.last().first == "user") history.removeAt(history.size - 1) }
+            "Could not get an AI answer: ${TelegramRouter.redactBotToken(outcome.error ?: "unknown problem")}"
+        }
+    }
+
+    private suspend fun offlineReply(app: Context, token: String, chatId: String, command: String): String {
+        val norm = command.trim().lowercase()
+        val pending = synchronized(pendingOnline) { pendingOnline[chatId] }
+        if (pending != null) {
+            synchronized(pendingOnline) { pendingOnline.remove(chatId) }
+            if (System.currentTimeMillis() - pending.askedAt > 10 * 60_000L) {
+                return "That request timed out. Offline mode is still ON. Send the task again if you still want it done."
+            }
+            val isYes = YES_WORDS.any { norm == it || norm.startsWith("$it ") }
+            val isNo = NO_WORDS.any { norm == it || norm.startsWith("$it ") }
+            if (isYes) {
+                OfflineMode.end(app)
+                val result = try {
+                    TelegramAgent.runAgent(app, pending.task) ?: chatAnswer(app, token, chatId, pending.task)
+                } catch (e: Exception) {
+                    "Could not finish the task: ${TelegramRouter.redactBotToken(e.message)}"
+                } finally {
+                    if (pending.remainingAtPause > 0L) OfflineMode.start(app, pending.remainingAtPause)
+                }
+                val resumed = if (pending.remainingAtPause > 0L) " Offline mode is back on until ${OfflineMode.untilText(app)}." else ""
+                return "Came online, did it:\n\n$result\n$resumed"
+            }
+            if (isNo) return "OK, staying offline. Send /help for offline commands, or 'offline off'."
+        }
+        val remaining = (OfflineMode.until(app) - System.currentTimeMillis()).coerceAtLeast(0L)
+        synchronized(pendingOnline) { pendingOnline[chatId] = PendingOnline(command, remaining, System.currentTimeMillis()) }
+        return "Offline mode is ON until ${OfflineMode.untilText(app)}, so I did not do this yet:\n\"${command.take(200)}\"\n\nShould I come online just for this task? Reply yes or no (or send /help for offline commands, or 'offline off' to end offline mode for good)."
+    }
+
+    /** Plain AI chat (no phone actions; explicit `chat <text>` command). Uses [ChatLlm] directly. */
+    internal suspend fun chatAnswer(app: Context, token: String, chatId: String, command: String): String {
+        if (OfflineMode.isOffline(app)) return offlineReply(app, token, chatId, command)
+        sendChatAction(token, chatId)
+        val history = synchronized(histories) { histories.getOrPut(chatId) { mutableListOf() } }
+        val turns = synchronized(history) {
+            history.add("user" to command)
+            while (history.size > 12 || (history.isNotEmpty() && history.first().first != "user")) history.removeAt(0)
+            history.toList()
+        }
+        val r = ChatLlm.chat(app, SYSTEM_CHAT_ONLY, turns, json = false)
+        val text = r.text
+        return if (!text.isNullOrBlank()) {
+            synchronized(history) { history.add("model" to text) }
+            TelegramRouter.redactBotToken(text)
+        } else {
+            synchronized(history) { if (history.isNotEmpty() && history.last().first == "user") history.removeAt(history.size - 1) }
+            "Could not get an AI answer: ${TelegramRouter.redactBotToken(r.error ?: "unknown problem")}"
+        }
+    }
+
+    // ------------------------------------------------------------------ Telegram Bot API calls
+
+    suspend fun sendMessage(token: String, chatId: String, text: String): SendResult {
+        for (chunk in chunk(text.ifBlank { "(empty)" })) {
+            var attempt = 0
+            var last = SendResult(false, null)
+            while (true) {
+                attempt++
+                last = sendOnce(token, chatId, chunk)
+                if (last.ok || attempt >= 3 || !isRetryable(last.error)) break
+                delay(attempt * 2_000L)
+            }
+            if (!last.ok) return last
+        }
+        return SendResult(true, null)
+    }
+
+    suspend fun sendYesNoMessage(
+        token: String,
+        chatId: String,
+        text: String,
+        yesData: String,
+        noData: String
+    ): SendResult = withContext(Dispatchers.IO) {
+        val markup = buildYesNoReplyMarkup(yesData, noData)
+        try {
+            val body = FormBody.Builder()
+                .add("chat_id", chatId)
+                .add("text", text.take(MAX_TEXT))
+                .add("disable_web_page_preview", "true")
+                .add("reply_markup", markup)
+                .build()
+            val req = Request.Builder().url("$API/bot$token/sendMessage").post(body).build()
+            sendHttp.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                if (resp.isSuccessful && json.optBoolean("ok")) {
+                    SendResult(true, null, json.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
+                } else {
+                    SendResult(false, explain(resp.code, json.optString("description")))
+                }
+            }
+        } catch (e: IOException) {
+            SendResult(false, "No connection to Telegram (${TelegramRouter.redactBotToken(e.message)?.take(80) ?: e.javaClass.simpleName}).")
+        }
+    }
+
+    private suspend fun editMessageWithYesNo(
+        token: String,
+        chatId: String,
+        messageId: Long,
+        text: String,
+        yesData: String,
+        noData: String
+    ): SendResult = withContext(Dispatchers.IO) {
+        val markup = buildYesNoReplyMarkup(yesData, noData)
+        try {
+            val body = FormBody.Builder()
+                .add("chat_id", chatId)
+                .add("message_id", messageId.toString())
+                .add("text", text.take(MAX_TEXT))
+                .add("disable_web_page_preview", "true")
+                .add("reply_markup", markup)
+                .build()
+            val req = Request.Builder().url("$API/bot$token/editMessageText").post(body).build()
+            sendHttp.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                if (resp.isSuccessful && json.optBoolean("ok")) {
+                    SendResult(true, null, messageId)
+                } else {
+                    SendResult(false, explain(resp.code, json.optString("description")))
+                }
+            }
+        } catch (e: IOException) {
+            SendResult(false, "No connection to Telegram (${TelegramRouter.redactBotToken(e.message)?.take(80) ?: e.javaClass.simpleName}).")
+        }
+    }
+
+    private fun buildYesNoReplyMarkup(yesData: String, noData: String): String {
+        val row = JSONArray()
+            .put(JSONObject().put("text", "YES").put("callback_data", yesData))
+            .put(JSONObject().put("text", "NO").put("callback_data", noData))
+        return JSONObject().put("inline_keyboard", JSONArray().put(row)).toString()
+    }
+
+    private suspend fun answerCallbackQuery(token: String, callbackQueryId: String, text: String = "") =
+        withContext(Dispatchers.IO) {
+            try {
+                val body = FormBody.Builder()
+                    .add("callback_query_id", callbackQueryId)
+                    .apply { if (text.isNotBlank()) add("text", text.take(150)) }
+                    .build()
+                sendHttp.newCall(Request.Builder().url("$API/bot$token/answerCallbackQuery").post(body).build()).execute().close()
+            } catch (_: Exception) {
+            }
+        }
+
+    // ------------------------------------------------------------------ "Thinking" placeholder
+
+    class Thinking(val messageId: Long) {
+        @Volatile var handedOver = false
+        @Volatile var animation: Job? = null
+    }
+
+    @Volatile internal var currentThinking: Thinking? = null
+
+    internal fun thinkingText(step: Int): String {
+        val seconds = step * 5
+        return "Thinking 💭" + ".".repeat(step % 3 + 1) + (if (seconds >= 15) "  ${seconds}s" else "")
+    }
+
+    suspend fun sendPlaceholder(token: String, chatId: String): Long {
+        var last = SendResult(false, null)
+        for (attempt in 1..2) {
+            last = sendOnce(token, chatId, "Thinking 💭")
+            if (last.ok || !isRetryable(last.error)) break
+            delay(1_000L)
+        }
+        return if (last.ok) last.messageId else 0L
+    }
+
+    suspend fun editMessage(token: String, chatId: String, messageId: Long, text: String): SendResult = withContext(Dispatchers.IO) {
+        var last = SendResult(false, null)
+        for (attempt in 1..3) {
+            last = try {
+                val body = FormBody.Builder().add("chat_id", chatId).add("message_id", messageId.toString())
+                    .add("text", text.take(MAX_TEXT).ifBlank { "(empty)" }).add("disable_web_page_preview", "true").build()
+                val req = Request.Builder().url("$API/bot$token/editMessageText").post(body).build()
+                sendHttp.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                    val description = json.optString("description")
+                    when {
+                        resp.isSuccessful && json.optBoolean("ok") -> SendResult(true, null, messageId)
+                        description.contains("message is not modified", true) -> SendResult(true, null, messageId)
+                        else -> {
+                            if (resp.code == 429) {
+                                val wait = json.optJSONObject("parameters")?.optLong("retry_after", 3L) ?: 3L
+                                delay(wait.coerceAtMost(30L) * 1_000L)
+                            }
+                            SendResult(false, explain(resp.code, description))
+                        }
+                    }
+                }
+            } catch (e: IOException) {
+                SendResult(false, "No connection to Telegram (${TelegramRouter.redactBotToken(e.message)?.take(80) ?: e.javaClass.simpleName}).")
+            }
+            if (last.ok || !isRetryable(last.error)) break
+            delay(attempt * 1_500L)
+        }
+        last
+    }
+
+    suspend fun replaceWithAnswer(token: String, chatId: String, messageId: Long, text: String): SendResult {
+        val parts = chunk(text.ifBlank { "(empty)" })
+        val first = editMessage(token, chatId, messageId, parts[0])
+        if (!first.ok) return sendMessage(token, chatId, text)
+        var result = first
+        for (i in 1 until parts.size) {
+            result = sendMessage(token, chatId, parts[i])
+            if (!result.ok) break
+        }
+        if (result.ok) { lastReplyAt = System.currentTimeMillis(); lastSendError = null }
+        return result
+    }
+
+    fun startThinkingAnimation(token: String, chatId: String, th: Thinking) {
+        th.animation?.cancel()
+        th.animation = scope.launch {
+            var step = 0
+            while (isActive && step < 120) {
+                delay(5_000L)
+                step++
+                editMessage(token, chatId, th.messageId, thinkingText(step))
+            }
+        }
+    }
+
+    fun notifyOwner(ctx: Context, text: String) {
+        val app = ctx.applicationContext
+        if (!TelegramRemote.isLinked(app) || !TelegramRemote.isEnabled(app)) return
+        scope.launch { sendMessage(TelegramRemote.token(app), TelegramRemote.chatId(app), text) }
+    }
+
+    suspend fun sendPhoto(token: String, chatId: String, jpeg: ByteArray, caption: String): SendResult = withContext(Dispatchers.IO) {
+        try {
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("chat_id", chatId)
+                .addFormDataPart("caption", caption.take(900))
+                .addFormDataPart("photo", "screen.jpg", jpeg.toRequestBody("image/jpeg".toMediaType()))
+                .build()
+            val req = Request.Builder().url("$API/bot$token/sendPhoto").post(body).build()
+            sendHttp.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                if (resp.isSuccessful && json.optBoolean("ok")) SendResult(true, null)
+                else SendResult(false, explain(resp.code, json.optString("description")))
+            }
+        } catch (e: IOException) {
+            SendResult(false, "No connection to Telegram (${TelegramRouter.redactBotToken(e.message)?.take(80) ?: e.javaClass.simpleName}).")
+        }
+    }
+
+    private fun isRetryable(error: String?): Boolean =
+        error != null && (error.startsWith("No connection") || error.contains("HTTP 429") || error.contains("HTTP 5"))
+
+    private suspend fun sendOnce(token: String, chatId: String, text: String): SendResult = withContext(Dispatchers.IO) {
+        try {
+            val body = FormBody.Builder().add("chat_id", chatId).add("text", text).add("disable_web_page_preview", "true").build()
+            val req = Request.Builder().url("$API/bot$token/sendMessage").post(body).build()
+            sendHttp.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                if (resp.isSuccessful && json.optBoolean("ok")) SendResult(true, null, json.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
+                else {
+                    if (resp.code == 429) {
+                        val wait = json.optJSONObject("parameters")?.optLong("retry_after", 3L) ?: 3L
+                        delay(wait.coerceAtMost(30L) * 1_000L)
+                    }
+                    SendResult(false, explain(resp.code, json.optString("description")))
+                }
+            }
+        } catch (e: IOException) {
+            SendResult(false, "No connection to Telegram (${TelegramRouter.redactBotToken(e.message)?.take(80) ?: e.javaClass.simpleName}).")
+        }
+    }
+
+    private fun sendChatAction(token: String, chatId: String) {
+        try {
+            val body = FormBody.Builder().add("chat_id", chatId).add("action", "typing").build()
+            sendHttp.newCall(Request.Builder().url("$API/bot$token/sendChatAction").post(body).build()).execute().close()
+        } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("TelegramBridge", e) }
+    }
+
+    /** Turns Telegram's error into something the user can act on. */
+    internal fun explain(code: Int, description: String): String {
+        val clean = TelegramRouter.redactBotToken(description)
+        val d = clean.lowercase()
+        return when {
+            code == 401 -> "The bot token is wrong (401 Unauthorized)."
+            code == 400 && d.contains("chat not found") -> "Chat not found: the chat id is wrong, or you never opened the bot and pressed Start."
+            code == 403 && d.contains("blocked") -> "You blocked the bot in Telegram. Unblock it and press Start."
+            code == 403 -> "Telegram refused (403): open the bot in Telegram and press Start first. ($clean)"
+            code == 429 -> "Telegram says too many messages (HTTP 429)."
+            else -> "Telegram answered HTTP $code: ${clean.take(120)}"
+        }
+    }
+
+    suspend fun selfTest(token: String, chatId: String): String = withContext(Dispatchers.IO) {
+        if (token.isBlank() || chatId.isBlank()) return@withContext "Enter both the bot token and the chat id first."
+        try {
+            val me = sendHttp.newCall(Request.Builder().url("$API/bot${token.trim()}/getMe").build()).execute().use { resp ->
+                val json = try { JSONObject(resp.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                if (resp.isSuccessful && json.optBoolean("ok")) json.optJSONObject("result")?.optString("username").orEmpty()
+                else return@withContext "Token check FAILED: " + explain(resp.code, json.optString("description"))
+            }
+            val r = sendMessage(token.trim(), chatId.trim(), "ARKITAK test: Telegram remote is working. Reply here with 'status' to try a command.")
+            if (r.ok) "OK. Bot @$me exists and a test message was delivered to this chat. Check Telegram."
+            else "Token is valid (bot @$me) but the test message FAILED: ${TelegramRouter.redactBotToken(r.error)}"
+        } catch (e: IOException) {
+            "No connection to Telegram: ${TelegramRouter.redactBotToken(e.message)?.take(80) ?: e.javaClass.simpleName}"
+        }
+    }
+
+    // ------------------------------------------------------------------ pure helpers
+
+    internal fun normalizeCommand(raw: String): String {
+        var t = raw.trim()
+        if (t.startsWith("/")) {
+            t = t.removePrefix("/")
+            val first = t.substringBefore(' ')
+            t = first.substringBefore('@') + t.removePrefix(first)
+        }
+        return t.trim()
+    }
+
+    internal fun chunk(text: String, max: Int = MAX_TEXT): List<String> {
+        if (text.length <= max) return listOf(text)
+        val out = ArrayList<String>()
+        var rest = text
+        while (rest.length > max) {
+            var cut = rest.lastIndexOf('\n', max)
+            if (cut < max / 2) cut = max
+            out.add(rest.substring(0, cut))
+            rest = rest.substring(cut).trimStart('\n')
+        }
+        if (rest.isNotEmpty()) out.add(rest)
+        return out
+    }
+
+    private const val SYSTEM_CHAT_OR_DELEGATE =
+        "You are ARKITAK's Chat LLM on Telegram. Reply in short, clear plain text and address the user as King. " +
+            "Reply in the user's language (if the user writes Bangla or Banglish, answer in Bengali script). " +
+            "If the user is just chatting, greeting, or asking general knowledge questions, answer directly without calling any tool. " +
+            "Whenever the user asks you to perform a real action on the phone (open an app, tap/read the screen, toggle phone settings, " +
+            "send/read SMS, inspect call logs, make calls, manage files, unlock, vault, or check live device UI state), " +
+            "do NOT pretend you executed it — call the `delegate_to_arkitak` tool with a clear `task_description`."
+
+    private const val SYSTEM_CHAT_ONLY =
+        "You are ARKITAK's Chat LLM on Telegram. Reply with short, clear TEXT only and address the user as King. " +
+            "Reply in the user's language (if the user writes Bangla or Banglish, answer in Bengali script). " +
+            "Never claim to have done anything on the phone (sent a message, opened an app, called someone); you can only chat here. " +
+            "For phone commands tell the user to send /help."
+}
