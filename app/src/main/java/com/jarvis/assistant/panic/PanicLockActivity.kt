@@ -61,12 +61,34 @@ class PanicLockActivity : ComponentActivity() {
                 }
             }
         }
+
+        lifecycleScope.launch {
+            PanicController.emergencyActiveFlow.collectLatest { emergency ->
+                if (emergency) {
+                    finishAndRemoveTaskSafely()
+                }
+            }
+        }
+
+        if (com.jarvis.assistant.admin.DeviceOwnerManager.suppressionMode(this) ==
+            com.jarvis.assistant.admin.PanicSuppressionMode.LOCK_TASK &&
+            !PanicController.isEmergencyWindowActive()
+        ) {
+            com.jarvis.assistant.admin.DeviceOwnerManager.enterLockTaskIfDeviceOwner(this)
+        }
     }
 
     override fun onResume() {
         super.onResume()
         if (!PanicController.isArmed()) {
             finishAndRemoveTaskSafely()
+            return
+        }
+        if (com.jarvis.assistant.admin.DeviceOwnerManager.suppressionMode(this) ==
+            com.jarvis.assistant.admin.PanicSuppressionMode.LOCK_TASK &&
+            !PanicController.isEmergencyWindowActive()
+        ) {
+            com.jarvis.assistant.admin.DeviceOwnerManager.enterLockTaskIfDeviceOwner(this)
         }
     }
 
@@ -78,12 +100,14 @@ class PanicLockActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        com.jarvis.assistant.admin.DeviceOwnerManager.exitLockTaskSafely(this)
         screenView?.release()
         screenView = null
         super.onDestroy()
     }
 
     private fun finishAndRemoveTaskSafely() {
+        com.jarvis.assistant.admin.DeviceOwnerManager.exitLockTaskSafely(this)
         try {
             if (!isFinishing) finish()
         } catch (_: Throwable) {}

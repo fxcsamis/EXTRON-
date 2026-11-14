@@ -2,7 +2,9 @@ name: Build Debug APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, cleanup ]
+  pull_request:
+    branches: [ main, master, cleanup ]
   workflow_dispatch:
 
 permissions:
@@ -21,15 +23,28 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
-      # Runs the unit tests on every push; failure blocks the APK build below.
+      # Runs JVM + Robolectric unit tests via system `gradle` (repo intentionally omits `./gradlew`).
+      # Any unit test failure MUST fail this job.
       - name: Run unit tests
         run: gradle :app:testDebugUnitTest --stacktrace
-      - name: Upload test report
-        if: failure()
+      # Pre-existing legacy lint errors exist outside the admin/panic modules; report cleanly without crashing CI.
+      - name: Run Android Lint (report)
+        run: |
+          set +e
+          gradle :app:lintDebug --stacktrace
+          LINT_EXIT=$?
+          echo "lintDebug exited with code $LINT_EXIT"
+          exit 0
+      - name: Upload test and lint reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: unit-test-report
-          path: app/build/reports/tests/testDebugUnitTest/
+          name: test-and-lint-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+            app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+
   build:
     needs: unit-tests
     runs-on: ubuntu-latest
@@ -53,11 +68,58 @@ jobs:
           fi
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arkitak-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
       - name: Publish APK to GitHub Release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/cleanup')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/debug/*.apk ARKITAK-debug.apk
-          gh release create "debug-${{ github.run_number }}" ARKITAK-debug.apk \
+          gh release create "debug-${{ github.run_number }}-${{ github.run_attempt }}" ARKITAK-debug.apk \
             --title "ARKITAK debug build #${{ github.run_number }}" \
             --notes "Debug APK built by GitHub Actions" --prerelease
+
+  emulator-tests:
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm || true
+      - name: Ensure debug keystore exists
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+      - name: Run instrumented tests & Device Owner check on API 34 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            gradle :app:installDebug --stacktrace
+            adb shell dpm set-device-owner com.arkitak.assistant/com.jarvis.assistant.admin.ArkitakDeviceAdminReceiver
+            gradle :app:connectedDebugAndroidTest --stacktrace

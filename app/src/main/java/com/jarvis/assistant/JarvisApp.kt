@@ -163,6 +163,7 @@ class JarvisApp : Application() {
         // Telegram remote: starts the message listener when the remote is linked and ON (no-op otherwise).
         appScope.launch(Dispatchers.IO) { com.jarvis.assistant.remote.TelegramRemoteService.ensure(this@JarvisApp) }
         appScope.launch(Dispatchers.Main) {
+            try { com.jarvis.assistant.admin.DeviceOwnerManager.applyPostProvisioningProtections(this@JarvisApp) } catch (_: Throwable) {}
             try { com.jarvis.assistant.panic.PanicController.restoreIfArmed(this@JarvisApp) } catch (_: Throwable) {}
         }
 

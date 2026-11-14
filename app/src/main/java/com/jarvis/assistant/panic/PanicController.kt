@@ -25,6 +25,9 @@ object PanicController {
     private val _armedFlow = MutableStateFlow(false)
     val armedFlow: StateFlow<Boolean> = _armedFlow.asStateFlow()
 
+    private val _emergencyActiveFlow = MutableStateFlow(false)
+    val emergencyActiveFlow: StateFlow<Boolean> = _emergencyActiveFlow.asStateFlow()
+
     fun isArmed(): Boolean = stateMachine.isArmed()
 
     fun isArmed(ctx: Context): Boolean {
@@ -39,12 +42,14 @@ object PanicController {
 
     fun onEmergencyUiVisible() {
         stateMachine.allowEmergencyWindow()
+        _emergencyActiveFlow.value = true
         PanicOverlayWindow.suspendForEmergency()
     }
 
     fun onNonEmergencyWindowVisible(ctx: Context) {
         if (!stateMachine.isArmed()) return
         if (!stateMachine.isEmergencyWindowActive() || stateMachine.clearEmergencyWindowIfSettled()) {
+            _emergencyActiveFlow.value = false
             bringPanicUiToFront(ctx)
         }
     }
@@ -160,7 +165,21 @@ object PanicController {
     fun launchEmergencyDialer(ctx: Context) {
         val app = ctx.applicationContext
         stateMachine.allowEmergencyWindow()
+        _emergencyActiveFlow.value = true
         PanicOverlayWindow.suspendForEmergency()
+        if (ctx is PanicLockActivity) {
+            com.jarvis.assistant.admin.DeviceOwnerManager.exitLockTaskSafely(ctx)
+            if (!ctx.isFinishing) {
+                try { ctx.finish() } catch (_: Throwable) {}
+            }
+        }
+        val resumed = try { JarvisApp.instance.currentResumedActivity } catch (_: Throwable) { null }
+        if (resumed is PanicLockActivity && resumed !== ctx) {
+            com.jarvis.assistant.admin.DeviceOwnerManager.exitLockTaskSafely(resumed)
+            if (!resumed.isFinishing) {
+                try { resumed.finish() } catch (_: Throwable) {}
+            }
+        }
 
         try {
             val pm = app.packageManager
@@ -185,6 +204,7 @@ object PanicController {
 
     fun bringPanicUiToFront(ctx: Context) {
         if (!stateMachine.isArmed() || stateMachine.isEmergencyWindowActive()) return
+        _emergencyActiveFlow.value = false
         val app = ctx.applicationContext
         PanicLockActivity.launch(app)
         PanicOverlayWindow.resumeAfterEmergency(app)
@@ -205,6 +225,7 @@ object PanicController {
 
     private fun onDisarmedTransition(app: Context) {
         PanicPinStore.setArmedPersisted(app, false)
+        _emergencyActiveFlow.value = false
         _armedFlow.value = false
         PanicOverlayWindow.dismiss()
         PanicService.stop(app)

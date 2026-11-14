@@ -127,6 +127,13 @@ class SettingsFragment : Fragment() {
         } else {
             "No Panic PIN set yet • Tap to configure"
         }
+
+        val isDeviceOwner = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(requireContext())
+        binding.tvDeviceOwnerStatus.text = if (isDeviceOwner) {
+            "Device Owner ACTIVE • LockTask & uninstall protection enabled"
+        } else {
+            "Standard Mode • Local Wi-Fi QR server for test-device reset"
+        }
     }
 
     private fun setupClickListeners() {
@@ -204,24 +211,65 @@ class SettingsFragment : Fragment() {
         binding.rowPanicMode.setOnClickListener {
             showPanicModeDialog()
         }
+
+        binding.rowDeviceOwner.setOnClickListener {
+            startActivity(Intent(requireContext(), com.jarvis.assistant.admin.DeviceOwnerSetupActivity::class.java))
+        }
     }
 
     private fun showPanicModeDialog() {
         val ctx = requireContext()
         val pinSet = com.jarvis.assistant.panic.PanicPinStore.hasPin(ctx)
+        val nm = ctx.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+        val fullScreenAllowed = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            nm?.canUseFullScreenIntent() == true
+        } else {
+            true
+        }
+        val fsNote = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            if (fullScreenAllowed) "\nFull-screen lock UI (API 34+): Granted."
+            else "\nFull-screen lock UI (API 34+): Denied (overlay still works when unlocked; tap Allow Full-Screen to permit lock-screen launch)."
+        } else {
+            ""
+        }
+
+        val viewLayout = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+            if (!fullScreenAllowed && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                addView(android.widget.Button(ctx).apply {
+                    text = "Allow Full-Screen Notifications (API 34)"
+                    setOnClickListener {
+                        try {
+                            startActivity(
+                                Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                    data = Uri.parse("package:${ctx.packageName}")
+                                }
+                            )
+                        } catch (_: Throwable) {
+                            Toast.makeText(ctx, "Open App Info > Full screen notifications to enable.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                })
+            }
+        }
+
         val builder = com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
             .setTitle("Panic & Anti-Theft Mode")
             .setMessage(
-                if (pinSet) {
+                (if (pinSet) {
                     "Owner Panic PIN is configured. You can change the PIN or manually activate Panic Mode."
                 } else {
                     "Configure a 4-12 digit owner Panic PIN before activating Panic Mode locally."
-                }
+                }) + fsNote
             )
+            .setView(viewLayout)
             .setPositiveButton(if (pinSet) "Change PIN" else "Set PIN") { _, _ ->
                 showSetPanicPinDialog()
             }
             .setNegativeButton("Close", null)
+
         if (pinSet) {
             builder.setNeutralButton("Activate Panic") { _, _ ->
                 com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)

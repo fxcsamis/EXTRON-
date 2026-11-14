@@ -33,5 +33,11 @@ class ArkitakDeviceAdminReceiver : DeviceAdminReceiver() {
 
     override fun onEnabled(context: Context, intent: Intent) {
         super.onEnabled(context, intent)
+        DeviceOwnerManager.applyPostProvisioningProtections(context)
+    }
+
+    override fun onProfileProvisioningComplete(context: Context, intent: Intent) {
+        super.onProfileProvisioningComplete(context, intent)
+        DeviceOwnerManager.applyPostProvisioningProtections(context)
     }
 }

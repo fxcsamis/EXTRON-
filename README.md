@@ -18,12 +18,22 @@ Keep this credit and the LICENSE file in every copy or fork, as the license requ
 ## Build
 
 ```bash
-./gradlew :app:assembleDebug      # debug APK
-./gradlew :app:assembleRelease    # release APK (debug-signed unless you set the keystore below)
+gradle :app:assembleDebug         # debug APK
+gradle :app:testDebugUnitTest     # JVM & Robolectric unit tests
+gradle :app:lintDebug             # Android Lint
+gradle :app:assembleRelease       # release APK (requires keystore env vars)
 ```
 
 Optional release signing (set as Gradle properties or environment variables, never commit them):
 `ARKITAK_RELEASE_STORE_FILE`, `ARKITAK_RELEASE_STORE_PASSWORD`, `ARKITAK_RELEASE_KEY_ALIAS`, `ARKITAK_RELEASE_KEY_PASSWORD`.
+
+## Device Owner QR Provisioning (Advanced Test-Device Feature)
+
+- Open **Settings -> Device Owner & QR Setup** on an existing phone connected to **Wi-Fi**.
+- Tap **Generate QR** to stage the app's own APK (`packageCodePath`), host it strictly at `GET /arkitak.apk` on a local NanoHTTPD server, and display the enterprise QR code with URL-safe Base64 SHA-256 checksum.
+- On the **factory-reset test phone**, connect to the **same Wi-Fi network** in Android Setup Wizard before scanning the QR code.
+- **Hard OS Limits:** Device Owner **cannot** block the physical power button shutdown/restart menu and **cannot** disable Settings -> Force Stop for ARKITAK itself.
+- **Exiting Device Owner Mode:** Use **Exit Device Owner Mode** inside Device Owner Setup (`clearDeviceOwnerApp`) or run `adb shell dpm remove-active-admin com.arkitak.assistant/com.jarvis.assistant.admin.ArkitakDeviceAdminReceiver`.
 
 ## Location
 
