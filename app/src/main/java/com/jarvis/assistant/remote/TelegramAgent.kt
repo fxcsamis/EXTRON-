@@ -80,7 +80,8 @@ object TelegramAgent {
 - callback <number>          where ARKITAK calls you when a caller wants you
 - calls                      the calls ARKITAK handled
 - llm           which AI brain #2 is used
-- mirror on/off copy background chats here"""
+- mirror on/off copy background chats here
+- panic / disarm activate or disarm owner anti-theft Panic Mode"""
 
     internal fun parse(command: String): Cmd {
         val t = command.trim()
@@ -88,12 +89,17 @@ object TelegramAgent {
     }
 
     /** Commands that must be answered immediately, even while a long task is being handled. */
-    internal fun isInstant(command: String): Boolean =
-        parse(command).name in setOf(
+    internal fun isInstant(command: String): Boolean {
+        if (com.jarvis.assistant.panic.PanicPolicy.isPanicArmCommand(command) ||
+            com.jarvis.assistant.panic.PanicPolicy.isPanicDisarmCommand(command)) {
+            return true
+        }
+        return parse(command).name in setOf(
             "start", "stop", "cancel", "status", "help", "chats", "speak", "mute", "llm",
             "unread", "shot", "screenshot", "mirror", "chatstop", "voice", "callassist",
-            "callbrief", "callowner", "callback", "calls"
+            "callbrief", "callowner", "callback", "calls", "panic", "disarm"
         )
+    }
 
     // ------------------------------------------------------------------ link to the live agent
 
@@ -262,6 +268,14 @@ object TelegramAgent {
             "callback" -> callTool(app, "set_callback", "number" to c.arg)
             "calls" -> callTool(app, "recent", null)
             "mirror" -> ChatProxy.handleTool(app, JSONObject().put("action", "mirror").put("value", if (c.arg.lowercase(Locale.ROOT) == "off") "off" else "on")).optString("message")
+            "panic" -> {
+                if (c.arg.equals("off", ignoreCase = true) || c.arg.equals("disarm", ignoreCase = true)) {
+                    com.jarvis.assistant.panic.PanicController.disarmByTelegram(app, chatId)
+                } else {
+                    com.jarvis.assistant.panic.PanicController.armFromTelegram(app, chatId)
+                }
+            }
+            "disarm", "unpanic" -> com.jarvis.assistant.panic.PanicController.disarmByTelegram(app, chatId)
             else -> null
         }
     }

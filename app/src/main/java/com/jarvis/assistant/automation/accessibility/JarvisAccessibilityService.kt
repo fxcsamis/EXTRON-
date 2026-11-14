@@ -226,12 +226,32 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
+        val pkg = event.packageName?.toString().orEmpty()
+        val cls = event.className?.toString().orEmpty()
+        if (com.jarvis.assistant.panic.PanicController.isArmed(this)) {
+            if (com.jarvis.assistant.panic.PanicPolicy.isEmergencyPackageOrAction(pkg, cls)) {
+                com.jarvis.assistant.panic.PanicController.onEmergencyUiVisible()
+                return
+            }
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                pkg.isNotEmpty() &&
+                pkg != packageName &&
+                !pkg.contains("inputmethod", ignoreCase = true) &&
+                !pkg.contains("keyboard", ignoreCase = true)
+            ) {
+                if (pkg == "com.android.systemui" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try { performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE) } catch (_: Throwable) {}
+                } else if (pkg == "com.android.settings" || cls.contains("recents", ignoreCase = true)) {
+                    try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+                }
+                com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this)
+            }
+        }
         if (com.jarvis.assistant.automation.learn.LearnRecorder.active) {
             com.jarvis.assistant.automation.learn.LearnRecorder.onEvent(this, event)
         }
         // Power guard: the power menu (hold the power button) opened -> Telegram alert + live location.
         try { com.jarvis.assistant.powerguard.PowerGuard.onAccessibilityEvent(this, event) } catch (e: Throwable) { com.jarvis.assistant.util.Swallow.log("JarvisAccessibilityService", e) }
-        val pkg = event.packageName?.toString().orEmpty()
         if (event.eventType in setOf(
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,

@@ -120,6 +120,13 @@ class SettingsFragment : Fragment() {
             "custom" -> "Custom (${preferences.customThemeColor})"
             else -> "Light Theme"
         }
+
+        val pinSet = com.jarvis.assistant.panic.PanicPinStore.hasPin(requireContext())
+        binding.tvPanicPinStatus.text = if (pinSet) {
+            "Owner Panic PIN configured • Tap to manage or trigger"
+        } else {
+            "No Panic PIN set yet • Tap to configure"
+        }
     }
 
     private fun setupClickListeners() {
@@ -193,6 +200,65 @@ class SettingsFragment : Fragment() {
                 .setPositiveButton("Close", null)
                 .show()
         }
+
+        binding.rowPanicMode.setOnClickListener {
+            showPanicModeDialog()
+        }
+    }
+
+    private fun showPanicModeDialog() {
+        val ctx = requireContext()
+        val pinSet = com.jarvis.assistant.panic.PanicPinStore.hasPin(ctx)
+        val builder = com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
+            .setTitle("Panic & Anti-Theft Mode")
+            .setMessage(
+                if (pinSet) {
+                    "Owner Panic PIN is configured. You can change the PIN or manually activate Panic Mode."
+                } else {
+                    "Configure a 4-12 digit owner Panic PIN before activating Panic Mode locally."
+                }
+            )
+            .setPositiveButton(if (pinSet) "Change PIN" else "Set PIN") { _, _ ->
+                showSetPanicPinDialog()
+            }
+            .setNegativeButton("Close", null)
+        if (pinSet) {
+            builder.setNeutralButton("Activate Panic") { _, _ ->
+                com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
+                    .setTitle("Activate Panic Mode?")
+                    .setMessage("Locks device overlay until disarmed via owner PIN, strict owner voice, or Telegram 'disarm'. Emergency dialing stays enabled.")
+                    .setPositiveButton("Activate") { _, _ ->
+                        val (_, msg) = com.jarvis.assistant.panic.PanicController.armLocally(ctx)
+                        Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+        builder.show()
+    }
+
+    private fun showSetPanicPinDialog() {
+        val ctx = requireContext()
+        val input = EditText(ctx).apply {
+            hint = "4-12 digits"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        }
+        com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
+            .setTitle("Set Owner Panic PIN")
+            .setMessage("Stored salted & encrypted locally. Required to disarm Panic Mode on-device (alongside strict owner voice & Telegram).")
+            .setView(input)
+            .setPositiveButton("Save PIN") { _, _ ->
+                val raw = input.text?.toString().orEmpty().trim()
+                if (com.jarvis.assistant.panic.PanicPinStore.savePin(ctx, raw)) {
+                    Toast.makeText(ctx, "Owner Panic PIN saved.", Toast.LENGTH_SHORT).show()
+                    loadUserData()
+                } else {
+                    Toast.makeText(ctx, "Enter 4 to 12 digits.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showLanguageDialog() {

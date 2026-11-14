@@ -1,0 +1,118 @@
+package com.jarvis.assistant.panic
+
+import android.content.Context
+import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.WindowManager
+import android.widget.FrameLayout
+
+/**
+ * Full-screen `TYPE_APPLICATION_OVERLAY` barrier shown over unlocked apps while Panic Mode is ARMED
+ * (when SYSTEM_ALERT_WINDOW is granted).
+ *
+ * CRITICAL SAFETY GUARANTEE:
+ * - Immediately suspends/removes itself via [suspendForEmergency] whenever the user taps Emergency Call
+ *   or an OS dialer/telecom screen enters the foreground, so emergency calling is NEVER obscured or blocked.
+ * - Keeps Back button suppressed inside the focusable container; never claims to suppress hardware power key.
+ */
+object PanicOverlayWindow {
+
+    private const val TAG = "PanicOverlayWindow"
+    private val main = Handler(Looper.getMainLooper())
+
+    private var wm: WindowManager? = null
+    private var rootFrame: FrameLayout? = null
+    private var screenView: PanicScreenView? = null
+    @Volatile
+    private var suspendedForEmergency = false
+
+    fun isShowing(): Boolean = rootFrame != null
+
+    fun show(ctx: Context) {
+        val app = ctx.applicationContext
+        main.post {
+            if (!PanicController.isArmed() || PanicController.isEmergencyWindowActive() || suspendedForEmergency) {
+                return@post
+            }
+            if (!Settings.canDrawOverlays(app)) {
+                return@post
+            }
+            if (rootFrame != null) return@post
+
+            try {
+                val manager = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                val content = PanicScreenView(app) { dismiss() }
+                val wrapper = object : FrameLayout(app) {
+                    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                        if (PanicController.isArmed() && event.keyCode == KeyEvent.KEYCODE_BACK) {
+                            return true
+                        }
+                        return super.dispatchKeyEvent(event)
+                    }
+                }
+                wrapper.addView(
+                    content.root,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.CENTER
+                    softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                }
+
+                manager.addView(wrapper, params)
+                wm = manager
+                rootFrame = wrapper
+                screenView = content
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed attaching panic overlay: ${e.message}")
+            }
+        }
+    }
+
+    fun suspendForEmergency() {
+        suspendedForEmergency = true
+        removeViewNow()
+    }
+
+    fun resumeAfterEmergency(ctx: Context) {
+        suspendedForEmergency = false
+        if (PanicController.isArmed() && !PanicController.isEmergencyWindowActive()) {
+            show(ctx)
+        }
+    }
+
+    fun dismiss() {
+        suspendedForEmergency = false
+        removeViewNow()
+    }
+
+    private fun removeViewNow() {
+        main.post {
+            val view = rootFrame ?: return@post
+            rootFrame = null
+            try {
+                wm?.removeViewImmediate(view)
+            } catch (_: Throwable) {
+                try { wm?.removeView(view) } catch (_: Throwable) {}
+            }
+            screenView?.release()
+            screenView = null
+        }
+    }
+}
