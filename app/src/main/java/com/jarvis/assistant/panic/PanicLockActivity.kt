@@ -108,11 +108,20 @@ class PanicLockActivity : ComponentActivity() {
 
     private fun applyEdgeToEdgeFullscreen() {
         try {
+            val doHardLocked = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(this) &&
+                com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(this)
             val ctrl = WindowInsetsControllerCompat(window, window.decorView)
-            ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-            ctrl.hide(WindowInsetsCompat.Type.systemBars())
+            ctrl.isAppearanceLightStatusBars = false
+            ctrl.isAppearanceLightNavigationBars = false
+            if (!doHardLocked) {
+                ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                ctrl.hide(WindowInsetsCompat.Type.systemBars())
+            }
             androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets ->
-                if (PanicController.isArmed()) {
+                if (PanicController.isArmed() &&
+                    !(com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(this) &&
+                        com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(this))
+                ) {
                     WindowInsetsControllerCompat(window, v).hide(WindowInsetsCompat.Type.systemBars())
                 }
                 val safe = insets.getInsets(

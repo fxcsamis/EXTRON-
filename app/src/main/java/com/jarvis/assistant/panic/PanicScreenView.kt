@@ -660,6 +660,13 @@ class PanicScreenView(
 
     private fun startFigureAnimations() {
         if (animationsReleased) return
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            stopFigureAnimations()
+            figurePose1View.alpha = 1f
+            figurePose2View.alpha = 0f
+            figureStage.translationY = 0f
+            return
+        }
         if (poseCycleAnimator?.isRunning != true) {
             val fade1To2 = AnimatorSet().apply {
                 playTogether(
@@ -679,7 +686,10 @@ class PanicScreenView(
                 playSequentially(fade1To2, fade2To1)
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
-                        if (!animationsReleased && root.isAttachedToWindow) {
+                        if (!animationsReleased &&
+                            root.isAttachedToWindow &&
+                            android.animation.ValueAnimator.areAnimatorsEnabled()
+                        ) {
                             start()
                         }
                     }

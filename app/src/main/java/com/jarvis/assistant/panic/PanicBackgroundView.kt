@@ -54,6 +54,12 @@ class PanicBackgroundView @JvmOverloads constructor(
     }
 
     fun startAnimation() {
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            stopAnimation()
+            pulsePaint.alpha = 215
+            invalidate()
+            return
+        }
         if (pulseAnimator?.isRunning == true) return
         pulseAnimator = ValueAnimator.ofFloat(0.58f, 1.0f).apply {
             duration = 5_200L

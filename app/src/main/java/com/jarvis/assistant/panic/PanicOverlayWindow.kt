@@ -103,13 +103,20 @@ object PanicOverlayWindow {
     @Suppress("DEPRECATION")
     private fun hideOverlaySystemBars(view: View, content: PanicScreenView) {
         try {
+            val ctx = view.context
+            val doHardLocked = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(ctx) &&
+                com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(ctx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                view.windowInsetsController?.apply {
-                    hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                    systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
+                if (!doHardLocked) {
+                    view.windowInsetsController?.apply {
+                        hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                        systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
+                    }
                 }
                 view.setOnApplyWindowInsetsListener { v, insets ->
-                    if (PanicController.isArmed()) {
+                    val hardLockedNow = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(v.context) &&
+                        com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(v.context)
+                    if (PanicController.isArmed() && !hardLockedNow) {
                         v.windowInsetsController?.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
                     }
                     val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -117,7 +124,7 @@ object PanicOverlayWindow {
                     content.applySafeAreaInsets(safe.top, maxOf(safe.bottom, ime.bottom))
                     WindowInsets.CONSUMED
                 }
-            } else {
+            } else if (!doHardLocked) {
                 view.systemUiVisibility = (
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
                         View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
