@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="44dp"
+    android:height="36dp"
+    android:viewportWidth="44"
+    android:viewportHeight="36">
+
+    <!-- White left outer triangle chevron forming stylized A -->
+    <path android:pathData="M21.5,2 L6.5,32 L13.8,32 L21.5,14.5 L26.5,25.5 L33.5,25.5 L21.5,2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="8"
+                android:startY="2"
+                android:endX="28"
+                android:endY="32"
+                android:startColor="#FFFFFFFF"
+                android:endColor="#FFD2D6DE" />
+        </aapt:attr>
+    </path>
+
+    <!-- Crimson swooping slash bar cutting across triangle -->
+    <path android:pathData="M2,33.5 C10.5,23.5 22.5,20.5 39.5,27.5 C31.5,25.8 21.5,25.8 11.8,33.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="2"
+                android:startY="33"
+                android:endX="39.5"
+                android:endY="27.5"
+                android:startColor="#FFFF1E2D"
+                android:centerColor="#FFFF3B47"
+                android:endColor="#FFC40014" />
+        </aapt:attr>
+    </path>
+
+    <!-- Right red accent leg segment -->
+    <path
+        android:pathData="M27.8,26.8 L34.2,32 L27.0,32 L24.2,26.6 Z"
+        android:fillColor="#FFE61928" />
+</vector>

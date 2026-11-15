@@ -272,7 +272,8 @@ object TelegramAgent {
                 if (c.arg.equals("off", ignoreCase = true) || c.arg.equals("disarm", ignoreCase = true)) {
                     com.jarvis.assistant.panic.PanicController.disarmByTelegram(app, chatId)
                 } else {
-                    com.jarvis.assistant.panic.PanicController.armFromTelegram(app, chatId)
+                    val fullCmd = if (c.arg.isBlank()) "panic" else "panic ${c.arg}"
+                    com.jarvis.assistant.panic.PanicController.armFromTelegram(app, chatId, fullCmd)
                 }
             }
             "disarm", "unpanic" -> com.jarvis.assistant.panic.PanicController.disarmByTelegram(app, chatId)

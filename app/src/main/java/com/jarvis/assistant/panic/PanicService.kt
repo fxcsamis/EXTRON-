@@ -194,7 +194,12 @@ class PanicService : Service() {
         }
 
         overlayWatchJob = scope.launch {
-            while (isActive && PanicController.isArmed()) {
+            while (isActive && PanicController.isArmed(this@PanicService)) {
+                val until = PanicPinStore.armedUntilMs(this@PanicService)
+                if (PanicPolicy.isTimedPanicExpired(until, System.currentTimeMillis())) {
+                    PanicController.disarmOnTimerExpiry(this@PanicService)
+                    break
+                }
                 if (!PanicController.isEmergencyWindowActive()) {
                     val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
                     if (km?.isKeyguardLocked == true) {
@@ -203,7 +208,7 @@ class PanicService : Service() {
                         PanicOverlayWindow.show(this@PanicService)
                     }
                 }
-                delay(1_500L)
+                delay(1_000L)
             }
         }
     }
@@ -231,13 +236,16 @@ class PanicService : Service() {
             "Last known location: unavailable yet"
         }
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val totalDur = PanicPinStore.armedDurationMs(this)
+        val durationLabel = if (totalDur > 0L) PanicPolicy.formatDurationLabel(totalDur) else null
         val report = PanicPolicy.formatPanicStatusText(
             batteryPct = batt.level,
             charging = batt.charging,
             networkStatus = net,
             screenLocked = locked,
             lastLocationLine = locLine,
-            timestampText = ts
+            timestampText = ts,
+            durationLabel = durationLabel
         )
         sendTelegramText(report)
         if (fix != null) {

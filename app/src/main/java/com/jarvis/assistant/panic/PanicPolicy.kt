@@ -11,13 +11,44 @@ enum class PanicState {
 
 enum class ArmSource {
     TELEGRAM_OWNER,
-    LOCAL_OWNER
+    LOCAL_OWNER,
+    OFFLINE_SMS
 }
 
 enum class DisarmSource {
     PIN,
     STRICT_OWNER_VOICE,
-    TELEGRAM_OWNER
+    TELEGRAM_OWNER,
+    TIMER_EXPIRED
+}
+
+enum class TelegramPanicPromptStage {
+    IDLE,
+    AWAITING_USE_EXISTING_YN,
+    AWAITING_NEW_PIN
+}
+
+data class TelegramPanicSession(
+    val stage: TelegramPanicPromptStage = TelegramPanicPromptStage.IDLE,
+    val requestedDurationMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+sealed interface TelegramPanicDecision {
+    data class AskUseExistingPin(val durationMs: Long) : TelegramPanicDecision
+    data class PromptForTempPin(val durationMs: Long, val noExistingPin: Boolean) : TelegramPanicDecision
+    data class ArmWithExistingPin(val durationMs: Long) : TelegramPanicDecision
+    data class SaveTempPinAndArm(val newPin: String, val durationMs: Long) : TelegramPanicDecision
+    object PromptYesNo : TelegramPanicDecision
+    object InvalidPinFormat : TelegramPanicDecision
+    object Cancelled : TelegramPanicDecision
+    object PassThrough : TelegramPanicDecision
+}
+
+sealed interface DurationParseResult {
+    object Indefinite : DurationParseResult
+    data class Timed(val durationMs: Long) : DurationParseResult
+    data class Invalid(val reason: String) : DurationParseResult
 }
 
 data class PanicSnapshot(
@@ -26,19 +57,28 @@ data class PanicSnapshot(
     val armSource: ArmSource?,
     val lastDisarmedAtMs: Long,
     val lastDisarmSource: DisarmSource?,
-    val failedPinAttempts: Int
+    val failedPinAttempts: Int,
+    val armedUntilMs: Long = 0L,
+    val armedDurationMs: Long = 0L
 )
 
 /**
- * Pure JVM-testable security, state-machine, authorization, and emergency-dialer policy for Panic Mode.
+ * Pure JVM-testable security, state-machine, authorization, timed-expiry, Telegram PIN session,
+ * offline SMS trigger, and emergency-dialer policy for Panic Mode.
  *
- * Zero Android runtime dependencies so all authorization, PIN, strict-voice, and state-transition rules
- * run deterministically under local JUnit tests.
+ * Zero Android runtime dependencies so all authorization, PIN, strict-voice, timing, and state-transition
+ * rules run deterministically under local JUnit tests.
  */
 object PanicPolicy {
 
     const val PIN_MIN_LEN = 4
     const val PIN_MAX_LEN = 12
+    const val SMS_PASSWORD_MIN_LEN = 6
+    const val SMS_PASSWORD_MAX_LEN = 64
+    const val SMS_TRIGGER_COOLDOWN_MS = 60_000L
+    const val TELEGRAM_PROMPT_TIMEOUT_MS = 5L * 60_000L
+    const val MIN_PANIC_DURATION_MS = 60_000L
+    const val MAX_PANIC_DURATION_MS = 24L * 60L * 60L * 1000L
     const val STRICT_VOICE_THRESHOLD = 0.62f
     const val STRICT_VOICE_MAX_AGE_MS = 15_000L
     const val PIN_COOLDOWN_THRESHOLD = 5
@@ -69,6 +109,13 @@ object PanicPolicy {
 
     private val ARM_COMMANDS = setOf("panic", "panic on", "arm panic", "panic arm")
     private val DISARM_COMMANDS = setOf("disarm", "panic off", "unpanic", "panic disarm")
+    private val YES_TOKENS = setOf("yes", "y", "yeah", "yep", "ok", "okay", "sure", "haan", "ha", "hya", "hae")
+    private val NO_TOKENS = setOf("no", "n", "nah", "nope", "na")
+    private val CANCEL_TOKENS = setOf("cancel", "abort", "stop")
+    private val WEAK_SMS_PASSWORDS = setOf(
+        "123456", "12345678", "123456789", "000000", "111111", "password", "passcode",
+        "qwerty", "qwerty123", "panic", "panic123", "arkitak", "unlock", "admin123", "letmein"
+    )
 
     /**
      * Allowlist check: only a non-blank sender chatId strictly matching the linked owner chatId is authorized.
@@ -79,6 +126,9 @@ object PanicPolicy {
         return sender.isNotEmpty() && allowed.isNotEmpty() && sender == allowed
     }
 
+    /** Returns true only when Panic Mode is DISARMED; false whenever ARMED (Settings UI launch is blocked). */
+    fun isSettingsLaunchAllowed(state: PanicState): Boolean = state == PanicState.DISARMED
+
     fun normalizeCmd(raw: String): String =
         raw.trim()
             .removePrefix("/")
@@ -87,9 +137,150 @@ object PanicPolicy {
             .replace(Regex("\\s+"), " ")
             .trim()
 
-    fun isPanicArmCommand(raw: String): Boolean = normalizeCmd(raw) in ARM_COMMANDS
+    fun isPanicArmCommand(raw: String): Boolean {
+        val norm = normalizeCmd(raw)
+        if (norm in ARM_COMMANDS) return true
+        return Regex("^(?:panic(?:\\s+mode)?(?:\\s+on)?|arm\\s+panic)(?:\\s+for)?\\s+\\d+(?:\\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours))?$")
+            .matches(norm)
+    }
 
     fun isPanicDisarmCommand(raw: String): Boolean = normalizeCmd(raw) in DISARM_COMMANDS
+
+    fun parseYesNo(raw: String): Boolean? {
+        val norm = normalizeCmd(raw)
+        return when {
+            norm in YES_TOKENS -> true
+            norm in NO_TOKENS -> false
+            else -> null
+        }
+    }
+
+    fun isCancelCommand(raw: String): Boolean = normalizeCmd(raw) in CANCEL_TOKENS
+
+    /**
+     * Extracts PIN digits from `"set pin 4821"`, `"pin 4821"`, or bare digits when in prompt mode.
+     * Returns `Pair(isSetPinAttempt, digitsOrNull)`.
+     */
+    fun extractPinInput(raw: String, allowBareDigits: Boolean): Pair<Boolean, String?> {
+        val trimmed = raw.trim()
+        val explicit = Regex("^(?:set\\s*pin|pin)\\s+(.+)$", RegexOption.IGNORE_CASE).find(trimmed)
+        if (explicit != null) {
+            val candidate = explicit.groupValues[1].trim()
+            return true to candidate
+        }
+        if (allowBareDigits && trimmed.isNotEmpty()) {
+            return true to trimmed
+        }
+        return false to null
+    }
+
+    /**
+     * Pure state machine for interactive Telegram Panic PIN setup & confirmation.
+     * Guarantees raw PINs are never echoed in any message or logged.
+     */
+    fun stepTelegramPanicCommand(
+        session: TelegramPanicSession,
+        hasExistingPin: Boolean,
+        rawInput: String,
+        nowMs: Long
+    ): Pair<TelegramPanicSession, TelegramPanicDecision> {
+        val activeSession = if (session.stage != TelegramPanicPromptStage.IDLE &&
+            nowMs - session.updatedAtMs > TELEGRAM_PROMPT_TIMEOUT_MS
+        ) {
+            TelegramPanicSession()
+        } else {
+            session
+        }
+
+        if (isPanicArmCommand(rawInput)) {
+            val durationMs = parsePanicDurationMs(rawInput) ?: 0L
+            return if (hasExistingPin) {
+                TelegramPanicSession(TelegramPanicPromptStage.AWAITING_USE_EXISTING_YN, durationMs, nowMs) to
+                    TelegramPanicDecision.AskUseExistingPin(durationMs)
+            } else {
+                TelegramPanicSession(TelegramPanicPromptStage.AWAITING_NEW_PIN, durationMs, nowMs) to
+                    TelegramPanicDecision.PromptForTempPin(durationMs, noExistingPin = true)
+            }
+        }
+
+        if (activeSession.stage == TelegramPanicPromptStage.IDLE) {
+            return TelegramPanicSession() to TelegramPanicDecision.PassThrough
+        }
+
+        if (isCancelCommand(rawInput) || isPanicDisarmCommand(rawInput)) {
+            return TelegramPanicSession() to TelegramPanicDecision.Cancelled
+        }
+
+        return when (activeSession.stage) {
+            TelegramPanicPromptStage.AWAITING_USE_EXISTING_YN -> {
+                when (parseYesNo(rawInput)) {
+                    true -> TelegramPanicSession() to TelegramPanicDecision.ArmWithExistingPin(activeSession.requestedDurationMs)
+                    false -> TelegramPanicSession(
+                        TelegramPanicPromptStage.AWAITING_NEW_PIN,
+                        activeSession.requestedDurationMs,
+                        nowMs
+                    ) to TelegramPanicDecision.PromptForTempPin(activeSession.requestedDurationMs, noExistingPin = false)
+                    null -> activeSession.copy(updatedAtMs = nowMs) to TelegramPanicDecision.PromptYesNo
+                }
+            }
+            TelegramPanicPromptStage.AWAITING_NEW_PIN -> {
+                val (attempted, candidate) = extractPinInput(rawInput, allowBareDigits = true)
+                if (!attempted || candidate == null || !isValidPinFormat(candidate)) {
+                    activeSession.copy(updatedAtMs = nowMs) to TelegramPanicDecision.InvalidPinFormat
+                } else {
+                    TelegramPanicSession() to TelegramPanicDecision.SaveTempPinAndArm(
+                        newPin = candidate.trim(),
+                        durationMs = activeSession.requestedDurationMs
+                    )
+                }
+            }
+            TelegramPanicPromptStage.IDLE -> TelegramPanicSession() to TelegramPanicDecision.PassThrough
+        }
+    }
+
+    /**
+     * Parses timed Panic duration from commands such as `"panic 10"`, `"panic mode on for 10 minutes"`,
+     * `"panic for 2 hours"`, `"panic 15m"`. Returns `null` when indefinite (no duration requested).
+     */
+    fun parsePanicDurationMs(rawCommand: String): Long? =
+        when (val res = parsePanicDurationResult(rawCommand)) {
+            is DurationParseResult.Timed -> res.durationMs
+            DurationParseResult.Indefinite, is DurationParseResult.Invalid -> null
+        }
+
+    fun parsePanicDurationResult(rawCommand: String): DurationParseResult {
+        val norm = normalizeCmd(rawCommand)
+        if (norm in ARM_COMMANDS) return DurationParseResult.Indefinite
+        val match = Regex("(-?\\d+)\\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?$")
+            .find(norm) ?: return DurationParseResult.Indefinite
+        val amount = match.groupValues[1].toLongOrNull()
+            ?: return DurationParseResult.Invalid("Could not read Panic duration.")
+        if (amount <= 0L) {
+            return DurationParseResult.Invalid("Duration must be at least 1 minute.")
+        }
+        val unit = match.groupValues[2].lowercase(Locale.ROOT)
+        val rawMs = when {
+            unit.startsWith("h") -> amount * 60L * 60_000L
+            else -> amount * 60_000L
+        }
+        return DurationParseResult.Timed(rawMs.coerceIn(MIN_PANIC_DURATION_MS, MAX_PANIC_DURATION_MS))
+    }
+
+    fun isTimedPanicExpired(armedUntilMs: Long, nowMs: Long): Boolean =
+        armedUntilMs > 0L && nowMs >= armedUntilMs
+
+    fun formatDurationLabel(durationMs: Long): String {
+        if (durationMs <= 0L) return "until disarmed"
+        val totalMin = (durationMs / 60_000L).coerceAtLeast(1L)
+        return when {
+            totalMin % 60L == 0L && totalMin >= 60L -> {
+                val hrs = totalMin / 60L
+                if (hrs == 1L) "1 hour" else "$hrs hours"
+            }
+            totalMin == 1L -> "1 minute"
+            else -> "$totalMin minutes"
+        }
+    }
 
     fun isValidPinFormat(pin: String): Boolean =
         pin.length in PIN_MIN_LEN..PIN_MAX_LEN && pin.all { it.isDigit() }
@@ -119,6 +310,68 @@ object PanicPolicy {
             actual.toByteArray(Charsets.UTF_8),
             expectedHash.toByteArray(Charsets.UTF_8)
         )
+    }
+
+    // ---- PART D: Offline SMS Panic Password helpers
+
+    fun normalizeSmsSecret(raw: String): String = raw.trim().lowercase(Locale.ROOT)
+
+    fun isValidSmsPanicPasswordFormat(raw: String): Boolean {
+        val clean = raw.trim()
+        return clean.length in SMS_PASSWORD_MIN_LEN..SMS_PASSWORD_MAX_LEN &&
+            !clean.contains('\n') &&
+            !clean.contains('\r')
+    }
+
+    fun isWeakSmsPanicPassword(raw: String): Boolean {
+        val norm = normalizeSmsSecret(raw)
+        if (norm.length < 10) return true
+        if (norm.all { it.isDigit() }) return true
+        return norm in WEAK_SMS_PASSWORDS
+    }
+
+    fun hashSmsPassword(rawPassword: String, salt: String): String =
+        hashPin(normalizeSmsSecret(rawPassword), salt)
+
+    /** Constant-time verification of incoming SMS text (exact match, case-insensitive, trimmed). */
+    fun verifySmsPassword(incomingBody: String, expectedHash: String, expectedSalt: String): Boolean {
+        val clean = normalizeSmsSecret(incomingBody)
+        if (clean.length !in SMS_PASSWORD_MIN_LEN..SMS_PASSWORD_MAX_LEN) return false
+        if (expectedHash.isEmpty() || expectedSalt.isEmpty()) return false
+        val actual = hashPin(clean, expectedSalt)
+        return MessageDigest.isEqual(
+            actual.toByteArray(Charsets.UTF_8),
+            expectedHash.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    fun isSmsTriggerRateLimited(
+        lastTriggerAtMs: Long,
+        nowMs: Long,
+        windowMs: Long = SMS_TRIGGER_COOLDOWN_MS
+    ): Boolean = lastTriggerAtMs > 0L && (nowMs - lastTriggerAtMs) in 0L until windowMs
+
+    /**
+     * Compact offline SMS reply sent back to the triggering phone number.
+     * NEVER includes IMEI, IMSI, SIM serial, or device owner phone number.
+     */
+    fun formatOfflineSmsLocationReply(
+        lat: Double?,
+        lon: Double?,
+        accuracyMeters: Float?,
+        batteryPct: Int,
+        timestampText: String
+    ): String {
+        val batt = if (batteryPct >= 0) "$batteryPct%" else "unknown"
+        val locPart = if (lat != null && lon != null) {
+            val latS = String.format(Locale.US, "%.6f", lat)
+            val lonS = String.format(Locale.US, "%.6f", lon)
+            val accS = if (accuracyMeters != null && accuracyMeters > 0f) " (+-${accuracyMeters.toInt()}m)" else ""
+            "Loc: $latS,$lonS$accS\nhttps://maps.google.com/?q=$latS,$lonS"
+        } else {
+            "Loc: GPS fix unavailable right now (offline)"
+        }
+        return "ARKITAK PANIC ON\n$locPart\nBatt: $batt | $timestampText"
     }
 
     /**
@@ -188,7 +441,8 @@ object PanicPolicy {
         networkStatus: String,
         screenLocked: Boolean,
         lastLocationLine: String,
-        timestampText: String
+        timestampText: String,
+        durationLabel: String? = null
     ): String {
         val cleanMap = sanitizeTelemetryMap(
             mapOf(
@@ -200,6 +454,7 @@ object PanicPolicy {
         )
         return buildString {
             appendLine("PANIC MODE ACTIVATED")
+            if (!durationLabel.isNullOrBlank()) appendLine("Duration: $durationLabel")
             appendLine("Time: ${cleanMap["time"]}")
             appendLine("Battery: ${cleanMap["battery"]}")
             appendLine("Network: ${cleanMap["network"]}")
@@ -210,13 +465,15 @@ object PanicPolicy {
 
     /**
      * Thread-safe Panic Mode state machine.
-     * Guarantees all three authorized disarm paths ([DisarmSource.PIN], [DisarmSource.STRICT_OWNER_VOICE],
-     * [DisarmSource.TELEGRAM_OWNER]) always transition [PanicState.ARMED] -> [PanicState.DISARMED].
+     * Guarantees all authorized disarm paths ([DisarmSource.PIN], [DisarmSource.STRICT_OWNER_VOICE],
+     * [DisarmSource.TELEGRAM_OWNER], and [DisarmSource.TIMER_EXPIRED]) transition [PanicState.ARMED] -> [PanicState.DISARMED].
      */
     class PanicStateMachine {
         @Volatile
         private var state: PanicState = PanicState.DISARMED
         private var armedAtMs: Long = 0L
+        private var armedUntilMs: Long = 0L
+        private var armedDurationMs: Long = 0L
         private var armSource: ArmSource? = null
         private var lastDisarmedAtMs: Long = 0L
         private var lastDisarmSource: DisarmSource? = null
@@ -232,10 +489,35 @@ object PanicPolicy {
         fun isArmed(): Boolean = state == PanicState.ARMED
 
         @Synchronized
-        fun arm(source: ArmSource, authorized: Boolean, nowMs: Long = System.currentTimeMillis()): Boolean {
+        fun isSettingsLaunchAllowed(): Boolean = isSettingsLaunchAllowed(state)
+
+        @Synchronized
+        fun armedUntilMs(): Long = armedUntilMs
+
+        @Synchronized
+        fun armedDurationMs(): Long = armedDurationMs
+
+        @Synchronized
+        fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+            state == PanicState.ARMED && isTimedPanicExpired(armedUntilMs, nowMs)
+
+        @Synchronized
+        fun arm(
+            source: ArmSource,
+            authorized: Boolean,
+            nowMs: Long = System.currentTimeMillis(),
+            durationMs: Long = 0L
+        ): Boolean {
             if (!authorized) return false
             state = PanicState.ARMED
             if (armedAtMs == 0L) armedAtMs = nowMs
+            if (durationMs > 0L) {
+                armedDurationMs = durationMs
+                armedUntilMs = nowMs + durationMs
+            } else {
+                armedDurationMs = 0L
+                armedUntilMs = 0L
+            }
             armSource = source
             failedPinAttempts = 0
             lastFailedPinAtMs = 0L
@@ -248,6 +530,8 @@ object PanicPolicy {
             if (state == PanicState.DISARMED) return true
             state = PanicState.DISARMED
             armedAtMs = 0L
+            armedUntilMs = 0L
+            armedDurationMs = 0L
             armSource = null
             lastDisarmedAtMs = nowMs
             lastDisarmSource = source
@@ -293,7 +577,9 @@ object PanicPolicy {
             armSource = armSource,
             lastDisarmedAtMs = lastDisarmedAtMs,
             lastDisarmSource = lastDisarmSource,
-            failedPinAttempts = failedPinAttempts
+            failedPinAttempts = failedPinAttempts,
+            armedUntilMs = armedUntilMs,
+            armedDurationMs = armedDurationMs
         )
     }
 }

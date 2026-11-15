@@ -87,8 +87,19 @@ class DeviceOwnerInstrumentedTest {
             assertTrue(DeviceOwnerManager.applyPostProvisioningProtections(ctx))
             assertTrue(DeviceOwnerManager.isUninstallBlocked(ctx))
             assertEquals(PanicSuppressionMode.LOCK_TASK, DeviceOwnerManager.suppressionMode(ctx))
+            try {
+                assertTrue(DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(ctx, true))
+                assertTrue(DeviceOwnerManager.isStatusBarDisabled(ctx))
+            } finally {
+                assertTrue(DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(ctx, false))
+                assertFalse(DeviceOwnerManager.isStatusBarDisabled(ctx))
+            }
+            val wifiRes = com.jarvis.assistant.panic.PanicController.restoreWifiOnArmIfPossible(ctx)
+            assertTrue(wifiRes.isDeviceOwner)
+            assertFalse(wifiRes.mobileDataPossible)
         } else {
             assertEquals(PanicSuppressionMode.ACCESSIBILITY_FALLBACK, DeviceOwnerManager.suppressionMode(ctx))
+            assertFalse(DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(ctx, true))
         }
     }
 }

@@ -14,10 +14,14 @@ class PowerGuardReceiver : BroadcastReceiver() {
         val done = { try { pr.finish() } catch (_: Throwable) { /* PendingResult finish cleanup */ } }
         try {
             when (intent?.action) {
-                Intent.ACTION_LOCKED_BOOT_COMPLETED -> PowerGuard.onBoot(context, locked = true, done = done)
+                Intent.ACTION_LOCKED_BOOT_COMPLETED -> {
+                    com.jarvis.assistant.panic.PanicController.restoreOnBoot(context, lockedBoot = true)
+                    PowerGuard.onBoot(context, locked = true, done = done)
+                }
                 Intent.ACTION_BOOT_COMPLETED, "android.intent.action.QUICKBOOT_POWERON", "com.htc.intent.action.QUICKBOOT_POWERON" -> {
                     // the full app starts first (BootReceiver / JarvisApp), then the unlocked report
                     PowerGuard.syncCredentials(context)
+                    com.jarvis.assistant.panic.PanicController.restoreOnBoot(context, lockedBoot = false)
                     PowerGuard.onBoot(context, locked = false, done = done)
                 }
                 Intent.ACTION_SHUTDOWN -> Thread { try { PowerGuard.onShutdown(context) } finally { done() } }.start()

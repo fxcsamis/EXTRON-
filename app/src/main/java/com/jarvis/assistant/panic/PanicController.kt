@@ -1,10 +1,16 @@
 package com.jarvis.assistant.panic
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import com.jarvis.assistant.JarvisApp
+import com.jarvis.assistant.admin.DeviceOwnerManager
 import com.jarvis.assistant.audio.OwnerVoiceManager
+import com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService
 import com.jarvis.assistant.background.JarvisConversationService
 import com.jarvis.assistant.background.KeepAlive
 import com.jarvis.assistant.remote.TelegramBridge
@@ -12,10 +18,22 @@ import com.jarvis.assistant.remote.TelegramRemote
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+data class ConnectivityRecoveryResult(
+    val wifiAttempted: Boolean,
+    val wifiEnabledOrRequested: Boolean,
+    val isDeviceOwner: Boolean,
+    val mobileDataPossible: Boolean = false,
+    val note: String
+)
 
 /**
  * Central Android coordinator bridging [PanicPolicy.PanicStateMachine], [PanicPinStore],
- * [PanicService], [PanicLockActivity], [PanicOverlayWindow], [TelegramBridge], and [OwnerVoiceManager].
+ * [PanicService], [PanicLockActivity], [PanicOverlayWindow], [DeviceOwnerManager],
+ * [ArkitakNotificationListenerService], [TelegramBridge], [SmsCommandReceiver], and [OwnerVoiceManager].
  */
 object PanicController {
 
@@ -28,17 +46,44 @@ object PanicController {
     private val _emergencyActiveFlow = MutableStateFlow(false)
     val emergencyActiveFlow: StateFlow<Boolean> = _emergencyActiveFlow.asStateFlow()
 
+    @Volatile
+    var lastConnectivityResult: ConnectivityRecoveryResult? = null
+        private set
+
+    private val telegramSessions = ConcurrentHashMap<String, TelegramPanicSession>()
+
     fun isArmed(): Boolean = stateMachine.isArmed()
 
     fun isArmed(ctx: Context): Boolean {
-        if (!stateMachine.isArmed() && PanicPinStore.isArmedPersisted(ctx)) {
-            stateMachine.arm(ArmSource.LOCAL_OWNER, authorized = true)
+        val app = ctx.applicationContext
+        if (!stateMachine.isArmed() && PanicPinStore.isArmedPersisted(app)) {
+            val now = System.currentTimeMillis()
+            val until = PanicPinStore.armedUntilMs(app)
+            if (PanicPolicy.isTimedPanicExpired(until, now)) {
+                PanicPinStore.setArmedPersisted(app, false)
+                _armedFlow.value = false
+                return false
+            }
+            val remaining = if (until > 0L) (until - now).coerceAtLeast(1_000L) else 0L
+            stateMachine.arm(ArmSource.LOCAL_OWNER, authorized = true, nowMs = now, durationMs = remaining)
             _armedFlow.value = true
         }
         return stateMachine.isArmed()
     }
 
     fun isEmergencyWindowActive(): Boolean = stateMachine.isEmergencyWindowActive()
+
+    fun hasPendingTelegramPanicPrompt(chatId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val key = chatId.trim()
+        if (key.isEmpty()) return false
+        val session = telegramSessions[key] ?: return false
+        if (session.stage == TelegramPanicPromptStage.IDLE) return false
+        if (nowMs - session.updatedAtMs > PanicPolicy.TELEGRAM_PROMPT_TIMEOUT_MS) {
+            telegramSessions.remove(key)
+            return false
+        }
+        return true
+    }
 
     fun onEmergencyUiVisible() {
         stateMachine.allowEmergencyWindow()
@@ -48,50 +93,223 @@ object PanicController {
 
     fun onNonEmergencyWindowVisible(ctx: Context) {
         if (!stateMachine.isArmed()) return
+        val app = ctx.applicationContext
         if (!stateMachine.isEmergencyWindowActive() || stateMachine.clearEmergencyWindowIfSettled()) {
             _emergencyActiveFlow.value = false
-            bringPanicUiToFront(ctx)
+            DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, true)
+            bringPanicUiToFront(app)
         }
     }
 
     fun restoreIfArmed(ctx: Context) {
+        restoreOnBoot(ctx, lockedBoot = false)
+    }
+
+    fun restoreOnBoot(ctx: Context, lockedBoot: Boolean) {
         val app = ctx.applicationContext
-        if (PanicPinStore.isArmedPersisted(app)) {
-            stateMachine.arm(ArmSource.LOCAL_OWNER, authorized = true)
-            _armedFlow.value = true
+        if (!PanicPinStore.isArmedPersisted(app)) return
+
+        val bootElapsedMs = SystemClock.elapsedRealtime()
+        val now = System.currentTimeMillis()
+        val until = PanicPinStore.armedUntilMs(app)
+        val totalDur = PanicPinStore.armedDurationMs(app)
+
+        if (PanicPolicy.isTimedPanicExpired(until, now)) {
+            Log.i(TAG, "Timed Panic Mode expired while powered off (boot+${bootElapsedMs}ms); disarming cleanly.")
+            stateMachine.disarm(DisarmSource.TIMER_EXPIRED, authorized = true, nowMs = now)
+            PanicPinStore.setArmedPersisted(app, false)
+            _armedFlow.value = false
+            DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, false)
+            if (!lockedBoot) {
+                restoreDndSuppression(app)
+                val label = PanicPolicy.formatDurationLabel(totalDur)
+                TelegramBridge.notifyOwner(app, "Panic mode auto-ended after $label (completed while phone was off).")
+            }
+            return
+        }
+
+        val remaining = if (until > 0L) (until - now).coerceAtLeast(1_000L) else 0L
+        stateMachine.arm(ArmSource.LOCAL_OWNER, authorized = true, nowMs = now, durationMs = remaining)
+        _armedFlow.value = true
+        Log.i(TAG, "Panic Mode restored on boot (locked=$lockedBoot, boot+${bootElapsedMs}ms, remainingMs=$remaining)")
+
+        DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, true)
+        if (!lockedBoot) {
+            applyDndAndNotificationSuppression(app)
+            restoreWifiOnArmIfPossible(app)
             PanicService.start(app)
             bringPanicUiToFront(app)
         }
     }
 
-    fun armFromTelegram(ctx: Context, senderChatId: String): String {
+    /**
+     * PART A entry point for Telegram `"panic"` / `"panic <N>"` commands:
+     * - If an in-app PIN is already stored: NEVER ask for a raw PIN immediately; instead confirm yes/no.
+     * - If no PIN is stored: prompt the owner to set a temporary session PIN via `"set pin <digits>"`.
+     * - Never logs or echoes raw PIN digits in any Telegram reply or Logcat.
+     */
+    fun armFromTelegram(ctx: Context, senderChatId: String, rawCommand: String = "panic"): String {
         val app = ctx.applicationContext
         val linkedChat = TelegramRemote.chatId(app)
-        val authorized = PanicPolicy.isSenderAllowed(senderChatId, linkedChat)
-        if (!authorized) {
+        if (!PanicPolicy.isSenderAllowed(senderChatId, linkedChat)) {
             Log.w(TAG, "Rejected panic arm attempt from non-allowlisted chat")
             return "Not authorized: only the linked owner chat can trigger Panic Mode."
         }
-        if (!stateMachine.arm(ArmSource.TELEGRAM_OWNER, authorized = true)) {
-            return "Could not arm Panic Mode."
+        return when (val durRes = PanicPolicy.parsePanicDurationResult(rawCommand)) {
+            is DurationParseResult.Invalid -> durRes.reason
+            DurationParseResult.Indefinite, is DurationParseResult.Timed -> {
+                handleTelegramPanicInput(app, senderChatId, rawCommand)
+            }
         }
-        onArmedTransition(app)
-        val pinStatus = if (PanicPinStore.hasPin(app)) {
-            "Owner PIN is set."
-        } else {
-            "Note: no Panic PIN is saved yet; use 'disarm' here or enrolled strict owner voice to unlock."
-        }
-        return "Panic mode activated. Live status and location tracking started. $pinStatus Send 'disarm' to turn it off."
     }
 
-    fun armLocally(ctx: Context): Pair<Boolean, String> {
+    /**
+     * Processes Telegram `"panic..."` AND follow-up `"yes"` / `"no"` / `"set pin <digits>"` replies
+     * strictly for the allowlisted owner chat. Never logs or echoes raw PIN digits.
+     */
+    fun handlePendingTelegramPanicReply(ctx: Context, senderChatId: String, rawText: String): String? {
+        val app = ctx.applicationContext
+        val key = senderChatId.trim()
+        if (!PanicPolicy.isSenderAllowed(key, TelegramRemote.chatId(app))) {
+            telegramSessions.remove(key)
+            return null
+        }
+        if (!hasPendingTelegramPanicPrompt(key) && !PanicPolicy.isPanicArmCommand(rawText)) {
+            return null
+        }
+        return handleTelegramPanicInput(app, key, rawText)
+    }
+
+    private fun handleTelegramPanicInput(app: Context, senderChatId: String, rawInput: String): String {
+        val key = senderChatId.trim()
+        val now = System.currentTimeMillis()
+        val existing = telegramSessions[key] ?: TelegramPanicSession()
+        val hasPin = PanicPinStore.hasPin(app)
+        val (nextSession, decision) = PanicPolicy.stepTelegramPanicCommand(
+            session = existing,
+            hasExistingPin = hasPin,
+            rawInput = rawInput,
+            nowMs = now
+        )
+
+        if (nextSession.stage == TelegramPanicPromptStage.IDLE) {
+            telegramSessions.remove(key)
+        } else {
+            telegramSessions[key] = nextSession
+        }
+
+        return when (decision) {
+            is TelegramPanicDecision.AskUseExistingPin -> {
+                val durNote = if (decision.durationMs > 0L) {
+                    " (for ${PanicPolicy.formatDurationLabel(decision.durationMs)})"
+                } else {
+                    ""
+                }
+                "An in-app PIN is already set$durNote. Use that PIN to disarm? Reply yes/no."
+            }
+            is TelegramPanicDecision.PromptForTempPin -> {
+                if (decision.noExistingPin) {
+                    "No in-app Panic PIN is set yet. Send a temporary 4-12 digit PIN for this session using: set pin <digits> (never logged or echoed)."
+                } else {
+                    "Send a temporary 4-12 digit PIN for this session using: set pin <digits> (it replaces the disarm PIN slot using the same salted-hash vault and is never logged or echoed)."
+                }
+            }
+            TelegramPanicDecision.PromptYesNo ->
+                "Please reply yes or no (or send cancel)."
+            TelegramPanicDecision.InvalidPinFormat ->
+                "Invalid PIN format. Send 4-12 digits, e.g.: set pin <digits>"
+            TelegramPanicDecision.Cancelled ->
+                "Panic arm cancelled."
+            is TelegramPanicDecision.ArmWithExistingPin -> {
+                armAndSummarizeForTelegram(
+                    app = app,
+                    source = ArmSource.TELEGRAM_OWNER,
+                    durationMs = decision.durationMs,
+                    tempPinSession = false,
+                    prefix = null
+                )
+            }
+            is TelegramPanicDecision.SaveTempPinAndArm -> {
+                when (PanicPinStore.savePinCheckingCollision(app, decision.newPin)) {
+                    SecretSaveResult.COLLIDES_WITH_OTHER_SECRET -> {
+                        telegramSessions[key] = TelegramPanicSession(
+                            stage = TelegramPanicPromptStage.AWAITING_NEW_PIN,
+                            requestedDurationMs = decision.durationMs,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                        "That PIN cannot match your Offline SMS Panic password. Choose a different 4-12 digit PIN: set pin <digits>"
+                    }
+                    SecretSaveResult.INVALID_FORMAT -> {
+                        telegramSessions[key] = TelegramPanicSession(
+                            stage = TelegramPanicPromptStage.AWAITING_NEW_PIN,
+                            requestedDurationMs = decision.durationMs,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                        "Invalid PIN format. Send 4-12 digits: set pin <digits>"
+                    }
+                    SecretSaveResult.SAVED -> {
+                        // CRITICAL: NEVER echo the raw PIN digits in reply or logs.
+                        armAndSummarizeForTelegram(
+                            app = app,
+                            source = ArmSource.TELEGRAM_OWNER,
+                            durationMs = decision.durationMs,
+                            tempPinSession = true,
+                            prefix = "PIN set."
+                        )
+                    }
+                }
+            }
+            TelegramPanicDecision.PassThrough -> ""
+        }
+    }
+
+    private fun armAndSummarizeForTelegram(
+        app: Context,
+        source: ArmSource,
+        durationMs: Long,
+        tempPinSession: Boolean,
+        prefix: String?
+    ): String {
+        val now = System.currentTimeMillis()
+        if (!stateMachine.arm(source, authorized = true, nowMs = now, durationMs = durationMs)) {
+            return "Could not arm Panic Mode."
+        }
+        onArmedTransition(app, now, durationMs, tempPinSession)
+        val durLine = if (durationMs > 0L) {
+            "Auto-ends in ${PanicPolicy.formatDurationLabel(durationMs)} unless disarmed earlier."
+        } else {
+            "Stays armed until disarmed via PIN, strict owner voice, or Telegram 'disarm'."
+        }
+        val wifiLine = lastConnectivityResult?.note?.let { " Connectivity: $it." }.orEmpty()
+        return buildString {
+            if (!prefix.isNullOrBlank()) {
+                append(prefix)
+                append(" ")
+            }
+            append("Panic mode activated. $durLine Live status and location tracking started.$wifiLine Send 'disarm' to turn it off.")
+        }
+    }
+
+    fun armLocally(ctx: Context, durationMs: Long = 0L): Pair<Boolean, String> {
         val app = ctx.applicationContext
         if (!PanicPinStore.hasPin(app)) {
             return false to "Set an owner Panic PIN first before arming locally."
         }
-        stateMachine.arm(ArmSource.LOCAL_OWNER, authorized = true)
-        onArmedTransition(app)
-        return true to "Panic Mode activated."
+        val now = System.currentTimeMillis()
+        stateMachine.arm(ArmSource.LOCAL_OWNER, authorized = true, nowMs = now, durationMs = durationMs)
+        onArmedTransition(app, now, durationMs, tempPinSession = false)
+        val suffix = if (durationMs > 0L) " for ${PanicPolicy.formatDurationLabel(durationMs)}" else ""
+        return true to "Panic Mode activated$suffix."
+    }
+
+    fun armFromOfflineSms(ctx: Context, durationMs: Long = 0L): Boolean {
+        val app = ctx.applicationContext
+        val now = System.currentTimeMillis()
+        if (!stateMachine.arm(ArmSource.OFFLINE_SMS, authorized = true, nowMs = now, durationMs = durationMs)) {
+            return false
+        }
+        onArmedTransition(app, now, durationMs, tempPinSession = false)
+        return true
     }
 
     fun disarmByTelegram(ctx: Context, senderChatId: String): String {
@@ -102,6 +320,7 @@ object PanicController {
             Log.w(TAG, "Rejected panic disarm attempt from non-allowlisted chat")
             return "Not authorized: only the linked owner chat can disarm Panic Mode."
         }
+        telegramSessions.remove(senderChatId.trim())
         val wasArmed = stateMachine.isArmed() || PanicPinStore.isArmedPersisted(app)
         stateMachine.disarm(DisarmSource.TELEGRAM_OWNER, authorized = true)
         onDisarmedTransition(app)
@@ -110,6 +329,17 @@ object PanicController {
         } else {
             "Panic mode is already disarmed."
         }
+    }
+
+    fun disarmOnTimerExpiry(ctx: Context) {
+        val app = ctx.applicationContext
+        val totalDur = PanicPinStore.armedDurationMs(app).takeIf { it > 0L }
+            ?: stateMachine.armedDurationMs()
+        if (!stateMachine.isArmed() && !PanicPinStore.isArmedPersisted(app)) return
+        stateMachine.disarm(DisarmSource.TIMER_EXPIRED, authorized = true)
+        onDisarmedTransition(app)
+        val durLabel = PanicPolicy.formatDurationLabel(totalDur)
+        TelegramBridge.notifyOwner(app, "Panic mode auto-ended after $durLabel.")
     }
 
     fun attemptPinDisarm(ctx: Context, enteredPin: String): Pair<Boolean, String> {
@@ -162,20 +392,85 @@ object PanicController {
         return true to "Disarmed"
     }
 
+    /**
+     * Voice assistant tool handler (`panic_mode`).
+     * Supports arming locally (`action="arm"`, optional `duration_minutes`) only when an owner PIN is set,
+     * and reading status. Disarming through unauthenticated chat/tool is never bypassed; voice disarm runs
+     * strictly through `PanicScreenView`'s biometric sample verification (`verifyVoiceSampleAndDisarm`).
+     */
+    fun handleVoiceTool(ctx: Context, args: JSONObject): JSONObject {
+        val app = ctx.applicationContext
+        return when (val action = args.optString("action", "status").trim().lowercase(Locale.ROOT)) {
+            "arm", "on" -> {
+                val mins = args.optInt("duration_minutes", 0)
+                val durMs = if (mins > 0) {
+                    (mins.toLong() * 60_000L).coerceIn(PanicPolicy.MIN_PANIC_DURATION_MS, PanicPolicy.MAX_PANIC_DURATION_MS)
+                } else {
+                    0L
+                }
+                val (ok, msg) = armLocally(app, durMs)
+                JSONObject().put("success", ok).put("message", msg)
+            }
+            "status" -> {
+                val armed = isArmed(app)
+                val until = PanicPinStore.armedUntilMs(app)
+                val remMin = if (armed && until > System.currentTimeMillis()) {
+                    ((until - System.currentTimeMillis() + 59_999L) / 60_000L).coerceAtLeast(1L)
+                } else 0L
+                val desc = when {
+                    !armed -> "Panic Mode is disarmed."
+                    remMin > 0L -> "Panic Mode is ARMED (auto-ends in about $remMin minute(s))."
+                    else -> "Panic Mode is ARMED (until manually disarmed)."
+                }
+                JSONObject().put("success", true).put("armed", armed).put("message", desc)
+            }
+            else -> JSONObject()
+                .put("success", false)
+                .put("message", "Action '$action' is not permitted via assistant tool; use the lock-screen PIN, Verify Owner Voice button, or Telegram 'disarm'.")
+        }
+    }
+
+    fun declaration(): JSONObject = JSONObject()
+        .put("name", "panic_mode")
+        .put(
+            "description",
+            "Activates or checks ARKITAK anti-theft Panic Mode for the owner (for example 'panic mode on' or 'panic mode on for 10 minutes'). " +
+                "Requires an owner Panic PIN to be configured in Settings first. " +
+                "Disarming is never performed via this tool; disarm uses the on-device PIN, the Panic screen Verify Owner Voice button, or linked Telegram 'disarm'."
+        )
+        .put(
+            "parameters",
+            JSONObject()
+                .put("type", "OBJECT")
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put(
+                            "action",
+                            JSONObject().put("type", "STRING").put("description", "arm or status")
+                        )
+                        .put(
+                            "duration_minutes",
+                            JSONObject().put("type", "INTEGER").put("description", "Optional auto-disarm duration in minutes (omit or 0 for indefinite)")
+                        )
+                )
+        )
+
     fun launchEmergencyDialer(ctx: Context) {
         val app = ctx.applicationContext
         stateMachine.allowEmergencyWindow()
         _emergencyActiveFlow.value = true
         PanicOverlayWindow.suspendForEmergency()
+        DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, false)
         if (ctx is PanicLockActivity) {
-            com.jarvis.assistant.admin.DeviceOwnerManager.exitLockTaskSafely(ctx)
+            DeviceOwnerManager.exitLockTaskSafely(ctx)
             if (!ctx.isFinishing) {
                 try { ctx.finish() } catch (_: Throwable) {}
             }
         }
         val resumed = try { JarvisApp.instance.currentResumedActivity } catch (_: Throwable) { null }
         if (resumed is PanicLockActivity && resumed !== ctx) {
-            com.jarvis.assistant.admin.DeviceOwnerManager.exitLockTaskSafely(resumed)
+            DeviceOwnerManager.exitLockTaskSafely(resumed)
             if (!resumed.isFinishing) {
                 try { resumed.finish() } catch (_: Throwable) {}
             }
@@ -210,8 +505,102 @@ object PanicController {
         PanicOverlayWindow.resumeAfterEmergency(app)
     }
 
-    private fun onArmedTransition(app: Context) {
-        PanicPinStore.setArmedPersisted(app, true, System.currentTimeMillis())
+    /**
+     * PART E: Best-effort connectivity restore when Panic Mode arms:
+     * - Wi-Fi: calls `WifiManager.setWifiEnabled(true)`, which succeeds when Device Owner (or < API 29)
+     *   and returns `false` cleanly on stock non-DO Android 10+.
+     * - Mobile data: genuinely NOT POSSIBLE on non-system/non-carrier Android (`MODIFY_PHONE_STATE` required).
+     */
+    @Suppress("DEPRECATION")
+    fun restoreWifiOnArmIfPossible(ctx: Context): ConnectivityRecoveryResult {
+        val app = ctx.applicationContext
+        val isDo = DeviceOwnerManager.isDeviceOwnerApp(app)
+        val wm = app.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wm == null) {
+            val res = ConnectivityRecoveryResult(
+                wifiAttempted = false,
+                wifiEnabledOrRequested = false,
+                isDeviceOwner = isDo,
+                note = "WifiManager unavailable; mobile data toggle requires system privileges (not possible)"
+            )
+            lastConnectivityResult = res
+            return res
+        }
+        val alreadyOn = try { wm.isWifiEnabled } catch (_: Throwable) { false }
+        if (alreadyOn) {
+            val res = ConnectivityRecoveryResult(
+                wifiAttempted = false,
+                wifiEnabledOrRequested = true,
+                isDeviceOwner = isDo,
+                note = "Wi-Fi already ON (mobile data cannot be toggled by apps)"
+            )
+            lastConnectivityResult = res
+            return res
+        }
+        val enabledResult = try {
+            wm.setWifiEnabled(true)
+        } catch (t: Throwable) {
+            Log.w(TAG, "setWifiEnabled(true) threw ${t.javaClass.simpleName}: ${t.message}")
+            false
+        }
+        Log.i(TAG, "Wi-Fi enable attempt during Panic arm -> result=$enabledResult (deviceOwner=$isDo, sdk=${Build.VERSION.SDK_INT})")
+        val note = if (enabledResult) {
+            if (isDo) "Wi-Fi enable requested via Device Owner" else "Wi-Fi enable requested"
+        } else {
+            "Wi-Fi toggle blocked by Android 10+ (requires Device Owner); mobile data cannot be toggled"
+        }
+        val res = ConnectivityRecoveryResult(
+            wifiAttempted = true,
+            wifiEnabledOrRequested = enabledResult,
+            isDeviceOwner = isDo,
+            note = note
+        )
+        lastConnectivityResult = res
+        return res
+    }
+
+    private fun applyDndAndNotificationSuppression(app: Context) {
+        try {
+            ArkitakNotificationListenerService.cancelAllNonSelfOnPanic(app)
+        } catch (_: Throwable) {}
+        try {
+            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (nm.isNotificationPolicyAccessGranted) {
+                if (PanicPinStore.previousDndFilter(app) < 0) {
+                    PanicPinStore.setPreviousDndFilter(app, nm.currentInterruptionFilter)
+                }
+                nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed enabling DND during Panic: ${t.message}")
+        }
+    }
+
+    private fun restoreDndSuppression(app: Context) {
+        try {
+            val prev = PanicPinStore.previousDndFilter(app)
+            if (prev >= 0) {
+                PanicPinStore.setPreviousDndFilter(app, -1)
+                val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                if (nm != null && nm.isNotificationPolicyAccessGranted) {
+                    nm.setInterruptionFilter(prev)
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed restoring previous DND filter: ${t.message}")
+        }
+    }
+
+    private fun onArmedTransition(app: Context, nowMs: Long, durationMs: Long, tempPinSession: Boolean) {
+        val untilMs = if (durationMs > 0L) nowMs + durationMs else 0L
+        PanicPinStore.setArmedPersisted(
+            app,
+            armed = true,
+            atMs = nowMs,
+            untilMs = untilMs,
+            durationMs = durationMs,
+            tempPinSession = tempPinSession
+        )
         _armedFlow.value = true
         // Stop active voice session so mic hardware is free for strict voice disarm and assistant cannot act while locked.
         try {
@@ -219,6 +608,9 @@ object PanicController {
                 app.stopService(Intent(app, JarvisConversationService::class.java))
             }
         } catch (_: Throwable) {}
+        applyDndAndNotificationSuppression(app)
+        DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, true)
+        restoreWifiOnArmIfPossible(app)
         PanicService.start(app)
         bringPanicUiToFront(app)
     }
@@ -227,6 +619,8 @@ object PanicController {
         PanicPinStore.setArmedPersisted(app, false)
         _emergencyActiveFlow.value = false
         _armedFlow.value = false
+        DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, false)
+        restoreDndSuppression(app)
         PanicOverlayWindow.dismiss()
         PanicService.stop(app)
         try {

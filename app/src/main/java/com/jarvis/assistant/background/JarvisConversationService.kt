@@ -3325,6 +3325,11 @@ class JarvisConversationService : Service() {
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
 
+                    "panic_mode" -> {
+                        val r = com.jarvis.assistant.panic.PanicController.handleVoiceTool(applicationContext, args)
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
                     "shizuku" -> {
                         val r = com.jarvis.assistant.shizuku.ShizukuTool.handle(applicationContext, args)
                         r.keys().forEach { k -> result.put(k, r.get(k)) }

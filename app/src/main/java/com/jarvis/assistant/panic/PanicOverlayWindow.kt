@@ -2,12 +2,16 @@ package com.jarvis.assistant.panic
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 
@@ -15,7 +19,10 @@ import android.widget.FrameLayout
  * Full-screen `TYPE_APPLICATION_OVERLAY` barrier shown over unlocked apps while Panic Mode is ARMED
  * (when SYSTEM_ALERT_WINDOW is granted).
  *
- * CRITICAL SAFETY GUARANTEE:
+ * CRITICAL SAFETY GUARANTEE & HONEST LIMITS:
+ * - Covers full screen edge-to-edge including display cutouts and system bars (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`,
+ *   `FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS`), though Android `com.android.systemui` renders at higher Z-order
+ *   so SystemUI status-bar/QS swipe touches still require Device Owner `setStatusBarDisabled` or Accessibility dismissal.
  * - Immediately suspends/removes itself via [suspendForEmergency] whenever the user taps Emergency Call
  *   or an OS dialer/telecom screen enters the foreground, so emergency calling is NEVER obscured or blocked.
  * - Keeps Back button suppressed inside the focusable container; never claims to suppress hardware power key.
@@ -36,7 +43,7 @@ object PanicOverlayWindow {
     fun show(ctx: Context) {
         val app = ctx.applicationContext
         main.post {
-            if (!PanicController.isArmed() || PanicController.isEmergencyWindowActive() || suspendedForEmergency) {
+            if (!PanicController.isArmed(app) || PanicController.isEmergencyWindowActive() || suspendedForEmergency) {
                 return@post
             }
             if (!Settings.canDrawOverlays(app)) {
@@ -49,7 +56,7 @@ object PanicOverlayWindow {
                 val content = PanicScreenView(app) { dismiss() }
                 val wrapper = object : FrameLayout(app) {
                     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                        if (PanicController.isArmed() && event.keyCode == KeyEvent.KEYCODE_BACK) {
+                        if (PanicController.isArmed(app) && event.keyCode == KeyEvent.KEYCODE_BACK) {
                             return true
                         }
                         return super.dispatchKeyEvent(event)
@@ -68,14 +75,22 @@ object PanicOverlayWindow {
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                         WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                     PixelFormat.TRANSLUCENT
                 ).apply {
-                    gravity = Gravity.CENTER
+                    gravity = Gravity.FILL
+                    x = 0
+                    y = 0
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
                     softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 }
 
                 manager.addView(wrapper, params)
+                hideOverlaySystemBars(wrapper, content)
                 wm = manager
                 rootFrame = wrapper
                 screenView = content
@@ -83,6 +98,35 @@ object PanicOverlayWindow {
                 Log.w(TAG, "Failed attaching panic overlay: ${e.message}")
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hideOverlaySystemBars(view: View, content: PanicScreenView) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                view.windowInsetsController?.apply {
+                    hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
+                }
+                view.setOnApplyWindowInsetsListener { v, insets ->
+                    if (PanicController.isArmed()) {
+                        v.windowInsetsController?.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    }
+                    val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    val ime = insets.getInsets(WindowInsets.Type.ime())
+                    content.applySafeAreaInsets(safe.top, maxOf(safe.bottom, ime.bottom))
+                    WindowInsets.CONSUMED
+                }
+            } else {
+                view.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_FULLSCREEN
+                    )
+            }
+        } catch (_: Throwable) {}
     }
 
     fun suspendForEmergency() {

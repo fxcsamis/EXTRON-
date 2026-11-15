@@ -122,10 +122,12 @@ class SettingsFragment : Fragment() {
         }
 
         val pinSet = com.jarvis.assistant.panic.PanicPinStore.hasPin(requireContext())
-        binding.tvPanicPinStatus.text = if (pinSet) {
-            "Owner Panic PIN configured • Tap to manage or trigger"
-        } else {
-            "No Panic PIN set yet • Tap to configure"
+        val smsPwSet = com.jarvis.assistant.panic.PanicPinStore.hasSmsPassword(requireContext())
+        binding.tvPanicPinStatus.text = when {
+            pinSet && smsPwSet -> "Disarm PIN set • Offline SMS trigger set"
+            pinSet -> "Disarm PIN set • Tap to manage or set SMS trigger"
+            smsPwSet -> "No Disarm PIN set • Offline SMS trigger set"
+            else -> "No Panic PIN set yet • Tap to configure"
         }
 
         val isDeviceOwner = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(requireContext())
@@ -220,17 +222,35 @@ class SettingsFragment : Fragment() {
     private fun showPanicModeDialog() {
         val ctx = requireContext()
         val pinSet = com.jarvis.assistant.panic.PanicPinStore.hasPin(ctx)
+        val smsPwSet = com.jarvis.assistant.panic.PanicPinStore.hasSmsPassword(ctx)
         val nm = ctx.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
         val fullScreenAllowed = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             nm?.canUseFullScreenIntent() == true
         } else {
             true
         }
-        val fsNote = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            if (fullScreenAllowed) "\nFull-screen lock UI (API 34+): Granted."
-            else "\nFull-screen lock UI (API 34+): Denied (overlay still works when unlocked; tap Allow Full-Screen to permit lock-screen launch)."
-        } else {
-            ""
+        val dndAllowed = nm?.isNotificationPolicyAccessGranted == true
+        val notifAccessGranted = com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService.isEnabled(ctx)
+
+        val statusSummary = buildString {
+            append(
+                if (pinSet) {
+                    "Owner Disarm PIN is configured."
+                } else {
+                    "Configure a 4-12 digit owner Disarm PIN before activating Panic Mode locally."
+                }
+            )
+            append("\nOffline SMS Panic Trigger: ")
+            append(if (smsPwSet) "Configured (separate secret)." else "Not set.")
+            append("\nSuppress alerts (DND access): ")
+            append(if (dndAllowed) "Granted." else "Not granted.")
+            append("\nHide message previews (Notification Access): ")
+            append(if (notifAccessGranted) "Granted." else "Not granted.")
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                append("\nFull-screen lock UI (API 34+): ")
+                append(if (fullScreenAllowed) "Granted." else "Denied (overlay still works when unlocked).")
+            }
+            append("\n\nConnectivity note: ARKITAK can enable Wi-Fi on panic (when Device Owner), but cannot enable mobile data — this needs the phone to already have data enabled, or be near a known Wi-Fi network.")
         }
 
         val viewLayout = android.widget.LinearLayout(ctx).apply {
@@ -253,17 +273,37 @@ class SettingsFragment : Fragment() {
                     }
                 })
             }
+            if (!dndAllowed) {
+                addView(android.widget.Button(ctx).apply {
+                    text = "Allow Do Not Disturb Access"
+                    setOnClickListener {
+                        try {
+                            startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                        } catch (_: Throwable) {
+                            Toast.makeText(ctx, "Open Settings > Apps > Special app access > Do Not Disturb.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                })
+            }
+            if (!notifAccessGranted) {
+                addView(android.widget.Button(ctx).apply {
+                    text = "Allow Notification Access"
+                    setOnClickListener {
+                        com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService.openSettings(ctx)
+                    }
+                })
+            }
+            addView(android.widget.Button(ctx).apply {
+                text = if (smsPwSet) "Manage Offline SMS Panic Password" else "Set Offline SMS Panic Password"
+                setOnClickListener {
+                    showSmsPanicPasswordDialog()
+                }
+            })
         }
 
         val builder = com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
             .setTitle("Panic & Anti-Theft Mode")
-            .setMessage(
-                (if (pinSet) {
-                    "Owner Panic PIN is configured. You can change the PIN or manually activate Panic Mode."
-                } else {
-                    "Configure a 4-12 digit owner Panic PIN before activating Panic Mode locally."
-                }) + fsNote
-            )
+            .setMessage(statusSummary)
             .setView(viewLayout)
             .setPositiveButton(if (pinSet) "Change PIN" else "Set PIN") { _, _ ->
                 showSetPanicPinDialog()
@@ -272,11 +312,14 @@ class SettingsFragment : Fragment() {
 
         if (pinSet) {
             builder.setNeutralButton("Activate Panic") { _, _ ->
+                val labels = arrayOf("Until Disarmed (Indefinite)", "10 Minutes", "30 Minutes", "1 Hour")
+                val durations = longArrayOf(0L, 10L * 60_000L, 30L * 60_000L, 60L * 60_000L)
+                var selectedIdx = 0
                 com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
-                    .setTitle("Activate Panic Mode?")
-                    .setMessage("Locks device overlay until disarmed via owner PIN, strict owner voice, or Telegram 'disarm'. Emergency dialing stays enabled.")
+                    .setTitle("Activate Panic Mode")
+                    .setSingleChoiceItems(labels, 0) { _, which -> selectedIdx = which }
                     .setPositiveButton("Activate") { _, _ ->
-                        val (_, msg) = com.jarvis.assistant.panic.PanicController.armLocally(ctx)
+                        val (_, msg) = com.jarvis.assistant.panic.PanicController.armLocally(ctx, durations[selectedIdx])
                         Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                     }
                     .setNegativeButton("Cancel", null)
@@ -294,19 +337,99 @@ class SettingsFragment : Fragment() {
         }
         com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
             .setTitle("Set Owner Panic PIN")
-            .setMessage("Stored salted & encrypted locally. Required to disarm Panic Mode on-device (alongside strict owner voice & Telegram).")
+            .setMessage("Stored salted & encrypted locally. Must differ from your Offline SMS Panic password. Required to disarm Panic Mode on-device.")
             .setView(input)
             .setPositiveButton("Save PIN") { _, _ ->
                 val raw = input.text?.toString().orEmpty().trim()
-                if (com.jarvis.assistant.panic.PanicPinStore.savePin(ctx, raw)) {
-                    Toast.makeText(ctx, "Owner Panic PIN saved.", Toast.LENGTH_SHORT).show()
-                    loadUserData()
-                } else {
-                    Toast.makeText(ctx, "Enter 4 to 12 digits.", Toast.LENGTH_SHORT).show()
+                when (com.jarvis.assistant.panic.PanicPinStore.savePinCheckingCollision(ctx, raw)) {
+                    com.jarvis.assistant.panic.SecretSaveResult.SAVED -> {
+                        Toast.makeText(ctx, "Owner Panic PIN saved.", Toast.LENGTH_SHORT).show()
+                        loadUserData()
+                    }
+                    com.jarvis.assistant.panic.SecretSaveResult.COLLIDES_WITH_OTHER_SECRET -> {
+                        Toast.makeText(
+                            ctx,
+                            "Disarm PIN cannot match your Offline SMS Panic password. Choose a different PIN.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    com.jarvis.assistant.panic.SecretSaveResult.INVALID_FORMAT -> {
+                        Toast.makeText(ctx, "Enter 4 to 12 digits.", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun showSmsPanicPasswordDialog() {
+        val ctx = requireContext()
+        val hasExisting = com.jarvis.assistant.panic.PanicPinStore.hasSmsPassword(ctx)
+        val input = EditText(ctx).apply {
+            hint = "Secret phrase (6-64 chars, min 10 recommended)"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val dialogBuilder = com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
+            .setTitle("Offline SMS Panic Password")
+            .setMessage(
+                "SECURITY WARNING: Any phone number that texts this exact secret to your device while offline will trigger Panic Mode and receive your GPS location + battery by SMS (60s rate limit).\n\n" +
+                    "• Must be DIFFERENT from your Disarm PIN.\n" +
+                    "• Editable ONLY here in Settings (never via Telegram).\n" +
+                    "• Note: Because ARKITAK is not the default SMS app, the triggering SMS remains in the carrier SMS inbox; ARKITAK hides notifications when Notification Access is granted."
+            )
+            .setView(input)
+            .setPositiveButton("Save Password") { _, _ ->
+                val raw = input.text?.toString().orEmpty().trim()
+                if (!com.jarvis.assistant.panic.PanicPolicy.isValidSmsPanicPasswordFormat(raw)) {
+                    Toast.makeText(ctx, "Enter 6 to 64 single-line characters.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                if (com.jarvis.assistant.panic.PanicPinStore.verifyPin(ctx, raw)) {
+                    Toast.makeText(
+                        ctx,
+                        "SMS Panic Password cannot match your Disarm PIN. Choose a different secret.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setPositiveButton
+                }
+                if (com.jarvis.assistant.panic.PanicPolicy.isWeakSmsPanicPassword(raw)) {
+                    com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
+                        .setTitle("Weak Passphrase Warning")
+                        .setMessage("This secret is short, numeric-only, or common. Anyone who guesses it can trigger Panic Mode remotely by SMS. Use 10+ mixed characters instead, or confirm to save anyway.")
+                        .setPositiveButton("Save Anyway") { _, _ ->
+                            persistSmsPanicPassword(ctx, raw)
+                        }
+                        .setNegativeButton("Choose Stronger", null)
+                        .show()
+                } else {
+                    persistSmsPanicPassword(ctx, raw)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+
+        if (hasExisting) {
+            dialogBuilder.setNeutralButton("Clear") { _, _ ->
+                com.jarvis.assistant.panic.PanicPinStore.clearSmsPassword(ctx)
+                Toast.makeText(ctx, "Offline SMS Panic Password cleared.", Toast.LENGTH_SHORT).show()
+                loadUserData()
+            }
+        }
+        dialogBuilder.show()
+    }
+
+    private fun persistSmsPanicPassword(ctx: android.content.Context, raw: String) {
+        when (com.jarvis.assistant.panic.PanicPinStore.saveSmsPassword(ctx, raw)) {
+            com.jarvis.assistant.panic.SecretSaveResult.SAVED -> {
+                Toast.makeText(ctx, "Offline SMS Panic Password saved.", Toast.LENGTH_SHORT).show()
+                loadUserData()
+            }
+            com.jarvis.assistant.panic.SecretSaveResult.COLLIDES_WITH_OTHER_SECRET -> {
+                Toast.makeText(ctx, "SMS Panic Password cannot match your Disarm PIN.", Toast.LENGTH_LONG).show()
+            }
+            com.jarvis.assistant.panic.SecretSaveResult.INVALID_FORMAT -> {
+                Toast.makeText(ctx, "Invalid password format.", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun showLanguageDialog() {

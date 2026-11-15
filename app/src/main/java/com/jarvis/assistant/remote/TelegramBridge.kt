@@ -302,7 +302,9 @@ object TelegramBridge {
         val chatId = msg?.optJSONObject("chat")?.optLong("id")?.toString().orEmpty()
         val text = msg?.optString("text").orEmpty().trim()
         val pendingYesNo = hasPendingConfirmation(chatId) && SensitiveRemoteToolPolicy.parseDecision(text) != null
-        if (pendingYesNo || TelegramAgent.isInstant(normalizeCommand(text))) {
+        val pendingPanic = com.jarvis.assistant.panic.PanicController.hasPendingTelegramPanicPrompt(chatId) ||
+            com.jarvis.assistant.panic.PanicPolicy.isPanicArmCommand(text)
+        if (pendingYesNo || pendingPanic || TelegramAgent.isInstant(normalizeCommand(text))) {
             scope.launch { runHandler(app, update) }
         } else {
             ensureWorker(app)
@@ -358,6 +360,12 @@ object TelegramBridge {
         // Handle pending explicit YES / NO confirmations immediately without starting a second LLM turn.
         resolvePendingConfirmationText(app, token, chatId, text)?.let { confirmationReply ->
             reply(app, token, chatId, confirmationReply)
+            return
+        }
+
+        // Handle pending Panic Mode PIN confirmation / temporary session PIN reply (never logged or echoed).
+        com.jarvis.assistant.panic.PanicController.handlePendingTelegramPanicReply(app, chatId, text)?.let { panicReply ->
+            reply(app, token, chatId, panicReply)
             return
         }
 

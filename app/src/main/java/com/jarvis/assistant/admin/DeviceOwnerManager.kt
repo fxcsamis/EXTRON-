@@ -76,6 +76,28 @@ object DeviceOwnerManager {
         }
     }
 
+    fun setStatusBarDisabledIfDeviceOwner(ctx: Context, disabled: Boolean): Boolean {
+        val app = ctx.applicationContext
+        val dpm = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        if (!isDeviceOwnerApp(dpm, app.packageName)) return false
+        return try {
+            dpm.setStatusBarDisabled(ArkitakDeviceAdminReceiver.componentName(app), disabled)
+        } catch (t: Throwable) {
+            Log.w(TAG, "setStatusBarDisabled($disabled) failed: ${t.message}")
+            false
+        }
+    }
+
+    fun isStatusBarDisabled(ctx: Context): Boolean {
+        val app = ctx.applicationContext
+        val dpm = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try { dpm.isStatusBarDisabled } catch (_: Throwable) { false }
+        } else {
+            false
+        }
+    }
+
     fun enterLockTaskIfDeviceOwner(activity: Activity): Boolean {
         if (!isDeviceOwnerApp(activity)) return false
         applyPostProvisioningProtections(activity)
@@ -103,7 +125,7 @@ object DeviceOwnerManager {
 
     /**
      * Cleanly revokes Device Owner status so the owner is never trapped on a test device.
-     * Clears uninstall protection and LockTask allowlists first, then calls `clearDeviceOwnerApp`.
+     * Clears status-bar lock, uninstall protection, and LockTask allowlists first, then calls `clearDeviceOwnerApp`.
      */
     @Suppress("DEPRECATION")
     fun exitDeviceOwnerMode(ctx: Context): Pair<Boolean, String> {
@@ -114,6 +136,7 @@ object DeviceOwnerManager {
             return false to "ARKITAK is not currently Device Owner on this device."
         }
         val admin = ArkitakDeviceAdminReceiver.componentName(app)
+        try { dpm.setStatusBarDisabled(admin, false) } catch (_: Throwable) {}
         try { dpm.setUninstallBlocked(admin, app.packageName, false) } catch (_: Throwable) {}
         try { dpm.setLockTaskPackages(admin, emptyArray()) } catch (_: Throwable) {}
         return try {

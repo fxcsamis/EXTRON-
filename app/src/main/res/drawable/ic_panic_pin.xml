@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- Needle -->
+    <path
+        android:fillColor="#FFD8DCE4"
+        android:pathData="M9.6,14.4 L4.5,19.5 L3.8,20.2 L4.5,19.5 L8.6,13.4 Z"
+        android:strokeColor="#FFE4E8EF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round" />
+
+    <!-- Tilted push-pin head and base matching reference -->
+    <path
+        android:fillColor="#FFFF2E3B"
+        android:pathData="M14.3,4.2 L19.8,9.7 L18.2,11.3 L16.6,9.7 L13.8,13.8 L15.4,15.4 L14.0,16.8 L7.2,10.0 L8.6,8.6 L10.2,10.2 L14.3,7.4 L12.7,5.8 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14.4,4.3 L19.7,9.6 L18.3,11.0 L13.0,5.7 Z" />
+</vector>

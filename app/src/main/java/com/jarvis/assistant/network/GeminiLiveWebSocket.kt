@@ -1089,6 +1089,7 @@ class GeminiLiveWebSocket(
                         put(com.jarvis.assistant.automation.nickname.NicknameFinder.declaration())
                         put(com.jarvis.assistant.shizuku.ShizukuTool.declaration())
                         put(com.jarvis.assistant.powerguard.PowerGuard.declaration())
+                        put(com.jarvis.assistant.panic.PanicController.declaration())
 
                         put(com.jarvis.assistant.vision.ScreenMonitorTool.declaration())
 

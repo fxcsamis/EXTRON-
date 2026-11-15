@@ -178,4 +178,118 @@ class PanicPolicyTest {
         assertFalse(formatted.lowercase().contains("imei"))
         assertFalse(formatted.lowercase().contains("imsi"))
     }
+
+    @Test
+    fun telegramPanicSession_confirmsExistingPinOrSetsTempPinWithoutEchoing() {
+        val t0 = 1_000_000L
+        // 1. Existing PIN -> asks yes/no, "yes" arms with existing PIN
+        val (s1, d1) = PanicPolicy.stepTelegramPanicCommand(
+            session = TelegramPanicSession(),
+            hasExistingPin = true,
+            rawInput = "panic",
+            nowMs = t0
+        )
+        assertEquals(TelegramPanicPromptStage.AWAITING_USE_EXISTING_YN, s1.stage)
+        assertTrue(d1 is TelegramPanicDecision.AskUseExistingPin)
+
+        val (s2, d2) = PanicPolicy.stepTelegramPanicCommand(s1, hasExistingPin = true, rawInput = "yes", nowMs = t0 + 1_000L)
+        assertEquals(TelegramPanicPromptStage.IDLE, s2.stage)
+        assertTrue(d2 is TelegramPanicDecision.ArmWithExistingPin)
+
+        // 2. Existing PIN -> "no" prompts for temp PIN, "set pin 4821" saves temp PIN
+        val (s3, d3) = PanicPolicy.stepTelegramPanicCommand(s1, hasExistingPin = true, rawInput = "no", nowMs = t0 + 2_000L)
+        assertEquals(TelegramPanicPromptStage.AWAITING_NEW_PIN, s3.stage)
+        assertTrue(d3 is TelegramPanicDecision.PromptForTempPin)
+        assertFalse((d3 as TelegramPanicDecision.PromptForTempPin).noExistingPin)
+
+        val (s4, d4) = PanicPolicy.stepTelegramPanicCommand(s3, hasExistingPin = true, rawInput = "set pin 4821", nowMs = t0 + 3_000L)
+        assertEquals(TelegramPanicPromptStage.IDLE, s4.stage)
+        assertTrue(d4 is TelegramPanicDecision.SaveTempPinAndArm)
+        assertEquals("4821", (d4 as TelegramPanicDecision.SaveTempPinAndArm).newPin)
+
+        // 3. No existing PIN -> prompts immediately for temporary session PIN, rejects non-digit format
+        val (s5, d5) = PanicPolicy.stepTelegramPanicCommand(
+            session = TelegramPanicSession(),
+            hasExistingPin = false,
+            rawInput = "panic 10",
+            nowMs = t0
+        )
+        assertEquals(TelegramPanicPromptStage.AWAITING_NEW_PIN, s5.stage)
+        assertEquals(10L * 60_000L, s5.requestedDurationMs)
+        assertTrue(d5 is TelegramPanicDecision.PromptForTempPin)
+        assertTrue((d5 as TelegramPanicDecision.PromptForTempPin).noExistingPin)
+
+        val (s6, d6) = PanicPolicy.stepTelegramPanicCommand(s5, hasExistingPin = false, rawInput = "12", nowMs = t0 + 1_000L)
+        assertEquals(TelegramPanicPromptStage.AWAITING_NEW_PIN, s6.stage)
+        assertEquals(TelegramPanicDecision.InvalidPinFormat, d6)
+    }
+
+    @Test
+    fun timedPanicParsing_andExpiryWorkAccurately() {
+        assertEquals(DurationParseResult.Indefinite, PanicPolicy.parsePanicDurationResult("panic"))
+        assertEquals(DurationParseResult.Timed(10L * 60_000L), PanicPolicy.parsePanicDurationResult("panic 10"))
+        assertEquals(DurationParseResult.Timed(10L * 60_000L), PanicPolicy.parsePanicDurationResult("panic mode on for 10 minutes"))
+        assertEquals(DurationParseResult.Timed(2L * 3600_000L), PanicPolicy.parsePanicDurationResult("panic for 2 hours"))
+        assertTrue(PanicPolicy.isPanicArmCommand("panic mode on for 10 minutes"))
+        assertTrue(PanicPolicy.isPanicArmCommand("panic 15m"))
+        assertTrue(PanicPolicy.parsePanicDurationResult("panic 0") is DurationParseResult.Invalid)
+
+        assertFalse(PanicPolicy.isTimedPanicExpired(0L, 9_999_999L))
+        assertFalse(PanicPolicy.isTimedPanicExpired(20_000L, 19_999L))
+        assertTrue(PanicPolicy.isTimedPanicExpired(20_000L, 20_000L))
+        assertEquals("10 minutes", PanicPolicy.formatDurationLabel(10L * 60_000L))
+        assertEquals("2 hours", PanicPolicy.formatDurationLabel(2L * 3600_000L))
+
+        val sm = PanicPolicy.PanicStateMachine()
+        assertTrue(sm.arm(ArmSource.LOCAL_OWNER, authorized = true, nowMs = 1_000L, durationMs = 60_000L))
+        assertFalse(sm.isExpired(60_999L))
+        assertTrue(sm.isExpired(61_000L))
+        assertTrue(sm.disarm(DisarmSource.TIMER_EXPIRED, authorized = true, nowMs = 61_000L))
+        assertEquals(DisarmSource.TIMER_EXPIRED, sm.snapshot().lastDisarmSource)
+    }
+
+    @Test
+    fun smsPanicPassword_verifiesRateLimitsAndFormatsCompactReply() {
+        val salt = PanicPolicy.generateSalt()
+        val hash = PanicPolicy.hashSmsPassword("Falcon#9921", salt)
+
+        assertTrue(PanicPolicy.verifySmsPassword("  falcon#9921  ", hash, salt))
+        assertFalse(PanicPolicy.verifySmsPassword("Falcon#9922", hash, salt))
+        assertTrue(PanicPolicy.isWeakSmsPanicPassword("123456"))
+        assertTrue(PanicPolicy.isWeakSmsPanicPassword("short"))
+        assertFalse(PanicPolicy.isWeakSmsPanicPassword("Falcon#9921"))
+
+        assertTrue(PanicPolicy.isSmsTriggerRateLimited(lastTriggerAtMs = 10_000L, nowMs = 69_999L))
+        assertFalse(PanicPolicy.isSmsTriggerRateLimited(lastTriggerAtMs = 10_000L, nowMs = 70_000L))
+        assertFalse(PanicPolicy.isSmsTriggerRateLimited(lastTriggerAtMs = 0L, nowMs = 70_000L))
+
+        val reply = PanicPolicy.formatOfflineSmsLocationReply(
+            lat = 23.810331,
+            lon = 90.412521,
+            accuracyMeters = 12.4f,
+            batteryPct = 54,
+            timestampText = "2026-11-14 21:00"
+        )
+        assertTrue(reply.contains("ARKITAK PANIC ON"))
+        assertTrue(reply.contains("23.810331,90.412521"))
+        assertTrue(reply.contains("Batt: 54%"))
+        assertFalse(reply.lowercase().contains("imei"))
+        assertFalse(reply.lowercase().contains("imsi"))
+    }
+
+    @Test
+    fun settingsLaunchAllowed_isFalseWhileArmedAndTrueWhenDisarmed() {
+        assertTrue(PanicPolicy.isSettingsLaunchAllowed(PanicState.DISARMED))
+        assertFalse(PanicPolicy.isSettingsLaunchAllowed(PanicState.ARMED))
+
+        val sm = PanicPolicy.PanicStateMachine()
+        assertTrue(sm.isSettingsLaunchAllowed())
+
+        for (source in ArmSource.values()) {
+            assertTrue(sm.arm(source, authorized = true, nowMs = 1_000L))
+            assertFalse("Settings must be blocked when ARMED via $source", sm.isSettingsLaunchAllowed())
+            assertTrue(sm.disarm(DisarmSource.PIN, authorized = true, nowMs = 2_000L))
+            assertTrue("Settings must be allowed after DISARM", sm.isSettingsLaunchAllowed())
+        }
+    }
 }

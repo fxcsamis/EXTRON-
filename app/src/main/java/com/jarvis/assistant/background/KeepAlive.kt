@@ -247,6 +247,7 @@ class BootReceiver : BroadcastReceiver() {
         when (intent?.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 try { com.jarvis.assistant.JarvisApp.instance.ensureInit() } catch (e: Throwable) { com.jarvis.assistant.util.Swallow.log("BootReceiver", e) }
+                com.jarvis.assistant.panic.PanicController.restoreOnBoot(context, lockedBoot = false)
                 com.jarvis.assistant.thermal.ThermalGuard.ensureScheduled(context)
                 KeepAlive.resumeSnoozeAfterBoot(context)
                 KeepAlive.ensureRunning(context, "boot")

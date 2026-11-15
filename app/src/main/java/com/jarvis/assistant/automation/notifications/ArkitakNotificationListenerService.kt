@@ -38,6 +38,26 @@ class ArkitakNotificationListenerService : NotificationListenerService() {
                 )
             } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ArkitakNotificationListenerService", e) }
         }
+
+        /** Cancels all active non-ARKITAK notifications when Panic Mode arms (best-effort if Notification access is granted). */
+        fun cancelAllNonSelfOnPanic(context: Context): Int {
+            val inst = instance ?: return 0
+            val selfPkg = context.packageName
+            var cancelled = 0
+            try {
+                inst.activeNotifications?.forEach { sbn ->
+                    if (sbn.packageName != selfPkg) {
+                        try {
+                            inst.cancelNotification(sbn.key)
+                            cancelled++
+                        } catch (_: Throwable) {}
+                    }
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Could not sweep notifications on panic: ${e.message}")
+            }
+            return cancelled
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -48,6 +68,10 @@ class ArkitakNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
+        if (com.jarvis.assistant.panic.PanicController.isArmed(applicationContext)) {
+            cancelAllNonSelfOnPanic(applicationContext)
+            return
+        }
         try { com.jarvis.assistant.longmem.ChatProxy.restore(applicationContext) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ArkitakNotificationListenerService", e) }
         try {
             activeNotifications?.forEach { handle(it) }
@@ -57,6 +81,12 @@ class ArkitakNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (com.jarvis.assistant.panic.PanicController.isArmed(applicationContext) && sbn.packageName != packageName) {
+            try {
+                cancelNotification(sbn.key)
+            } catch (_: Throwable) {}
+            return
+        }
         handle(sbn)
         try { com.jarvis.assistant.longmem.ChatProxy.onNotification(applicationContext, sbn) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ArkitakNotificationListenerService", e) }
         try { com.jarvis.assistant.call.CallAssistant.onVoipNotification(applicationContext, sbn) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ArkitakNotificationListenerService", e) }

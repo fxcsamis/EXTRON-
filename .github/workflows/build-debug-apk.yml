@@ -122,4 +122,23 @@ jobs:
           script: |
             gradle :app:installDebug --stacktrace
             adb shell dpm set-device-owner com.arkitak.assistant/com.jarvis.assistant.admin.ArkitakDeviceAdminReceiver
+            adb logcat -c
+            set +e
             gradle :app:connectedDebugAndroidTest --stacktrace
+            TEST_EXIT=$?
+            set -e
+            adb pull /data/local/tmp/panic_overlay_armed.png panic_overlay_armed.png || adb exec-out screencap -p > panic_overlay_armed.png || true
+            adb logcat -d -s PanicHardeningTest DeviceOwnerManager PanicController > emulator-panic-logcat.txt || true
+            echo "=== PART J & PART K INSTRUMENTATION EVIDENCE ==="
+            grep -E 'PART_F|PART_J|PART_K|PanicHardeningTest' emulator-panic-logcat.txt || true
+            exit $TEST_EXIT
+      - name: Upload emulator test reports and logcat
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-test-reports-and-logcat
+          path: |
+            emulator-panic-logcat.txt
+            panic_overlay_armed.png
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/

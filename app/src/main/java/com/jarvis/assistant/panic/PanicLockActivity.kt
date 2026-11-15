@@ -7,6 +7,9 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -14,8 +17,8 @@ import kotlinx.coroutines.launch
 /**
  * Lock-screen-capable Activity displayed when Panic Mode is ARMED.
  *
- * Uses [setShowWhenLocked] and [setTurnScreenOn] (API 27+, with legacy flags fallback on API 26)
- * so the owner PIN / Voice Disarm / Emergency Call screen appears even above Android's Keyguard.
+ * Uses [setShowWhenLocked], [setTurnScreenOn], edge-to-edge under system bars & display cutouts,
+ * so the owner PIN / Voice Disarm / Emergency Call screen appears cleanly over Android Keyguard.
  * Never intercepts Emergency Dialer or Phone UI.
  */
 class PanicLockActivity : ComponentActivity() {
@@ -25,10 +28,29 @@ class PanicLockActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (!PanicController.isArmed()) {
+        if (!PanicController.isArmed(this)) {
             finish()
             return
         }
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
@@ -47,6 +69,7 @@ class PanicLockActivity : ComponentActivity() {
         }
         screenView = view
         setContentView(view.root)
+        applyEdgeToEdgeFullscreen()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -76,6 +99,30 @@ class PanicLockActivity : ComponentActivity() {
         ) {
             com.jarvis.assistant.admin.DeviceOwnerManager.enterLockTaskIfDeviceOwner(this)
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyEdgeToEdgeFullscreen()
+    }
+
+    private fun applyEdgeToEdgeFullscreen() {
+        try {
+            val ctrl = WindowInsetsControllerCompat(window, window.decorView)
+            ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            ctrl.hide(WindowInsetsCompat.Type.systemBars())
+            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets ->
+                if (PanicController.isArmed()) {
+                    WindowInsetsControllerCompat(window, v).hide(WindowInsetsCompat.Type.systemBars())
+                }
+                val safe = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+                screenView?.applySafeAreaInsets(safe.top, maxOf(safe.bottom, ime.bottom))
+                WindowInsetsCompat.CONSUMED
+            }
+        } catch (_: Throwable) {}
     }
 
     override fun onResume() {
