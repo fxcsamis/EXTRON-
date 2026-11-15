@@ -23,9 +23,11 @@ TEST_EXIT=$?
 set -e
 
 adb pull /data/local/tmp/panic_overlay_armed.png panic_overlay_armed.png || \
+  adb pull /sdcard/Android/data/com.arkitak.assistant/cache/panic_overlay_armed.png panic_overlay_armed.png || \
   adb exec-out screencap -p > panic_overlay_armed.png || true
 for f in panic_after_single_quick_swipe.png panic_after_slow_drag_held_partway.png panic_after_two_finger_qs_swipe.png; do
-  adb pull "/data/local/tmp/$f" "$f" 2>/dev/null || true
+  adb pull "/data/local/tmp/$f" "$f" 2>/dev/null || \
+    adb pull "/sdcard/Android/data/com.arkitak.assistant/cache/$f" "$f" 2>/dev/null || true
 done
 
 adb logcat -d -s PanicHardeningTest DeviceOwnerManager PanicController AndroidRuntime > emulator-panic-logcat.txt || true

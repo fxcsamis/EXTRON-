@@ -348,13 +348,18 @@ class PanicHardeningInstrumentedTest {
     private fun saveEvidenceScreenshot(bmp: Bitmap?, fileName: String) {
         if (bmp == null) return
         try {
-            val outFile = java.io.File("/data/local/tmp/$fileName")
+            val dir = ctx.externalCacheDir ?: ctx.cacheDir
+            if (!dir.exists()) dir.mkdirs()
+            val outFile = java.io.File(dir, fileName)
             java.io.FileOutputStream(outFile).use { fos ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
             }
+            if (ctx.externalCacheDir != null) {
+                runShell("cp '${outFile.absolutePath}' '/data/local/tmp/$fileName'")
+            }
             Log.i(TAG, "[PART_F] Saved emulator screenshot to ${outFile.absolutePath} (${outFile.length()} bytes)")
         } catch (t: Throwable) {
-            Log.w(TAG, "[PART_F] Could not write /data/local/tmp/$fileName: ${t.message}")
+            Log.w(TAG, "[PART_F] Could not write screenshot $fileName: ${t.message}")
         }
     }
 
