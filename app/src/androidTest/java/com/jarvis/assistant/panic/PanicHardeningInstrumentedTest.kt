@@ -47,6 +47,9 @@ class PanicHardeningInstrumentedTest {
         ctx = ApplicationProvider.getApplicationContext()
         device = UiDevice.getInstance(inst)
         runShell("appops set ${ctx.packageName} SYSTEM_ALERT_WINDOW allow")
+        try { device.wakeUp() } catch (_: Throwable) {}
+        runShell("wm dismiss-keyguard")
+        clearColdBootSystemDialogsIfAny()
         PanicPinStore.savePinCheckingCollision(ctx, TEST_PIN)
     }
 
@@ -391,12 +394,39 @@ class PanicHardeningInstrumentedTest {
             }
             SystemClock.sleep(150L)
         }
-        assertEquals(
-            "Expected PanicLockActivity foreground within 10s",
-            ctx.packageName,
-            activeForegroundPackage()
-        )
-        assertTrue("Expected armed UI conditions to settle", uiReady)
+        if (!uiReady || activeForegroundPackage() != ctx.packageName) {
+            val debugWinList = InstrumentationRegistry.getInstrumentation().uiAutomation.windows.joinToString("; ") { w ->
+                val pkg = try { w.root?.packageName?.toString().orEmpty() } catch (_: Throwable) { "" }
+                val rect = android.graphics.Rect().also { w.getBoundsInScreen(it) }
+                "W(type=${w.type},pkg=$pkg,title='${w.title}',active=${w.isActive},focused=${w.isFocused},bounds=$rect)"
+            }
+            val screenTexts = try {
+                device.findObjects(By.textContains("")).mapNotNull { it.text?.trim() }.filter { it.isNotEmpty() }.distinct().take(12)
+            } catch (_: Throwable) { emptyList() }
+            val wmDump = inspectWindowManagerShadeState()
+            val focusDump = try {
+                runShell("dumpsys window windows").lineSequence()
+                    .map { it.trim() }
+                    .filter { it.startsWith("mCurrentFocus=") || it.startsWith("mFocusedApp=") }
+                    .joinToString(" | ")
+            } catch (_: Throwable) { "" }
+            saveEvidenceScreenshot(captureScreenshot(), "panic_wait_timeout.png")
+            Log.e(
+                TAG,
+                "[PART_J_TIMEOUT] fg=${activeForegroundPackage()} focus=[$focusDump] lockTask=${am.lockTaskModeState} " +
+                    "statusDisabled=${DeviceOwnerManager.isStatusBarDisabled(ctx)} " +
+                    "overlay=${PanicOverlayWindow.isShowing()} texts=$screenTexts " +
+                    "windows=[$debugWinList] wm=[$wmDump]"
+            )
+            assertEquals(
+                "Expected PanicLockActivity foreground within 10s [focus=$focusDump, lockTask=${am.lockTaskModeState}, " +
+                    "statusDisabled=${DeviceOwnerManager.isStatusBarDisabled(ctx)}, overlay=${PanicOverlayWindow.isShowing()}, " +
+                    "texts=$screenTexts, windows=$debugWinList, wm=$wmDump]",
+                ctx.packageName,
+                activeForegroundPackage()
+            )
+            assertTrue("Expected armed UI conditions to settle ($debugWinList)", uiReady)
+        }
 
         // Ensure initial post-arm Binder/SystemUI status bar & overlay frames have stabilized before snapshotting baseline.
         SystemClock.sleep(600L)
@@ -713,6 +743,26 @@ class PanicHardeningInstrumentedTest {
             return if (n == 0L) "0,0,0" else "${rSum / n},${gSum / n},${bSum / n}"
         }
         return "0..119=${bandAvg(0, 120)};120..159=${bandAvg(120, 160)}"
+    }
+
+    private fun clearColdBootSystemDialogsIfAny() {
+        try {
+            runShell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+            repeat(2) {
+                val fg = activeForegroundPackage()
+                if (fg != "android") return
+                val texts = device.findObjects(By.textContains("")).mapNotNull { it.text?.trim() }.filter { it.isNotEmpty() }
+                Log.w(TAG, "[SETUP] Foreground is 'android' before test; texts=$texts")
+                val btnPattern = java.util.regex.Pattern.compile("^(wait|close app|ok|got it|dismiss)$", java.util.regex.Pattern.CASE_INSENSITIVE)
+                val dismissBtn = device.findObject(By.pkg("android").text(btnPattern))
+                    ?: device.findObject(By.text(btnPattern))
+                dismissBtn?.click()
+                runShell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+                SystemClock.sleep(500L)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "[SETUP] clearColdBootSystemDialogsIfAny skipped: ${t.message}")
+        }
     }
 
     private fun runShell(cmd: String): String {

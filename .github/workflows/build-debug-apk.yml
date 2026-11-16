@@ -127,6 +127,8 @@ jobs:
           name: emulator-test-reports-and-logcat
           path: |
             emulator-panic-logcat.txt
+            emulator-screen-end.png
+            emulator-dumpsys-windows.txt
             panic_*.png
             app/build/reports/androidTests/connected/
             app/build/outputs/androidTest-results/connected/
