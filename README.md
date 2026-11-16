@@ -1,4 +1,4 @@
-# ARKITAK
+ # ARKITAK
 
 An Android voice assistant (Kotlin + Gemini Live) with offline wake word, accessibility automation,
 screen sharing and live GPS location. **Made by Shanto.**
