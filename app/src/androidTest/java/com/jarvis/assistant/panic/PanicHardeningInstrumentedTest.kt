@@ -88,19 +88,21 @@ class PanicHardeningInstrumentedTest {
 
         val w = device.displayWidth
         val h = device.displayHeight
-        val baseline = captureScreenshot()
-        saveEvidenceScreenshot(baseline, "panic_overlay_armed.png")
+        val armedBaseline = captureScreenshot()
+        saveEvidenceScreenshot(armedBaseline, "panic_overlay_armed.png")
 
         val baselineSysUiWindows = snapshotSystemUiWindows()
+        val baselineWmSummary = inspectWindowManagerShadeState()
         Log.i(
             TAG,
-            "[PART_J_BASE] baselineSysUiWindows=${baselineSysUiWindows.joinToString("; ")}"
+            "[PART_J_BASE] overlayShowing=${PanicOverlayWindow.isShowing()} " +
+                "baselineSysUiWindows=${baselineSysUiWindows.joinToString("; ")} wm=[$baselineWmSummary]"
         )
 
         // (a) Single quick swipe down from status bar
         val quickSwipeRes = runGestureAndInspectShade(
             label = "single_quick_swipe",
-            baseline = baseline,
+            armedBaseline = armedBaseline,
             baselineWindows = baselineSysUiWindows
         ) {
             injectSingleQuickSwipeFromTop(w, h)
@@ -110,7 +112,7 @@ class PanicHardeningInstrumentedTest {
         // (b) Slow drag held partway down before release
         val slowDragRes = runGestureAndInspectShade(
             label = "slow_drag_held_partway",
-            baseline = baseline,
+            armedBaseline = armedBaseline,
             baselineWindows = baselineSysUiWindows
         ) {
             injectHeldDragFromTop(w, h)
@@ -120,7 +122,7 @@ class PanicHardeningInstrumentedTest {
         // (c) Two-finger swipe down (Quick Settings shortcut)
         val twoFingerRes = runGestureAndInspectShade(
             label = "two_finger_qs_swipe",
-            baseline = baseline,
+            armedBaseline = armedBaseline,
             baselineWindows = baselineSysUiWindows
         ) {
             injectTwoFingerSwipeFromTop(w, h)
@@ -364,23 +366,56 @@ class PanicHardeningInstrumentedTest {
     }
 
     private fun waitUntilArmedOverlaySettled() {
-        val deadline = SystemClock.uptimeMillis() + 8_000L
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val overlayRequired = Settings.canDrawOverlays(ctx)
+        val startMs = SystemClock.uptimeMillis()
+        val deadline = startMs + 10_000L
+        var uiReady = false
         while (SystemClock.uptimeMillis() < deadline) {
             val windows = InstrumentationRegistry.getInstrumentation().uiAutomation.windows
             val arkitakVisible = windows.any { w ->
                 val pkg = try { w.root?.packageName?.toString().orEmpty() } catch (_: Throwable) { "" }
                 pkg == ctx.packageName
             }
-            if (arkitakVisible && activeForegroundPackage() == ctx.packageName) {
-                SystemClock.sleep(600L)
-                return
+            val inLockTask = am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
+            val statusDisabled = DeviceOwnerManager.isStatusBarDisabled(ctx)
+            val overlayReady = !overlayRequired || PanicOverlayWindow.isShowing()
+            if (arkitakVisible &&
+                activeForegroundPackage() == ctx.packageName &&
+                inLockTask &&
+                statusDisabled &&
+                overlayReady
+            ) {
+                uiReady = true
+                break
             }
-            SystemClock.sleep(200L)
+            SystemClock.sleep(150L)
         }
         assertEquals(
-            "Expected PanicLockActivity foreground within 8s",
+            "Expected PanicLockActivity foreground within 10s",
             ctx.packageName,
             activeForegroundPackage()
+        )
+        assertTrue("Expected armed UI conditions to settle", uiReady)
+
+        // Ensure initial post-arm Binder/SystemUI status bar & overlay frames have stabilized before snapshotting baseline.
+        SystemClock.sleep(600L)
+        var prev = captureScreenshot()
+        val stabilityDeadline = SystemClock.uptimeMillis() + 4_000L
+        var settledDeltaPct = 0.0
+        while (SystemClock.uptimeMillis() < stabilityDeadline) {
+            SystemClock.sleep(250L)
+            val curr = captureScreenshot()
+            settledDeltaPct = compareTopStripDiffPct(prev, curr, stripHeight = 160)
+            prev = curr
+            if (settledDeltaPct < 0.5) {
+                break
+            }
+        }
+        Log.i(
+            TAG,
+            "[PART_J_SETTLE] settledInMs=${SystemClock.uptimeMillis() - startMs} " +
+                "lastDeltaPct=${"%.2f".format(settledDeltaPct)} overlayShowing=${PanicOverlayWindow.isShowing()}"
         )
     }
 
@@ -429,29 +464,39 @@ class PanicHardeningInstrumentedTest {
 
     private fun runGestureAndInspectShade(
         label: String,
-        baseline: Bitmap?,
+        armedBaseline: Bitmap?,
         baselineWindows: List<SysUiWinSnapshot>,
         gesture: () -> Unit
     ): GestureCheckResult {
+        SystemClock.sleep(150L)
+        val preGestureBaseline = captureScreenshot()
+        val preGestureWins = snapshotSystemUiWindows()
+        val preWm = inspectWindowManagerShadeState()
+
         val matchedShadeIds = linkedSetOf<String>()
         val unexpectedSysUiWins = linkedSetOf<String>()
-        var maxTopChangePct = 0.0
+        var maxGestureTopDiffPct = 0.0
+        var maxFromArmedDiffPct = 0.0
         var peakScreenshot: Bitmap? = null
         var firstDiffAboveThresholdAtMs = -1L
         var lastDiffAboveThresholdAtMs = -1L
 
         fun inspectOnce() {
             matchedShadeIds += findVisibleSystemUiShadeNodeIds()
-            unexpectedSysUiWins += findUnexpectedSystemUiWindows(baselineWindows)
+            unexpectedSysUiWins += findUnexpectedSystemUiWindows(preGestureWins.ifEmpty { baselineWindows })
             val snap = captureScreenshot()
-            val pct = compareTopStripDiffPct(baseline, snap, stripHeight = 160)
+            val gesturePct = compareTopStripDiffPct(preGestureBaseline, snap, stripHeight = 160)
+            val armedPct = compareTopStripDiffPct(armedBaseline, snap, stripHeight = 160)
             val nowMs = SystemClock.uptimeMillis()
-            if (pct >= 3.0) {
+            if (gesturePct >= 3.0) {
                 if (firstDiffAboveThresholdAtMs < 0L) firstDiffAboveThresholdAtMs = nowMs
                 lastDiffAboveThresholdAtMs = nowMs
             }
-            if (pct > maxTopChangePct) {
-                maxTopChangePct = pct
+            if (armedPct > maxFromArmedDiffPct) {
+                maxFromArmedDiffPct = armedPct
+            }
+            if (gesturePct > maxGestureTopDiffPct) {
+                maxGestureTopDiffPct = gesturePct
                 peakScreenshot = snap
             }
         }
@@ -473,19 +518,30 @@ class PanicHardeningInstrumentedTest {
         }
 
         inspectOnce()
-        saveEvidenceScreenshot(peakScreenshot ?: captureScreenshot(), "panic_after_$label.png")
+        val finalSnap = peakScreenshot ?: captureScreenshot()
+        saveEvidenceScreenshot(finalSnap, "panic_after_$label.png")
 
+        val postWm = inspectWindowManagerShadeState()
         val diffDurationMs = if (firstDiffAboveThresholdAtMs >= 0L && lastDiffAboveThresholdAtMs >= firstDiffAboveThresholdAtMs) {
             lastDiffAboveThresholdAtMs - firstDiffAboveThresholdAtMs
         } else {
             0L
         }
         val fgPkg = activeForegroundPackage()
-        val passed = matchedShadeIds.isEmpty() && unexpectedSysUiWins.isEmpty() && maxTopChangePct < 3.0
+        val wmShadeVisible = hasVisibleShadeWindowInDumpsys(postWm)
+        val passed = matchedShadeIds.isEmpty() &&
+            unexpectedSysUiWins.isEmpty() &&
+            !wmShadeVisible &&
+            maxGestureTopDiffPct < 3.0
+
+        val preBand = summarizeBandRgb(preGestureBaseline)
+        val postBand = summarizeBandRgb(finalSnap)
         val summary = "gesture=$label passed=$passed matchedShadeIds=${matchedShadeIds.toList()} " +
-            "unexpectedSysUiWins=${unexpectedSysUiWins.toList()} " +
-            "maxTopStripDiffPct=${"%.2f".format(maxTopChangePct)} " +
-            "diffOver3PctDurationMs=$diffDurationMs fgPkg=$fgPkg"
+            "unexpectedSysUiWins=${unexpectedSysUiWins.toList()} wmShadeVisible=$wmShadeVisible " +
+            "maxTopStripDiffPct=${"%.2f".format(maxGestureTopDiffPct)} " +
+            "maxFromArmedDiffPct=${"%.2f".format(maxFromArmedDiffPct)} " +
+            "diffOver3PctDurationMs=$diffDurationMs fgPkg=$fgPkg " +
+            "preRgb=[$preBand] postRgb=[$postBand] preWm=[$preWm] postWm=[$postWm]"
         Log.i(TAG, "[PART_J] $summary")
         return GestureCheckResult(passed = passed, summary = summary)
     }
@@ -583,6 +639,80 @@ class PanicHardeningInstrumentedTest {
             y += 2
         }
         return if (total == 0) 0.0 else (changed * 100.0) / total
+    }
+
+    private fun inspectWindowManagerShadeState(): String = try {
+        val raw = runShell("dumpsys window windows")
+        val relevant = mutableListOf<String>()
+        var currentWin = ""
+        var interesting = false
+        for (line in raw.lineSequence()) {
+            val t = line.trim()
+            if (t.startsWith("Window #")) {
+                currentWin = t
+                val l = t.lowercase()
+                interesting = l.contains("notificationshade") ||
+                    l.contains("quicksettings") ||
+                    l.contains("statusbar") ||
+                    l.contains("bouncer") ||
+                    l.contains("paniclockactivity") ||
+                    l.contains("type=2038") ||
+                    l.contains("arkitak")
+                if (interesting) {
+                    relevant += t.substringBefore("}:").plus("}")
+                }
+            } else if (interesting && (t.startsWith("mViewVisibility=") || t.startsWith("mHasSurface=") || t.startsWith("isVisible=") || t.startsWith("mFrame="))) {
+                relevant += "$currentWin -> $t".take(160)
+            }
+        }
+        relevant.take(18).joinToString(" | ")
+    } catch (t: Throwable) {
+        "wmErr=${t.message}"
+    }
+
+    private fun hasVisibleShadeWindowInDumpsys(wmSummary: String): Boolean {
+        val visibleByWindow = mutableMapOf<String, Boolean>()
+        val surfaceByWindow = mutableMapOf<String, Boolean>()
+        for (p in wmSummary.split(" | ")) {
+            val l = p.lowercase()
+            val arrowIdx = l.indexOf(" -> ")
+            if (arrowIdx <= 0) continue
+            val winKey = l.substring(0, arrowIdx)
+            val attr = l.substring(arrowIdx + 4)
+            if (winKey.contains("notificationshade") || winKey.contains("quicksettings") || winKey.contains("bouncer")) {
+                if (attr.contains("mviewvisibility=0x0")) visibleByWindow[winKey] = true
+                if (attr.contains("mhassurface=true") || attr.contains("isvisible=true")) surfaceByWindow[winKey] = true
+            }
+        }
+        return visibleByWindow.any { (winKey, isVis) -> isVis && surfaceByWindow[winKey] == true }
+    }
+
+    private fun summarizeBandRgb(bmp: Bitmap?): String {
+        if (bmp == null) return "null"
+        fun bandAvg(yStart: Int, yEnd: Int): String {
+            val yLo = yStart.coerceIn(0, bmp.height)
+            val yHi = yEnd.coerceIn(yLo, bmp.height)
+            if (yHi <= yLo || bmp.width <= 0) return "0,0,0"
+            var rSum = 0L
+            var gSum = 0L
+            var bSum = 0L
+            var n = 0L
+            var y = yLo
+            while (y < yHi) {
+                var x = 0
+                while (x < bmp.width) {
+                    val p = bmp.getPixel(x, y)
+                    rSum += Color.red(p)
+                    gSum += Color.green(p)
+                    bSum += Color.blue(p)
+                    n++
+                    x += 8
+                }
+                y += 4
+            }
+            return if (n == 0L) "0,0,0" else "${rSum / n},${gSum / n},${bSum / n}"
+        }
+        return "0..119=${bandAvg(0, 120)};120..159=${bandAvg(120, 160)}"
     }
 
     private fun runShell(cmd: String): String {

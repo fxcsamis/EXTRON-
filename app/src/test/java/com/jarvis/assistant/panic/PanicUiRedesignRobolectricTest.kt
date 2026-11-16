@@ -147,4 +147,33 @@ class PanicUiRedesignRobolectricTest {
             bg.release()
         }
     }
+
+    @Test
+    fun panicLockActivity_usesBlackEdgeToEdgeWindowAndNonPeekingChannel() {
+        assertEquals(SecretSaveResult.SAVED, PanicPinStore.savePinCheckingCollision(ctx, "4821"))
+        val (armed, _) = PanicController.armLocally(ctx, durationMs = 0L)
+        assertTrue(armed)
+
+        val controller = org.robolectric.Robolectric.buildActivity(PanicLockActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            val bg = activity.window.decorView.background
+            assertNotNull(bg)
+            val colorBg = activity.window.decorView.background as? android.graphics.drawable.ColorDrawable
+            if (colorBg != null) {
+                assertEquals(android.graphics.Color.BLACK, colorBg.color)
+            }
+            assertEquals(android.graphics.Color.TRANSPARENT, activity.window.statusBarColor)
+            assertEquals(android.graphics.Color.TRANSPARENT, activity.window.navigationBarColor)
+
+            // Verify manifest uses Theme.JarvisAssistant.Panic
+            val info = ctx.packageManager.getActivityInfo(
+                android.content.ComponentName(ctx, PanicLockActivity::class.java),
+                0
+            )
+            assertEquals(R.style.Theme_JarvisAssistant_Panic, info.themeResource)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
 }

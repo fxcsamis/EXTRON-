@@ -93,7 +93,9 @@ class PanicService : Service() {
     private fun startForegroundSafely() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "ARKITAK Panic Mode", NotificationManager.IMPORTANCE_HIGH)
+            NotificationChannel(CHANNEL_ID, "ARKITAK Panic Mode", NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+            }
         )
 
         val fullScreenIntent = Intent(this, PanicLockActivity::class.java).apply {
@@ -111,8 +113,9 @@ class PanicService : Service() {
             .setContentTitle("ARKITAK Panic Mode Active")
             .setContentText("Owner PIN, strict voice, or Telegram disarm required. Emergency calling enabled.")
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setFullScreenIntent(pi, true)
             .setContentIntent(pi)
             .build()
@@ -396,7 +399,7 @@ class PanicService : Service() {
 
     companion object {
         private const val TAG = "PanicService"
-        private const val CHANNEL_ID = "arkitak_panic_mode"
+        private const val CHANNEL_ID = "arkitak_panic_mode_service"
         private const val NOTIF_ID = 9111
         private const val ACTION_START = "com.jarvis.assistant.panic.START"
         private const val ACTION_STOP = "com.jarvis.assistant.panic.STOP"

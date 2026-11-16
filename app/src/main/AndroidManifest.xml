@@ -246,7 +246,7 @@
             android:launchMode="singleTask"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
-            android:theme="@style/Theme.JarvisAssistant.Dark"
+            android:theme="@style/Theme.JarvisAssistant.Panic"
             android:windowSoftInputMode="adjustResize" />
 
         <activity
