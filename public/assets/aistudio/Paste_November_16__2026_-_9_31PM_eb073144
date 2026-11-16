@@ -1,0 +1,649 @@
+2026-11-16T15:22:40.8896480Z Current runner version: '2.338.2'
+2026-11-16T15:22:40.8915029Z ##[group]Runner Image Provisioner
+2026-11-16T15:22:40.8915602Z Hosted Compute Agent
+2026-11-16T15:22:40.8916003Z Version: 20261103.629
+2026-11-16T15:22:40.8916441Z Commit: 15dbd9ccb5dbf34fae002b6ed1a2670f52df37bc
+2026-11-16T15:22:40.8916890Z Build Date: 2026-11-03T17:26:59Z
+2026-11-16T15:22:40.8917297Z Worker ID: {132cd1b3-2476-4dd8-9d8d-702ff1e27345}
+2026-11-16T15:22:40.8917801Z Region: westus3
+2026-11-16T15:22:40.8918175Z Cloud: Azure
+2026-11-16T15:22:40.8918544Z ##[endgroup]
+2026-11-16T15:22:40.8919315Z ##[group]Operating System
+2026-11-16T15:22:40.8919676Z Ubuntu
+2026-11-16T15:22:40.8920054Z 26.04.1
+2026-11-16T15:22:40.8920409Z LTS
+2026-11-16T15:22:40.8920756Z ##[endgroup]
+2026-11-16T15:22:40.8921109Z ##[group]Runner Image
+2026-11-16T15:22:40.8921483Z Image: ubuntu-26.04
+2026-11-16T15:22:40.8921895Z Version: 20261111.196.1
+2026-11-16T15:22:40.8922664Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261111.196/images/ubuntu/Ubuntu2604-Readme.md
+2026-11-16T15:22:40.8923606Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261111.196
+2026-11-16T15:22:40.8924458Z ##[endgroup]
+2026-11-16T15:22:40.8925182Z ##[group]GITHUB_TOKEN Permissions
+2026-11-16T15:22:40.8926471Z Contents: write
+2026-11-16T15:22:40.8926895Z Metadata: read
+2026-11-16T15:22:40.8927241Z ##[endgroup]
+2026-11-16T15:22:40.8928918Z Secret source: Actions
+2026-11-16T15:22:40.8929539Z Cache mode: write
+2026-11-16T15:22:40.8929994Z Prepare workflow directory
+2026-11-16T15:22:40.9151899Z Prepare all required actions
+2026-11-16T15:22:40.9185958Z Getting action download info
+2026-11-16T15:22:41.2463096Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-11-16T15:22:41.3457807Z Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+2026-11-16T15:22:42.1437704Z Download action repository 'gradle/actions@v4' (SHA:ed408507eac070d1f99cc633dbcf757c94c7933a)
+2026-11-16T15:22:43.8387295Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-11-16T15:22:44.0827924Z Complete job name: unit-tests
+2026-11-16T15:22:44.1337185Z ##[group]Run actions/checkout@v4
+2026-11-16T15:22:44.1337481Z with:
+2026-11-16T15:22:44.1337620Z   repository: fxcsamis/EXTRON-
+2026-11-16T15:22:44.1339291Z   token: ***
+2026-11-16T15:22:44.1339428Z   ssh-strict: true
+2026-11-16T15:22:44.1339558Z   ssh-user: git
+2026-11-16T15:22:44.1339697Z   persist-credentials: true
+2026-11-16T15:22:44.1339845Z   clean: true
+2026-11-16T15:22:44.1339990Z   sparse-checkout-cone-mode: true
+2026-11-16T15:22:44.1340152Z   fetch-depth: 1
+2026-11-16T15:22:44.1340282Z   fetch-tags: false
+2026-11-16T15:22:44.1340422Z   show-progress: true
+2026-11-16T15:22:44.1340565Z   lfs: false
+2026-11-16T15:22:44.1340687Z   submodules: false
+2026-11-16T15:22:44.1340825Z   set-safe-directory: true
+2026-11-16T15:22:44.1340984Z   allow-unsafe-pr-checkout: false
+2026-11-16T15:22:44.1341241Z ##[endgroup]
+2026-11-16T15:22:44.3738343Z Syncing repository: fxcsamis/EXTRON-
+2026-11-16T15:22:44.3739613Z ##[group]Getting Git version info
+2026-11-16T15:22:44.3739907Z Working directory is '/home/runner/work/EXTRON-/EXTRON-'
+2026-11-16T15:22:44.3740307Z [command]/usr/bin/git version
+2026-11-16T15:22:44.3781159Z git version 2.56.1
+2026-11-16T15:22:44.3810079Z ##[endgroup]
+2026-11-16T15:22:44.3830163Z Temporarily overriding HOME='/home/runner/work/_temp/b253f1e4-a90e-4668-b434-78fb0cc6bfd7' before making global git config changes
+2026-11-16T15:22:44.3837189Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-16T15:22:44.3838172Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/EXTRON-/EXTRON-
+2026-11-16T15:22:44.3940982Z Deleting the contents of '/home/runner/work/EXTRON-/EXTRON-'
+2026-11-16T15:22:44.3942463Z ##[group]Initializing the repository
+2026-11-16T15:22:44.3943108Z [command]/usr/bin/git init /home/runner/work/EXTRON-/EXTRON-
+2026-11-16T15:22:44.4071425Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-11-16T15:22:44.4076676Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-11-16T15:22:44.4077518Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-11-16T15:22:44.4078026Z hint: call:
+2026-11-16T15:22:44.4078341Z hint:
+2026-11-16T15:22:44.4079278Z hint: 	git config --global init.defaultBranch <name>
+2026-11-16T15:22:44.4079751Z hint:
+2026-11-16T15:22:44.4080200Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-11-16T15:22:44.4080855Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-11-16T15:22:44.4081374Z hint:
+2026-11-16T15:22:44.4082047Z hint: 	git branch -m <name>
+2026-11-16T15:22:44.4082458Z hint:
+2026-11-16T15:22:44.4082920Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-11-16T15:22:44.4102352Z Initialized empty Git repository in /home/runner/work/EXTRON-/EXTRON-/.git/
+2026-11-16T15:22:44.4106640Z [command]/usr/bin/git remote add origin https://github.com/fxcsamis/EXTRON-
+2026-11-16T15:22:44.4187790Z ##[endgroup]
+2026-11-16T15:22:44.4188473Z ##[group]Disabling automatic garbage collection
+2026-11-16T15:22:44.4192625Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-16T15:22:44.4242128Z ##[endgroup]
+2026-11-16T15:22:44.4242700Z ##[group]Setting up auth
+2026-11-16T15:22:44.4251514Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-16T15:22:44.4454442Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-16T15:22:44.4829168Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-16T15:22:44.4863096Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-16T15:22:44.5101273Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-16T15:22:44.5133673Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-16T15:22:44.5364272Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-11-16T15:22:44.5401992Z ##[endgroup]
+2026-11-16T15:22:44.5402720Z ##[group]Fetching the repository
+2026-11-16T15:22:44.5409742Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +67c974ec76a4d3ab94866d6a626b59a1cf122844:refs/remotes/origin/main
+2026-11-16T15:22:52.1685227Z From https://github.com/fxcsamis/EXTRON-
+2026-11-16T15:22:52.1686959Z  * [new ref]         67c974ec76a4d3ab94866d6a626b59a1cf122844 -> origin/main
+2026-11-16T15:22:52.1698873Z ##[endgroup]
+2026-11-16T15:22:52.1699476Z ##[group]Determining the checkout info
+2026-11-16T15:22:52.1700031Z ##[endgroup]
+2026-11-16T15:22:52.1708314Z [command]/usr/bin/git sparse-checkout disable
+2026-11-16T15:22:52.1744138Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-11-16T15:22:52.1775771Z ##[group]Checking out the ref
+2026-11-16T15:22:52.1777788Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-11-16T15:22:52.5141256Z Switched to a new branch 'main'
+2026-11-16T15:22:52.5143117Z branch 'main' set up to track 'origin/main'.
+2026-11-16T15:22:52.5176195Z ##[endgroup]
+2026-11-16T15:22:52.5222480Z [command]/usr/bin/git log -1 --format=%H
+2026-11-16T15:22:52.5253954Z 67c974ec76a4d3ab94866d6a626b59a1cf122844
+2026-11-16T15:22:52.5502787Z ##[group]Run actions/setup-java@v4
+2026-11-16T15:22:52.5502992Z with:
+2026-11-16T15:22:52.5503115Z   distribution: temurin
+2026-11-16T15:22:52.5503249Z   java-version: 17
+2026-11-16T15:22:52.5503530Z   java-package: jdk
+2026-11-16T15:22:52.5503663Z   check-latest: false
+2026-11-16T15:22:52.5503975Z   server-id: github
+2026-11-16T15:22:52.5504150Z   server-username: GITHUB_ACTOR
+2026-11-16T15:22:52.5504309Z   server-password: GITHUB_TOKEN
+2026-11-16T15:22:52.5504461Z   overwrite-settings: true
+2026-11-16T15:22:52.5504600Z   job-status: success
+2026-11-16T15:22:52.5506170Z   token: ***
+2026-11-16T15:22:52.5506291Z ##[endgroup]
+2026-11-16T15:22:52.6867390Z ##[warning]setup-java v4 is deprecated and will no longer receive updates. Please migrate to actions/setup-java@v5.
+2026-11-16T15:22:52.6876735Z ##[group]Installed distributions
+2026-11-16T15:22:52.6942116Z Resolved Java 17.0.21+9 from tool-cache
+2026-11-16T15:22:52.6942780Z Setting Java 17.0.21+9 as the default
+2026-11-16T15:22:52.6950637Z (node:2075) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-11-16T15:22:52.6951518Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-11-16T15:22:52.6953617Z Creating toolchains.xml for JDK version 17 from temurin
+2026-11-16T15:22:52.7005597Z Writing to /home/runner/.m2/toolchains.xml
+2026-11-16T15:22:52.7006062Z 
+2026-11-16T15:22:52.7006345Z Java configuration:
+2026-11-16T15:22:52.7006801Z   Distribution: temurin
+2026-11-16T15:22:52.7007192Z   Version: 17.0.21+9
+2026-11-16T15:22:52.7007687Z   Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64
+2026-11-16T15:22:52.7008121Z 
+2026-11-16T15:22:52.7008731Z ##[endgroup]
+2026-11-16T15:22:52.7041836Z Creating settings.xml with server-id: github
+2026-11-16T15:22:52.7068558Z Writing to /home/runner/.m2/settings.xml
+2026-11-16T15:22:52.7442726Z ##[group]Run gradle/actions/setup-gradle@v4
+2026-11-16T15:22:52.7443030Z with:
+2026-11-16T15:22:52.7443222Z   gradle-version: 9.3.1
+2026-11-16T15:22:52.7443437Z   cache-disabled: false
+2026-11-16T15:22:52.7443653Z   cache-read-only: false
+2026-11-16T15:22:52.7444020Z   cache-write-only: false
+2026-11-16T15:22:52.7444297Z   cache-overwrite-existing: false
+2026-11-16T15:22:52.7444616Z   cache-cleanup: on-success
+2026-11-16T15:22:52.7444897Z   gradle-home-cache-includes: caches
+notifications
+
+2026-11-16T15:22:52.7445199Z   add-job-summary: always
+2026-11-16T15:22:52.7445441Z   add-job-summary-as-pr-comment: never
+2026-11-16T15:22:52.7445718Z   dependency-graph: disabled
+2026-11-16T15:22:52.7446005Z   dependency-graph-report-dir: dependency-graph-reports
+2026-11-16T15:22:52.7446343Z   dependency-graph-continue-on-failure: true
+2026-11-16T15:22:52.7446623Z   build-scan-publish: false
+2026-11-16T15:22:52.7446856Z   validate-wrappers: true
+2026-11-16T15:22:52.7447147Z   allow-snapshot-wrappers: false
+2026-11-16T15:22:52.7447406Z   gradle-home-cache-strict-match: false
+2026-11-16T15:22:52.7447672Z   workflow-job-context: null
+2026-11-16T15:22:52.7450139Z   github-token: ***
+2026-11-16T15:22:52.7450340Z env:
+2026-11-16T15:22:52.7450612Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64
+2026-11-16T15:22:52.7451069Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64
+2026-11-16T15:22:52.7451419Z ##[endgroup]
+2026-11-16T15:22:54.1125257Z Merged default JDK locations into /home/runner/.m2/toolchains.xml
+2026-11-16T15:22:54.1128239Z Preparing cache for cleanup.
+2026-11-16T15:22:54.1132510Z ##[group]Restore Gradle state from cache
+2026-11-16T15:22:54.3341729Z Cache hit for restore-key: gradle-home-v1|Linux-X64|unit-tests[ddef187d23c5c0a012a82b60c8f7590e]-833cfe6458925447dd81b2fe00bb66c13ddbcb81
+2026-11-16T15:22:55.5447909Z Received 62914560 of 71557796 (87.9%), 60.1 MBs/sec
+2026-11-16T15:22:55.6504204Z Received 71557796 of 71557796 (100.0%), 61.8 MBs/sec
+2026-11-16T15:22:55.6505329Z Cache Size: ~68 MB (71557796 B)
+2026-11-16T15:22:55.6518514Z [command]/usr/bin/tar -xf /home/runner/work/_temp/8c995372-fa92-487f-978c-8403472a241e/cache.tzst -P -C /home/runner/work/EXTRON-/EXTRON- --use-compress-program unzstd
+2026-11-16T15:22:55.8231832Z Cache restored successfully
+2026-11-16T15:22:55.8280387Z Restored cache entry with key gradle-home-v1|Linux-X64|unit-tests[ddef187d23c5c0a012a82b60c8f7590e]-67c974ec76a4d3ab94866d6a626b59a1cf122844 to /home/runner/.gradle/caches,/home/runner/.gradle/notifications,/home/runner/.gradle/.setup-gradle in 1712ms
+2026-11-16T15:22:56.0722228Z Cache hit for: gradle-instrumented-jars-v1-703518bcde4c57f4a561369301185d5b
+2026-11-16T15:22:56.0724059Z Cache hit for: gradle-generated-gradle-jars-v1-cb4b032a7d08b9bf1e84e9eacaebcc29
+2026-11-16T15:22:56.0747979Z Cache hit for: gradle-transforms-v1-43957688b4e090410fd980d4dd61cc07
+2026-11-16T15:22:56.0772068Z Cache hit for: gradle-groovy-dsl-v1-54c8f3da2a44c0cdf5852d3e3acfd673
+2026-11-16T15:22:56.0895109Z Cache hit for: gradle-dependencies-v1-b932ad2bae02c72ce2761b43fbff9199
+2026-11-16T15:22:56.0899130Z Cache hit for: gradle-kotlin-dsl-v1-93c1e60ff4fc9a83aeff096cec1863a5
+2026-11-16T15:22:56.6463147Z Received 112394 of 112394 (100.0%), 0.3 MBs/sec
+2026-11-16T15:22:56.6464887Z Cache Size: ~0 MB (112394 B)
+2026-11-16T15:22:56.6494812Z [command]/usr/bin/tar -xf /home/runner/work/_temp/63929bef-a6b2-48de-a3eb-9ed22c357f83/cache.tzst -P -C /home/runner/work/EXTRON-/EXTRON- --use-compress-program unzstd
+2026-11-16T15:22:56.6730035Z Cache restored successfully
+2026-11-16T15:22:56.6731055Z Restored cache entry with key gradle-groovy-dsl-v1-54c8f3da2a44c0cdf5852d3e3acfd673 to /home/runner/.gradle/caches/*/groovy-dsl/*/ in 845ms
+2026-11-16T15:22:56.6771828Z Received 64452 of 64452 (100.0%), 0.2 MBs/sec
+2026-11-16T15:22:56.6772417Z Cache Size: ~0 MB (64452 B)
+2026-11-16T15:22:56.6786499Z [command]/usr/bin/tar -xf /home/runner/work/_temp/6e2f0d14-7837-4d1b-b3e3-450cb2968cca/cache.tzst -P -C /home/runner/work/EXTRON-/EXTRON- --use-compress-program unzstd
+2026-11-16T15:22:56.6909344Z Cache restored successfully
+2026-11-16T15:22:56.6911151Z Restored cache entry with key gradle-instrumented-jars-v1-703518bcde4c57f4a561369301185d5b to /home/runner/.gradle/caches/jars-*/*/ in 863ms
+2026-11-16T15:22:56.7710837Z Received 127705 of 127705 (100.0%), 0.3 MBs/sec
+2026-11-16T15:22:56.7711574Z Cache Size: ~0 MB (127705 B)
+2026-11-16T15:22:56.7729098Z [command]/usr/bin/tar -xf /home/runner/work/_temp/628fedbd-264c-4591-8633-16c2dc86dd8a/cache.tzst -P -C /home/runner/work/EXTRON-/EXTRON- --use-compress-program unzstd
+2026-11-16T15:22:56.8335009Z Cache restored successfully
+2026-11-16T15:22:56.8343497Z Restored cache entry with key gradle-kotlin-dsl-v1-93c1e60ff4fc9a83aeff096cec1863a5 to /home/runner/.gradle/caches/*/kotlin-dsl/accessors/*/,/home/runner/.gradle/caches/*/kotlin-dsl/scripts/*/ in 1007ms
+2026-11-16T15:22:57.2880318Z Received 41993406 of 41993406 (100.0%), 39.8 MBs/sec
+2026-11-16T15:22:57.2880707Z Cache Size: ~40 MB (41993406 B)
+2026-11-16T15:22:57.3063387Z Received 50331648 of 522820917 (9.6%), 48.0 MBs/sec
+2026-11-16T15:22:57.3231218Z Received 41943040 of 146659602 (28.6%), 40.0 MBs/sec
+2026-11-16T15:22:57.3232429Z [command]/usr/bin/tar -xf /home/runner/work/_temp/46022c77-b5e5-44f9-b8e2-9f57c80a82b7/cache.tzst -P -C /home/runner/work/EXTRON-/EXTRON- --use-compress-program unzstd
+2026-11-16T15:22:57.8366057Z Cache restored successfully
+2026-11-16T15:22:57.8789392Z Restored cache entry with key gradle-generated-gradle-jars-v1-cb4b032a7d08b9bf1e84e9eacaebcc29 to /home/runner/.gradle/caches/9.3.1/generated-gradle-jars/gradle-api-9.3.1.jar in 2052ms
+2026-11-16T15:22:58.0282288Z Received 146659602 of 146659602 (100.0%), 82.1 MBs/sec
+2026-11-16T15:22:58.0285456Z Cache Size: ~140 MB (146659602 B)
+2026-11-16T15:22:58.0315030Z [command]/usr/bin/tar -xf /home/runner/work/_temp/17f7230f-93e4-4b4e-b060-666df09c7882/cache.tzst -P -C /home/runner/work/EXTRON-/EXTRON- --use-compress-program unzstd
+2026-11-16T15:22:58.3026907Z Received 134217728 of 522820917 (25.7%), 63.9 MBs/sec
+2026-11-16T15:22:59.5836129Z Received 268435456 of 522820917 (51.3%), 78.1 MBs/sec
+2026-11-16T15:23:02.1215095Z Received 402653184 of 522820917 (77.0%), 66.0 MBs/sec
+2026-11-16T15:23:04.1077782Z Received 522820917 of 522820917 (100.0%), 63.9 MBs/sec
+2026-11-16T15:23:04.1079695Z Cache Size: ~499 MB (522820917 B)
+2026-11-16T15:23:04.1168884Z Cache restored successfully
+2026-11-16T15:23:04.1263386Z [command]/usr/bin/tar -xf /home/runner/work/_temp/cf1965ce-cca9-434c-badd-39d00c73bf21/cache.tzst -P -C /home/runner/work/EXTRON-/EXTRON- --use-compress-program unzstd
+2026-11-16T15:23:04.1391898Z Restored cache entry with key gradle-transforms-v1-43957688b4e090410fd980d4dd61cc07 to /home/runner/.gradle/caches/transforms-4/*/,/home/runner/.gradle/caches/*/transforms/*/ in 8311ms
+2026-11-16T15:23:10.0372328Z Cache restored successfully
+2026-11-16T15:23:10.0597714Z Restored cache entry with key gradle-dependencies-v1-b932ad2bae02c72ce2761b43fbff9199 to /home/runner/.gradle/caches/modules-*/files-*/*/*/*/* in 14232ms
+2026-11-16T15:23:10.1259710Z ##[endgroup]
+2026-11-16T15:23:10.1351546Z ##[group]All Gradle Wrapper jars are valid
+2026-11-16T15:23:10.1352368Z 
+2026-11-16T15:23:10.1352799Z ##[endgroup]
+2026-11-16T15:23:10.2885365Z ##[group]Provision Gradle 9.3.1
+2026-11-16T15:23:15.0434572Z Cache hit for: gradle-9.3.1
+2026-11-16T15:23:16.2952499Z Received 46137344 of 136943103 (33.7%), 44.0 MBs/sec
+2026-11-16T15:23:17.2948264Z Received 130023424 of 136943103 (94.9%), 62.0 MBs/sec
+2026-11-16T15:23:18.2956056Z Received 130023424 of 136943103 (94.9%), 41.3 MBs/sec
+2026-11-16T15:23:19.2964293Z Received 134217728 of 136943103 (98.0%), 32.0 MBs/sec
+2026-11-16T15:23:19.7426355Z Received 136943103 of 136943103 (100.0%), 29.4 MBs/sec
+2026-11-16T15:23:19.7427477Z Cache Size: ~131 MB (136943103 B)
+2026-11-16T15:23:19.7444943Z [command]/usr/bin/tar -xf /home/runner/work/_temp/e98a2468-c962-4f53-8b09-773382f67a89/cache.tzst -P -C /home/runner/work/EXTRON-/EXTRON- --use-compress-program unzstd
+2026-11-16T15:23:19.9131178Z Cache restored successfully
+2026-11-16T15:23:19.9200096Z Restored Gradle distribution gradle-9.3.1 from cache to /home/runner/work/_temp/.gradle-actions/gradle-installations/downloads/gradle-9.3.1-bin.zip
+2026-11-16T15:23:19.9216334Z [command]/usr/bin/unzip -o -q /home/runner/work/_temp/.gradle-actions/gradle-installations/downloads/gradle-9.3.1-bin.zip
+2026-11-16T15:23:20.6755519Z Extracted Gradle 9.3.1 to /home/runner/work/_temp/.gradle-actions/gradle-installations/installs/gradle-9.3.1
+2026-11-16T15:23:20.6756690Z Provisioned Gradle executable /home/runner/work/_temp/.gradle-actions/gradle-installations/installs/gradle-9.3.1/bin/gradle
+2026-11-16T15:23:20.6757839Z ##[endgroup]
+2026-11-16T15:23:20.7062422Z ##[group]Run gradle :app:testDebugUnitTest --stacktrace
+2026-11-16T15:23:20.7062764Z [36;1mgradle :app:testDebugUnitTest --stacktrace[0m
+2026-11-16T15:23:20.7108222Z shell: /usr/bin/bash -e {0}
+2026-11-16T15:23:20.7108425Z env:
+2026-11-16T15:23:20.7108639Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64
+2026-11-16T15:23:20.7108961Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64
+2026-11-16T15:23:20.7109239Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-11-16T15:23:20.7109452Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-11-16T15:23:20.7109645Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-11-16T15:23:20.7109859Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-11-16T15:23:20.7110142Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-11-16T15:23:20.7110453Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-11-16T15:23:20.7110712Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-11-16T15:23:20.7110900Z ##[endgroup]
+2026-11-16T15:23:21.6427914Z Starting a Gradle Daemon (subsequent builds will be faster)
+2026-11-16T15:23:33.3446080Z > Task :app:preBuild UP-TO-DATE
+2026-11-16T15:23:33.3464317Z > Task :app:preDebugBuild UP-TO-DATE
+2026-11-16T15:23:33.8442856Z > Task :app:compileDebugAidl FROM-CACHE
+2026-11-16T15:23:33.8475497Z > Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+2026-11-16T15:23:34.0435070Z > Task :app:generateDebugResValues FROM-CACHE
+2026-11-16T15:23:34.0468707Z > Task :app:dataBindingMergeDependencyArtifactsDebug
+2026-11-16T15:23:34.0469413Z > Task :app:generateDebugResources FROM-CACHE
+2026-11-16T15:23:34.3440788Z > Task :app:mergeDebugResources FROM-CACHE
+2026-11-16T15:23:34.3452133Z > Task :app:packageDebugResources FROM-CACHE
+2026-11-16T15:23:35.0426446Z > Task :app:parseDebugLocalResources FROM-CACHE
+2026-11-16T15:23:35.1435823Z > Task :app:dataBindingGenBaseClassesDebug FROM-CACHE
+2026-11-16T15:23:35.1454581Z > Task :app:generateDebugBuildConfig FROM-CACHE
+2026-11-16T15:23:35.2439873Z > Task :app:mapDebugSourceSetPaths
+2026-11-16T15:23:35.2455340Z > Task :app:checkDebugAarMetadata
+2026-11-16T15:23:35.2492987Z > Task :app:createDebugCompatibleScreenManifests
+2026-11-16T15:23:35.2500519Z > Task :app:extractDeepLinksDebug FROM-CACHE
+2026-11-16T15:23:35.3443139Z > Task :app:processDebugMainManifest FROM-CACHE
+2026-11-16T15:23:35.3447277Z > Task :app:processDebugManifest FROM-CACHE
+2026-11-16T15:23:35.3448017Z > Task :app:processDebugManifestForPackage FROM-CACHE
+2026-11-16T15:23:35.5435215Z > Task :app:processDebugResources FROM-CACHE
+2026-11-16T15:23:36.4442584Z > Task :app:javaPreCompileDebug FROM-CACHE
+2026-11-16T15:23:36.4443062Z > Task :app:preDebugUnitTestBuild UP-TO-DATE
+2026-11-16T15:23:36.4443413Z > Task :app:javaPreCompileDebugUnitTest FROM-CACHE
+2026-11-16T15:23:36.6454935Z > Task :app:mergeDebugShaders
+2026-11-16T15:23:36.6495771Z > Task :app:compileDebugShaders NO-SOURCE
+2026-11-16T15:23:36.6521073Z > Task :app:generateDebugAssets UP-TO-DATE
+2026-11-16T15:23:37.2436272Z > Task :app:mergeDebugAssets
+2026-11-16T15:23:40.3420739Z > Task :app:packageDebugUnitTestForUnitTest
+2026-11-16T15:23:40.3434695Z > Task :app:generateDebugUnitTestConfig
+2026-11-16T15:24:05.5425758Z > Task :app:kaptGenerateStubsDebugKotlin
+2026-11-16T15:24:07.8424358Z w: Kapt currently doesn't support language version 2.0+. Falling back to 1.9.
+2026-11-16T15:24:08.9415991Z 
+2026-11-16T15:24:08.9443352Z > Task :app:kaptDebugKotlin FROM-CACHE
+2026-11-16T15:24:38.9415360Z > Task :app:compileDebugKotlin
+2026-11-16T15:25:07.6445641Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/audio/HeadsetAudioRouter.kt:135:86 'var isBluetoothScoOn: Boolean' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6462987Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/audio/HeadsetAudioRouter.kt:136:38 'fun startBluetoothSco(): Unit' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6479805Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/audio/HeadsetAudioRouter.kt:141:30 'var isSpeakerphoneOn: Boolean' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6502169Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/audio/HeadsetAudioRouter.kt:152:38 'fun stopBluetoothSco(): Unit' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6520790Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/audio/HeadsetAudioRouter.kt:160:30 'var isSpeakerphoneOn: Boolean' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6524952Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/audio/HeadsetAudioRouter.kt:187:34 'fun stopBluetoothSco(): Unit' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6555860Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/audio/HeadsetAudioRouter.kt:194:26 'var isSpeakerphoneOn: Boolean' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6565661Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/automation/accessibility/JarvisAccessibilityService.kt:86:38 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+2026-11-16T15:25:07.6585583Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/automation/nickname/NicknamePlayer.kt:111:48 'constructor(p0: Int, p1: CharSequence!, p2: PendingIntent?): Notification.Action.Builder' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6608152Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/automation/nickname/NicknamePlayer.kt:113:48 'constructor(p0: Int, p1: CharSequence!, p2: PendingIntent?): Notification.Action.Builder' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6634426Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/background/JarvisConversationService.kt:4554:50 'static field WIFI_MODE_FULL_HIGH_PERF: Int' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6652378Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/background/JarvisConversationService.kt:4642:62 'val callState: Int' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6670358Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/call/CallAssistant.kt:261:75 'fun acceptRingingCall(): Unit' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6687746Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/call/CallAssistant.kt:292:39 'var isSpeakerphoneOn: Boolean' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6705287Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/call/CallAssistant.kt:303:26 'var isSpeakerphoneOn: Boolean' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6721466Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/call/CallAssistant.kt:320:36 'var isSpeakerphoneOn: Boolean' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6739025Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/call/CallAssistant.kt:521:83 'fun endCall(): Boolean' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6757826Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/offline/ChatWindowActivity.kt:56:13 'fun overridePendingTransition(p0: Int, p1: Int): Unit' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6775341Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/offline/ChatWindowActivity.kt:61:40 'static field SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6794954Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/panic/PanicOverlayWindow.kt:93:64 'static field SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6813463Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/ui/camera/CameraLookActivity.kt:134:56 'static field FLAG_FULLSCREEN: Int' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6832083Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/ui/camera/CameraLookActivity.kt:147:58 'static field FLAG_FULLSCREEN: Int' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6867841Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/ui/home/HomeFragment.kt:602:22 Condition is always 'false'.
+2026-11-16T15:25:07.6904497Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/ui/popup/HudPopup.kt:342:57 'static field SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.6925964Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/ui/setup/SetupActivity.kt:160:30 'fun onBackPressed(): Unit' is deprecated. This method has been deprecated in favor of using the
+2026-11-16T15:25:07.6951650Z       {@link OnBackPressedDispatcher} via {@link #getOnBackPressedDispatcher()}.
+2026-11-16T15:25:07.6985138Z       The OnBackPressedDispatcher controls how back button events are dispatched
+2026-11-16T15:25:07.7017843Z       to one or more {@link OnBackPressedCallback} objects.
+2026-11-16T15:25:07.7032478Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/util/DeviceTools.kt:306:83 'static field HAPTIC_FEEDBACK_ENABLED: String' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.7066062Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/util/PhoneAccess.kt:383:30 'fun acceptRingingCall(): Unit' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.7101206Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/util/PhoneAccess.kt:386:29 'fun endCall(): Boolean' is deprecated. Deprecated in Java.
+2026-11-16T15:25:07.7141024Z w: file:///home/runner/work/EXTRON-/EXTRON-/app/src/main/java/com/jarvis/assistant/vision/VisualTaskOrchestrator.kt:480:21 Condition is always 'true'.
+2026-11-16T15:25:11.3445227Z 
+2026-11-16T15:25:11.3507999Z > Task :app:compileDebugJavaWithJavac
+2026-11-16T15:25:11.5427693Z > Task :app:processDebugJavaRes
+2026-11-16T15:25:11.5475516Z > Task :app:bundleDebugClassesToCompileJar
+2026-11-16T15:25:11.5484672Z > Task :app:bundleDebugClassesToRuntimeJar
+2026-11-16T15:25:14.8434652Z 
+2026-11-16T15:25:14.8455079Z > Task :app:kaptGenerateStubsDebugUnitTestKotlin
+2026-11-16T15:25:14.8475360Z w: Kapt currently doesn't support language version 2.0+. Falling back to 1.9.
+2026-11-16T15:25:16.8421043Z 
+2026-11-16T15:25:16.8434836Z > Task :app:kaptDebugUnitTestKotlin
+2026-11-16T15:25:20.3426005Z > Task :app:compileDebugUnitTestKotlin
+2026-11-16T15:25:20.3437678Z > Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+2026-11-16T15:25:20.3481928Z > Task :app:processDebugUnitTestJavaRes
+2026-11-16T15:25:23.6474400Z 
+2026-11-16T15:25:23.6524910Z > Task :app:testDebugUnitTest
+2026-11-16T15:25:23.6544022Z 
+2026-11-16T15:25:23.6564875Z DeviceOwnerRobolectricTest > deviceOwnerManager_detectsOwnerAppliesUninstallBlockAndExitsCleanly FAILED
+2026-11-16T15:25:23.6598885Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:23.6614564Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:23.6634350Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:23.6650549Z 
+2026-11-16T15:25:23.6657080Z DeviceOwnerRobolectricTest > qrCodeRenderer_encodesPayloadToCrispSquareBitmap FAILED
+2026-11-16T15:25:23.6657808Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:23.6658429Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:23.6659161Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:27.6452423Z 
+2026-11-16T15:25:27.6516152Z DeviceOwnerRobolectricTest > componentName_usesActualApplicationPackageAndReceiverClass FAILED
+2026-11-16T15:25:27.6531438Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:27.6564971Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:27.6584579Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:27.8422125Z 
+2026-11-16T15:25:27.8445428Z DeviceOwnerRobolectricTest > deviceOwnerPolicy_formatsLittleEndianWifiIpv4Correctly FAILED
+2026-11-16T15:25:27.8476239Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:27.8504785Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:27.8515442Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:30.4458881Z 
+2026-11-16T15:25:30.4512124Z DeviceOwnerRobolectricTest > wifiIpResolver_reportsUnavailableWhenWifiIsOff FAILED
+2026-11-16T15:25:30.4535117Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:30.4575056Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:30.4594790Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:31.2417555Z 
+2026-11-16T15:25:31.2428522Z PanicRefinementsRobolectricTest > telegramPanicFlow_neverEchoesRawPinAndStoresTempPinInSameVault FAILED
+2026-11-16T15:25:31.2430226Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:31.2430919Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:31.2432263Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:33.7424434Z 
+2026-11-16T15:25:33.7455298Z PanicRefinementsRobolectricTest > smsCommandReceiver_armsOfflineFromArbitrarySenderAndEnforcesRateLimit FAILED
+2026-11-16T15:25:33.7456671Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:33.7474764Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:33.7514557Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:34.2424801Z 
+2026-11-16T15:25:34.2445208Z PanicRefinementsRobolectricTest > voiceTool_enforcesPinRequirementArmsWithDurationAndBlocksToolDisarm FAILED
+2026-11-16T15:25:34.2464627Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:34.2505021Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:34.2545021Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:36.8416391Z 
+2026-11-16T15:25:36.8417631Z PanicRefinementsRobolectricTest > bootRestore_resumesActiveTimedPanicAndAutoDisarmsExpiredPanic FAILED
+2026-11-16T15:25:36.8418649Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:36.8419331Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:36.8420057Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:37.1440218Z 
+2026-11-16T15:25:37.1467709Z PanicRefinementsRobolectricTest > pinStore_enforcesCollisionBetweenDisarmPinAndSmsPanicPassword FAILED
+2026-11-16T15:25:37.1470094Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:37.1492724Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:37.1499928Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:40.0414461Z 
+2026-11-16T15:25:40.0423635Z PanicRefinementsRobolectricTest > connectivityAndStatusBar_behaveHonestlyUnderDeviceOwnerAndStandardMode FAILED
+2026-11-16T15:25:40.0424890Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:40.0426169Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:40.0426957Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:40.4421503Z 
+2026-11-16T15:25:40.4467268Z PanicUiRedesignRobolectricTest > panicBackgroundView_measureCachedRebuildAndSteadyFrameDrawCost FAILED
+2026-11-16T15:25:40.4492602Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:40.4535282Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:40.4577687Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:43.3414301Z 
+2026-11-16T15:25:43.3415012Z PanicUiRedesignRobolectricTest > panicLockActivity_usesBlackEdgeToEdgeWindowAndNonPeekingChannel FAILED
+2026-11-16T15:25:43.3415456Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:43.3415831Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:43.3416188Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:43.6415151Z 
+2026-11-16T15:25:43.6416559Z PanicUiRedesignRobolectricTest > panicScreenView_pinTapRevealsPinFieldAndDisarmsViaExistingVerifyPinPath FAILED
+2026-11-16T15:25:43.6417522Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:43.6418189Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:43.6418928Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:46.6414191Z 
+2026-11-16T15:25:46.6445951Z PanicUiRedesignRobolectricTest > panicScreenView_emergencyCallsTapFiresExistingEmergencyDialerIntent FAILED
+2026-11-16T15:25:46.6468027Z     java.lang.AssertionError at MavenArtifactFetcher.java:129
+2026-11-16T15:25:46.6488755Z         Caused by: java.util.concurrent.ExecutionException at AbstractFuture.java:588
+2026-11-16T15:25:46.6502492Z             Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055
+2026-11-16T15:25:47.3446568Z 
+2026-11-16T15:25:47.3465583Z 160 tests completed, 15 failed
+2026-11-16T15:25:47.4417957Z 
+2026-11-16T15:25:47.4419135Z > Task :app:testDebugUnitTest FAILED
+2026-11-16T15:25:47.5416216Z gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run-1794842604974.json
+2026-11-16T15:25:47.6434649Z 
+2026-11-16T15:25:47.6434676Z 
+2026-11-16T15:25:47.6455046Z FAILURE: Build failed with an exception.
+2026-11-16T15:25:47.6455777Z [Incubating] Problems report is available at: file:///home/runner/work/EXTRON-/EXTRON-/build/reports/problems/problems-report.html
+2026-11-16T15:25:47.6474167Z 
+2026-11-16T15:25:47.6494865Z * What went wrong:
+2026-11-16T15:25:47.6495098Z 
+2026-11-16T15:25:47.6515136Z Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+2026-11-16T15:25:47.6522775Z 
+2026-11-16T15:25:47.6544895Z Execution failed for task ':app:testDebugUnitTest'.
+2026-11-16T15:25:47.6545628Z You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+2026-11-16T15:25:47.6557641Z 
+2026-11-16T15:25:47.6582793Z > There were failing tests. See the report at: file:///home/runner/work/EXTRON-/EXTRON-/app/build/reports/tests/testDebugUnitTest/index.html
+2026-11-16T15:25:47.6584025Z For more on this, please refer to https://docs.gradle.org/9.3.1/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+2026-11-16T15:25:47.6585209Z 35 actionable tasks: 19 executed, 16 from cache
+2026-11-16T15:25:47.6600464Z 
+2026-11-16T15:25:47.6624620Z * Try:
+2026-11-16T15:25:47.6638688Z > Run with --scan to get full insights from a Build Scan (powered by Develocity).
+2026-11-16T15:25:47.6644227Z 
+2026-11-16T15:25:47.6654924Z * Exception is:
+2026-11-16T15:25:47.6676233Z org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:testDebugUnitTest'.
+2026-11-16T15:25:47.6677321Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.lambda$executeIfValid$1(ExecuteActionsTaskExecuter.java:135)
+2026-11-16T15:25:47.6685607Z 	at org.gradle.internal.Try$Failure.ifSuccessfulOrElse(Try.java:288)
+2026-11-16T15:25:47.6686451Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:133)
+2026-11-16T15:25:47.6687765Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.execute(ExecuteActionsTaskExecuter.java:121)
+2026-11-16T15:25:47.6688859Z 	at org.gradle.api.internal.tasks.execution.ProblemsTaskPathTrackingTaskExecuter.execute(ProblemsTaskPathTrackingTaskExecuter.java:41)
+2026-11-16T15:25:47.6690043Z 	at org.gradle.api.internal.tasks.execution.FinalizePropertiesTaskExecuter.execute(FinalizePropertiesTaskExecuter.java:46)
+2026-11-16T15:25:47.6691116Z 	at org.gradle.api.internal.tasks.execution.ResolveTaskExecutionModeExecuter.execute(ResolveTaskExecutionModeExecuter.java:51)
+2026-11-16T15:25:47.6692190Z 	at org.gradle.api.internal.tasks.execution.SkipTaskWithNoActionsExecuter.execute(SkipTaskWithNoActionsExecuter.java:57)
+2026-11-16T15:25:47.6693227Z 	at org.gradle.api.internal.tasks.execution.SkipOnlyIfTaskExecuter.execute(SkipOnlyIfTaskExecuter.java:74)
+2026-11-16T15:25:47.6694320Z 	at org.gradle.api.internal.tasks.execution.CatchExceptionTaskExecuter.execute(CatchExceptionTaskExecuter.java:36)
+2026-11-16T15:25:47.6695243Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.executeTask(EventFiringTaskExecuter.java:77)
+2026-11-16T15:25:47.6696159Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:55)
+2026-11-16T15:25:47.6697383Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:52)
+2026-11-16T15:25:47.6704217Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:209)
+2026-11-16T15:25:47.6719220Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+2026-11-16T15:25:47.6721793Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2026-11-16T15:25:47.6722429Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2026-11-16T15:25:47.6723255Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2026-11-16T15:25:47.6726984Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2026-11-16T15:25:47.6727803Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+2026-11-16T15:25:47.6728600Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter.execute(EventFiringTaskExecuter.java:52)
+2026-11-16T15:25:47.6729362Z 	at org.gradle.execution.plan.DefaultNodeExecutor.executeLocalTaskNode(DefaultNodeExecutor.java:55)
+2026-11-16T15:25:47.6730055Z 	at org.gradle.execution.plan.DefaultNodeExecutor.execute(DefaultNodeExecutor.java:34)
+2026-11-16T15:25:47.6730880Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:355)
+2026-11-16T15:25:47.6731907Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:343)
+2026-11-16T15:25:47.6732923Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.lambda$execute$0(DefaultTaskExecutionGraph.java:339)
+2026-11-16T15:25:47.6736341Z 	at org.gradle.internal.operations.CurrentBuildOperationRef.with(CurrentBuildOperationRef.java:84)
+2026-11-16T15:25:47.6737294Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:339)
+2026-11-16T15:25:47.6738799Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:328)
+2026-11-16T15:25:47.6739667Z 	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.execute(DefaultPlanExecutor.java:459)
+2026-11-16T15:25:47.6740378Z 	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.run(DefaultPlanExecutor.java:376)
+2026-11-16T15:25:47.6741095Z 	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:64)
+2026-11-16T15:25:47.6741812Z 	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:47)
+2026-11-16T15:25:47.6742937Z Caused by: org.gradle.api.internal.exceptions.MarkedVerificationException: There were failing tests. See the report at: file:///home/runner/work/EXTRON-/EXTRON-/app/build/reports/tests/testDebugUnitTest/index.html
+2026-11-16T15:25:47.6744109Z 	at org.gradle.api.tasks.testing.AbstractTestTask.executeTests(AbstractTestTask.java:552)
+2026-11-16T15:25:47.6744687Z 	at org.gradle.api.tasks.testing.Test.executeTests(Test.java:722)
+2026-11-16T15:25:47.6745285Z 	at com.android.build.gradle.tasks.factory.AndroidUnitTest.executeTests(AndroidUnitTest.java:171)
+2026-11-16T15:25:47.6745916Z 	at org.gradle.internal.reflect.JavaMethod.invoke(JavaMethod.java:125)
+2026-11-16T15:25:47.6746581Z 	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.doExecute(StandardTaskAction.java:58)
+2026-11-16T15:25:47.6747360Z 	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.execute(StandardTaskAction.java:51)
+2026-11-16T15:25:47.6748093Z 	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.execute(StandardTaskAction.java:29)
+2026-11-16T15:25:47.6749062Z 	at org.gradle.api.internal.tasks.execution.TaskExecution$3.run(TaskExecution.java:259)
+2026-11-16T15:25:47.6749785Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$1.execute(DefaultBuildOperationRunner.java:29)
+2026-11-16T15:25:47.6750591Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$1.execute(DefaultBuildOperationRunner.java:26)
+2026-11-16T15:25:47.6751396Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2026-11-16T15:25:47.6752191Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2026-11-16T15:25:47.6752973Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2026-11-16T15:25:47.6753756Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2026-11-16T15:25:47.6755805Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.run(DefaultBuildOperationRunner.java:47)
+2026-11-16T15:25:47.6756948Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.executeAction(TaskExecution.java:244)
+2026-11-16T15:25:47.6757945Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.executeActions(TaskExecution.java:227)
+2026-11-16T15:25:47.6759104Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.executeWithPreviousOutputFiles(TaskExecution.java:210)
+2026-11-16T15:25:47.6759993Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.execute(TaskExecution.java:176)
+2026-11-16T15:25:47.6760712Z 	at org.gradle.internal.execution.steps.ExecuteStep.executeInternal(ExecuteStep.java:110)
+2026-11-16T15:25:47.6761414Z 	at org.gradle.internal.execution.steps.ExecuteStep.access$000(ExecuteStep.java:47)
+2026-11-16T15:25:47.6762081Z 	at org.gradle.internal.execution.steps.ExecuteStep$1.call(ExecuteStep.java:64)
+2026-11-16T15:25:47.6762727Z 	at org.gradle.internal.execution.steps.ExecuteStep$1.call(ExecuteStep.java:61)
+2026-11-16T15:25:47.6763636Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:209)
+2026-11-16T15:25:47.6765234Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+2026-11-16T15:25:47.6766569Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2026-11-16T15:25:47.6767485Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2026-11-16T15:25:47.6768350Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2026-11-16T15:25:47.6769204Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2026-11-16T15:25:47.6770071Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+2026-11-16T15:25:47.6770849Z 	at org.gradle.internal.execution.steps.ExecuteStep.execute(ExecuteStep.java:61)
+2026-11-16T15:25:47.6771496Z 	at org.gradle.internal.execution.steps.ExecuteStep.execute(ExecuteStep.java:47)
+2026-11-16T15:25:47.6772265Z 	at org.gradle.internal.execution.steps.CancelExecutionStep.execute(CancelExecutionStep.java:42)
+2026-11-16T15:25:47.6773103Z 	at org.gradle.internal.execution.steps.TimeoutStep.executeWithoutTimeout(TimeoutStep.java:75)
+2026-11-16T15:25:47.6774009Z 	at org.gradle.internal.execution.steps.TimeoutStep.execute(TimeoutStep.java:55)
+2026-11-16T15:25:47.6774834Z 	at org.gradle.internal.execution.steps.PreCreateOutputParentsStep.execute(PreCreateOutputParentsStep.java:51)
+2026-11-16T15:25:47.6775773Z 	at org.gradle.internal.execution.steps.PreCreateOutputParentsStep.execute(PreCreateOutputParentsStep.java:29)
+2026-11-16T15:25:47.6776802Z 	at org.gradle.internal.execution.steps.RemovePreviousOutputsStep.executeMutable(RemovePreviousOutputsStep.java:70)
+2026-11-16T15:25:47.6777971Z 	at org.gradle.internal.execution.steps.RemovePreviousOutputsStep.executeMutable(RemovePreviousOutputsStep.java:40)
+2026-11-16T15:25:47.6778791Z 	at org.gradle.internal.execution.steps.MutableStep.execute(MutableStep.java:25)
+2026-11-16T15:25:47.6779609Z 	at org.gradle.internal.execution.steps.BroadcastChangingOutputsStep.execute(BroadcastChangingOutputsStep.java:62)
+2026-11-16T15:25:47.6780575Z 	at org.gradle.internal.execution.steps.BroadcastChangingOutputsStep.execute(BroadcastChangingOutputsStep.java:27)
+2026-11-16T15:25:47.6781620Z 	at org.gradle.internal.execution.steps.CaptureOutputsAfterExecutionStep.execute(CaptureOutputsAfterExecutionStep.java:69)
+2026-11-16T15:25:47.6782682Z 	at org.gradle.internal.execution.steps.CaptureOutputsAfterExecutionStep.execute(CaptureOutputsAfterExecutionStep.java:46)
+2026-11-16T15:25:47.6783629Z 	at org.gradle.internal.execution.steps.ResolveInputChangesStep.executeMutable(ResolveInputChangesStep.java:39)
+2026-11-16T15:25:47.6784747Z 	at org.gradle.internal.execution.steps.ResolveInputChangesStep.executeMutable(ResolveInputChangesStep.java:28)
+2026-11-16T15:25:47.6785504Z 	at org.gradle.internal.execution.steps.MutableStep.execute(MutableStep.java:25)
+2026-11-16T15:25:47.6786203Z 	at org.gradle.internal.execution.steps.BuildCacheStep.executeWithoutCache(BuildCacheStep.java:192)
+2026-11-16T15:25:47.6786985Z 	at org.gradle.internal.execution.steps.BuildCacheStep.executeAndStoreInCache(BuildCacheStep.java:148)
+2026-11-16T15:25:47.6787775Z 	at org.gradle.internal.execution.steps.BuildCacheStep.lambda$executeWithCache$4(BuildCacheStep.java:104)
+2026-11-16T15:25:47.6788663Z 	at org.gradle.internal.execution.steps.BuildCacheStep.lambda$executeWithCache$5(BuildCacheStep.java:104)
+2026-11-16T15:25:47.6789311Z 	at org.gradle.internal.Try$Success.map(Try.java:170)
+2026-11-16T15:25:47.6789934Z 	at org.gradle.internal.execution.steps.BuildCacheStep.executeWithCache(BuildCacheStep.java:88)
+2026-11-16T15:25:47.6790700Z 	at org.gradle.internal.execution.steps.BuildCacheStep.lambda$execute$0(BuildCacheStep.java:75)
+2026-11-16T15:25:47.6791287Z 	at org.gradle.internal.Either$Left.fold(Either.java:116)
+2026-11-16T15:25:47.6791898Z 	at org.gradle.internal.execution.caching.CachingState.fold(CachingState.java:62)
+2026-11-16T15:25:47.6792826Z 	at org.gradle.internal.execution.steps.BuildCacheStep.execute(BuildCacheStep.java:74)
+2026-11-16T15:25:47.6793441Z 	at org.gradle.internal.execution.steps.BuildCacheStep.execute(BuildCacheStep.java:49)
+2026-11-16T15:25:47.6794641Z 	at org.gradle.internal.execution.steps.StoreExecutionStateStep.execute(StoreExecutionStateStep.java:46)
+2026-11-16T15:25:47.6795343Z 	at org.gradle.internal.execution.steps.StoreExecutionStateStep.execute(StoreExecutionStateStep.java:35)
+2026-11-16T15:25:47.6796048Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.executeBecause(SkipUpToDateStep.java:75)
+2026-11-16T15:25:47.6796636Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.lambda$execute$2(SkipUpToDateStep.java:53)
+2026-11-16T15:25:47.6797417Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.execute(SkipUpToDateStep.java:53)
+2026-11-16T15:25:47.6798045Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.execute(SkipUpToDateStep.java:35)
+2026-11-16T15:25:47.6799190Z 	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsFinishedStep.execute(MarkSnapshottingInputsFinishedStep.java:37)
+2026-11-16T15:25:47.6800155Z 	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsFinishedStep.execute(MarkSnapshottingInputsFinishedStep.java:27)
+2026-11-16T15:25:47.6801212Z 	at org.gradle.internal.execution.steps.ResolveIncrementalCachingStateStep.executeDelegate(ResolveIncrementalCachingStateStep.java:49)
+2026-11-16T15:25:47.6802284Z 	at org.gradle.internal.execution.steps.ResolveIncrementalCachingStateStep.executeDelegate(ResolveIncrementalCachingStateStep.java:27)
+2026-11-16T15:25:47.6803182Z 	at org.gradle.internal.execution.steps.AbstractResolveCachingStateStep.execute(AbstractResolveCachingStateStep.java:71)
+2026-11-16T15:25:47.6804537Z 	at org.gradle.internal.execution.steps.AbstractResolveCachingStateStep.execute(AbstractResolveCachingStateStep.java:39)
+2026-11-16T15:25:47.6805505Z 	at org.gradle.internal.execution.steps.ResolveChangesStep.executeMutable(ResolveChangesStep.java:63)
+2026-11-16T15:25:47.6823321Z 	at org.gradle.internal.execution.steps.ResolveChangesStep.executeMutable(ResolveChangesStep.java:34)
+2026-11-16T15:25:47.6824124Z 	at org.gradle.internal.execution.steps.MutableStep.execute(MutableStep.java:25)
+2026-11-16T15:25:47.6824701Z 	at org.gradle.internal.execution.steps.ValidateStep.execute(ValidateStep.java:64)
+2026-11-16T15:25:47.6825268Z 	at org.gradle.internal.execution.steps.ValidateStep.execute(ValidateStep.java:42)
+2026-11-16T15:25:47.6826085Z 	at org.gradle.internal.execution.steps.AbstractCaptureStateBeforeExecutionStep.execute(AbstractCaptureStateBeforeExecutionStep.java:77)
+2026-11-16T15:25:47.6827125Z 	at org.gradle.internal.execution.steps.AbstractCaptureStateBeforeExecutionStep.execute(AbstractCaptureStateBeforeExecutionStep.java:46)
+2026-11-16T15:25:47.6828355Z 	at org.gradle.internal.execution.steps.AbstractSkipEmptyWorkStep.executeWithNonEmptySources(AbstractSkipEmptyWorkStep.java:133)
+2026-11-16T15:25:47.6830877Z 	at org.gradle.internal.execution.steps.AbstractSkipEmptyWorkStep.execute(AbstractSkipEmptyWorkStep.java:64)
+2026-11-16T15:25:47.6831833Z 	at org.gradle.internal.execution.steps.AbstractSkipEmptyWorkStep.execute(AbstractSkipEmptyWorkStep.java:36)
+2026-11-16T15:25:47.6832887Z 	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsStartedStep.execute(MarkSnapshottingInputsStartedStep.java:38)
+2026-11-16T15:25:47.6834155Z 	at org.gradle.internal.execution.steps.LoadPreviousExecutionStateStep.execute(LoadPreviousExecutionStateStep.java:36)
+2026-11-16T15:25:47.6835307Z 	at org.gradle.internal.execution.steps.LoadPreviousExecutionStateStep.execute(LoadPreviousExecutionStateStep.java:23)
+2026-11-16T15:25:47.6836315Z 	at org.gradle.internal.execution.steps.HandleStaleOutputsStep.executeMutable(HandleStaleOutputsStep.java:77)
+2026-11-16T15:25:47.6837250Z 	at org.gradle.internal.execution.steps.HandleStaleOutputsStep.executeMutable(HandleStaleOutputsStep.java:43)
+2026-11-16T15:25:47.6838371Z 	at org.gradle.internal.execution.steps.MutableStep.execute(MutableStep.java:25)
+2026-11-16T15:25:47.6839156Z 	at org.gradle.internal.execution.steps.AssignMutableWorkspaceStep.lambda$execute$0(AssignMutableWorkspaceStep.java:35)
+2026-11-16T15:25:47.6840059Z 	at org.gradle.api.internal.tasks.execution.TaskExecution$4.withWorkspace(TaskExecution.java:305)
+2026-11-16T15:25:47.6840945Z 	at org.gradle.internal.execution.steps.AssignMutableWorkspaceStep.execute(AssignMutableWorkspaceStep.java:31)
+2026-11-16T15:25:47.6841912Z 	at org.gradle.internal.execution.steps.AssignMutableWorkspaceStep.execute(AssignMutableWorkspaceStep.java:22)
+2026-11-16T15:25:47.6842765Z 	at org.gradle.internal.execution.steps.ChoosePipelineStep.execute(ChoosePipelineStep.java:40)
+2026-11-16T15:25:47.6843523Z 	at org.gradle.internal.execution.steps.ChoosePipelineStep.execute(ChoosePipelineStep.java:23)
+2026-11-16T15:25:47.6844657Z 	at org.gradle.internal.execution.steps.ExecuteWorkBuildOperationFiringStep.lambda$execute$2(ExecuteWorkBuildOperationFiringStep.java:67)
+2026-11-16T15:25:47.6845708Z 	at org.gradle.internal.execution.steps.ExecuteWorkBuildOperationFiringStep.execute(ExecuteWorkBuildOperationFiringStep.java:67)
+2026-11-16T15:25:47.6846790Z 	at org.gradle.internal.execution.steps.ExecuteWorkBuildOperationFiringStep.execute(ExecuteWorkBuildOperationFiringStep.java:39)
+2026-11-16T15:25:47.6847633Z 	at org.gradle.internal.execution.steps.IdentityCacheStep.execute(IdentityCacheStep.java:46)
+2026-11-16T15:25:47.6848349Z 	at org.gradle.internal.execution.steps.IdentityCacheStep.execute(IdentityCacheStep.java:34)
+2026-11-16T15:25:47.6849047Z 	at org.gradle.internal.execution.steps.IdentifyStep.execute(IdentifyStep.java:44)
+2026-11-16T15:25:47.6849761Z 	at org.gradle.internal.execution.steps.IdentifyStep.execute(IdentifyStep.java:31)
+2026-11-16T15:25:47.6850776Z 	at org.gradle.internal.execution.impl.DefaultExecutionEngine$1.execute(DefaultExecutionEngine.java:68)
+2026-11-16T15:25:47.6851690Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:132)
+2026-11-16T15:25:47.6852394Z 	... 30 more
+2026-11-16T15:25:47.6852595Z 
+2026-11-16T15:25:47.6852667Z 
+2026-11-16T15:25:47.6852850Z BUILD FAILED in 2m 26s
+2026-11-16T15:25:48.1450624Z ##[error]Process completed with exit code 1.
+2026-11-16T15:25:48.1507104Z ##[group]Run actions/upload-artifact@v4
+2026-11-16T15:25:48.1507328Z with:
+2026-11-16T15:25:48.1507494Z   name: test-and-lint-reports
+2026-11-16T15:25:48.1508003Z   path: app/build/reports/tests/testDebugUnitTest/
+app/build/reports/lint-results-debug.html
+app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+
+2026-11-16T15:25:48.1508491Z   if-no-files-found: warn
+2026-11-16T15:25:48.1508689Z   compression-level: 6
+2026-11-16T15:25:48.1508857Z   overwrite: false
+2026-11-16T15:25:48.1509026Z   include-hidden-files: false
+2026-11-16T15:25:48.1509208Z env:
+2026-11-16T15:25:48.1509425Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64
+2026-11-16T15:25:48.1509754Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64
+2026-11-16T15:25:48.1510034Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-11-16T15:25:48.1510257Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-11-16T15:25:48.1510521Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-11-16T15:25:48.1510732Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-11-16T15:25:48.1511025Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-11-16T15:25:48.1511348Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-11-16T15:25:48.1511568Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-11-16T15:25:48.1511756Z ##[endgroup]
+2026-11-16T15:25:48.3192009Z (node:2563) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-11-16T15:25:48.3193584Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-11-16T15:25:48.4376415Z Multiple search paths detected. Calculating the least common ancestor of all paths
+2026-11-16T15:25:48.4377658Z The least common ancestor is /home/runner/work/EXTRON-/EXTRON-/app/build. This will be the root directory of the artifact
+2026-11-16T15:25:48.4378219Z With the provided path, there will be 51 files uploaded
+2026-11-16T15:25:48.4378750Z Artifact name is valid!
+2026-11-16T15:25:48.4379019Z Root directory input is valid!
+2026-11-16T15:25:48.7740950Z Beginning upload of artifact content to blob storage
+2026-11-16T15:25:48.8291010Z (node:2563) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-11-16T15:25:49.1663008Z Uploaded bytes 96261
+2026-11-16T15:25:49.2315109Z Finished uploading artifact content to blob storage!
+2026-11-16T15:25:49.2316171Z SHA256 digest of uploaded artifact zip is 71e6312ee5e77542c9f25456cc5a59fedc24269aa940bb260450fabfbbd9b137
+2026-11-16T15:25:49.2316950Z Finalizing artifact upload
+2026-11-16T15:25:49.6367158Z Artifact test-and-lint-reports.zip successfully finalized. Artifact ID 14239187924
+2026-11-16T15:25:49.6368046Z Artifact test-and-lint-reports has been successfully uploaded! Final size is 96261 bytes. Artifact ID is 14239187924
+2026-11-16T15:25:49.6371330Z Artifact download URL: https://github.com/fxcsamis/EXTRON-/actions/runs/43895646433/artifacts/14239187924
+2026-11-16T15:25:49.6597006Z Post job cleanup.
+2026-11-16T15:25:49.8744109Z In post-action step
+2026-11-16T15:25:49.8761013Z ##[group]Stopping Gradle daemons
+2026-11-16T15:25:49.8785207Z Stopping Gradle daemons for /home/runner/work/_temp/.gradle-actions/gradle-installations/installs/gradle-9.3.1
+2026-11-16T15:25:49.8786907Z [command]/home/runner/work/_temp/.gradle-actions/gradle-installations/installs/gradle-9.3.1/bin/gradle --stop
+2026-11-16T15:25:50.8225209Z Stopping Daemon(s)
+2026-11-16T15:25:50.8248517Z 1 Daemon stopped
+2026-11-16T15:25:50.8495671Z ##[endgroup]
+2026-11-16T15:25:50.8496807Z Not performing cache-cleanup due to build failure
+2026-11-16T15:25:50.8531603Z ##[group]Caching Gradle state
+2026-11-16T15:25:52.1960375Z [command]/usr/bin/tar --posix -cf cache.tzst --exclude cache.tzst -P -C /home/runner/work/EXTRON-/EXTRON- --files-from manifest.txt --use-compress-program zstdmt
+2026-11-16T15:25:56.2701815Z Sent 12823817 of 147041545 (8.7%), 12.2 MBs/sec
+2026-11-16T15:25:56.8459602Z Sent 147041545 of 147041545 (100.0%), 89.0 MBs/sec
+2026-11-16T15:25:57.1170684Z Saved cache entry with key gradle-transforms-v1-e43717717c688155caa68a79e283e7d6 from /home/runner/.gradle/caches/transforms-4/*/,/home/runner/.gradle/caches/*/transforms/*/ in 5288ms
+2026-11-16T15:25:58.3322000Z [command]/usr/bin/tar --posix -cf cache.tzst --exclude cache.tzst -P -C /home/runner/work/EXTRON-/EXTRON- --files-from manifest.txt --use-compress-program zstdmt
+2026-11-16T15:26:00.1112034Z Sent 37355520 of 77099861 (48.5%), 35.7 MBs/sec
+2026-11-16T15:26:01.1126144Z Sent 77099861 of 77099861 (100.0%), 36.7 MBs/sec
+2026-11-16T15:26:01.7485067Z Saved cache entry with key gradle-home-v1|Linux-X64|unit-tests[ddef187d23c5c0a012a82b60c8f7590e]-67c974ec76a4d3ab94866d6a626b59a1cf122844 from /home/runner/.gradle/caches,/home/runner/.gradle/notifications,/home/runner/.gradle/.setup-gradle in 3426ms
+2026-11-16T15:26:01.7486043Z ##[endgroup]
+2026-11-16T15:26:01.7486358Z Generating Job Summary
+2026-11-16T15:26:01.7494319Z Completed post-action step
+2026-11-16T15:26:01.7760657Z Post job cleanup.
+2026-11-16T15:26:01.8832077Z (node:2643) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-11-16T15:26:01.8832760Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-11-16T15:26:01.9092983Z Post job cleanup.
+2026-11-16T15:26:02.0349572Z [command]/usr/bin/git version
+2026-11-16T15:26:02.0350595Z git version 2.56.1
+2026-11-16T15:26:02.0354465Z Temporarily overriding HOME='/home/runner/work/_temp/15935d02-96d5-41da-988f-dc6685a3e132' before making global git config changes
+2026-11-16T15:26:02.0359069Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-16T15:26:02.0380545Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/EXTRON-/EXTRON-
+2026-11-16T15:26:02.0383275Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-16T15:26:02.0462211Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-16T15:26:02.0911380Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-16T15:26:02.0948642Z http.https://github.com/.extraheader
+2026-11-16T15:26:02.0955419Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-11-16T15:26:02.0984618Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-16T15:26:02.1244985Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-16T15:26:02.1272702Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-16T15:26:02.1762093Z Cleaning up orphan processes
+2026-11-16T15:26:02.2125661Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-java@v4, actions/upload-artifact@v4, gradle/actions/setup-gradle@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

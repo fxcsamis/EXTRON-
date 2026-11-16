@@ -75,8 +75,25 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all {
+                it.dependsOn("syncRobolectricSdks")
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty(
+                    "robolectric.dependency.dir",
+                    layout.buildDirectory.dir("robolectric-sdks").get().asFile.absolutePath
+                )
+            }
         }
     }
+}
+
+val robolectricSdk by configurations.creating {
+    isTransitive = false
+}
+
+tasks.register<Sync>("syncRobolectricSdks") {
+    from(robolectricSdk)
+    into(layout.buildDirectory.dir("robolectric-sdks"))
 }
 
 dependencies {
@@ -119,6 +136,7 @@ dependencies {
     testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.13")
     testImplementation("androidx.test:core-ktx:1.6.1")
+    robolectricSdk("org.robolectric:android-all-instrumented:14-robolectric-10818077-i6")
 
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
