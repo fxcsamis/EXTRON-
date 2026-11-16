@@ -17,7 +17,7 @@ Keep this credit and the LICENSE file in every copy or fork, as the license requ
 
 ## Build
 
-```bash
+```bash7
 gradle :app:assembleDebug         # debug APK
 gradle :app:testDebugUnitTest     # JVM & Robolectric unit tests
 gradle :app:lintDebug             # Android Lint
