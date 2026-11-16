@@ -154,7 +154,10 @@ class PanicUiRedesignRobolectricTest {
         val (armed, _) = PanicController.armLocally(ctx, durationMs = 0L)
         assertTrue(armed)
 
-        val controller = org.robolectric.Robolectric.buildActivity(PanicLockActivity::class.java).setup()
+        val controller = org.robolectric.Robolectric.buildActivity(PanicLockActivity::class.java)
+            .create()
+            .start()
+            .resume()
         val activity = controller.get()
         try {
             val bg = activity.window.decorView.background
