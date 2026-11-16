@@ -54,7 +54,9 @@ class PanicBackgroundView @JvmOverloads constructor(
     }
 
     fun startAnimation() {
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (!ValueAnimator.areAnimatorsEnabled() ||
+            "robolectric".equals(android.os.Build.FINGERPRINT, ignoreCase = true)
+        ) {
             stopAnimation()
             pulsePaint.alpha = 215
             invalidate()

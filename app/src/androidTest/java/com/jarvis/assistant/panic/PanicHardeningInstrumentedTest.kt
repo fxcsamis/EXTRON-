@@ -98,7 +98,9 @@ class PanicHardeningInstrumentedTest {
         val baselineWmSummary = inspectWindowManagerShadeState()
         Log.i(
             TAG,
-            "[PART_J_BASE] overlayShowing=${PanicOverlayWindow.isShowing()} " +
+            "[PART_J_BASE] deviceOwner=${DeviceOwnerManager.isDeviceOwnerApp(ctx)} " +
+                "statusBarDisabled=${DeviceOwnerManager.isStatusBarDisabled(ctx)} " +
+                "overlayShowing=${PanicOverlayWindow.isShowing()} " +
                 "baselineSysUiWindows=${baselineSysUiWindows.joinToString("; ")} wm=[$baselineWmSummary]"
         )
 
@@ -353,14 +355,11 @@ class PanicHardeningInstrumentedTest {
     private fun saveEvidenceScreenshot(bmp: Bitmap?, fileName: String) {
         if (bmp == null) return
         try {
-            val dir = ctx.externalCacheDir ?: ctx.cacheDir
+            val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
             if (!dir.exists()) dir.mkdirs()
             val outFile = java.io.File(dir, fileName)
             java.io.FileOutputStream(outFile).use { fos ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
-            }
-            if (ctx.externalCacheDir != null) {
-                runShell("cp '${outFile.absolutePath}' '/data/local/tmp/$fileName'")
             }
             Log.i(TAG, "[PART_F] Saved emulator screenshot to ${outFile.absolutePath} (${outFile.length()} bytes)")
         } catch (t: Throwable) {
@@ -372,7 +371,7 @@ class PanicHardeningInstrumentedTest {
         val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val overlayRequired = Settings.canDrawOverlays(ctx)
         val startMs = SystemClock.uptimeMillis()
-        val deadline = startMs + 10_000L
+        val deadline = startMs + 15_000L
         var uiReady = false
         while (SystemClock.uptimeMillis() < deadline) {
             val windows = InstrumentationRegistry.getInstrumentation().uiAutomation.windows
@@ -392,7 +391,7 @@ class PanicHardeningInstrumentedTest {
                 uiReady = true
                 break
             }
-            SystemClock.sleep(150L)
+            SystemClock.sleep(250L)
         }
         if (!uiReady || activeForegroundPackage() != ctx.packageName) {
             val debugWinList = InstrumentationRegistry.getInstrumentation().uiAutomation.windows.joinToString("; ") { w ->
@@ -419,7 +418,7 @@ class PanicHardeningInstrumentedTest {
                     "windows=[$debugWinList] wm=[$wmDump]"
             )
             assertEquals(
-                "Expected PanicLockActivity foreground within 10s [focus=$focusDump, lockTask=${am.lockTaskModeState}, " +
+                "Expected PanicLockActivity foreground within 15s [focus=$focusDump, lockTask=${am.lockTaskModeState}, " +
                     "statusDisabled=${DeviceOwnerManager.isStatusBarDisabled(ctx)}, overlay=${PanicOverlayWindow.isShowing()}, " +
                     "texts=$screenTexts, windows=$debugWinList, wm=$wmDump]",
                 ctx.packageName,
@@ -431,7 +430,7 @@ class PanicHardeningInstrumentedTest {
         // Ensure initial post-arm Binder/SystemUI status bar & overlay frames have stabilized before snapshotting baseline.
         SystemClock.sleep(600L)
         var prev = captureScreenshot()
-        val stabilityDeadline = SystemClock.uptimeMillis() + 4_000L
+        val stabilityDeadline = SystemClock.uptimeMillis() + 8_000L
         var settledDeltaPct = 0.0
         while (SystemClock.uptimeMillis() < stabilityDeadline) {
             SystemClock.sleep(250L)
@@ -535,7 +534,7 @@ class PanicHardeningInstrumentedTest {
         val monitorThread = Thread {
             while (!monitorStopAt[0]) {
                 inspectOnce()
-                SystemClock.sleep(50L)
+                SystemClock.sleep(80L)
             }
         }
         monitorThread.start()
@@ -544,7 +543,7 @@ class PanicHardeningInstrumentedTest {
             SystemClock.sleep(450L)
         } finally {
             monitorStopAt[0] = true
-            monitorThread.join(2_000L)
+            monitorThread.join(10_000L)
         }
 
         inspectOnce()

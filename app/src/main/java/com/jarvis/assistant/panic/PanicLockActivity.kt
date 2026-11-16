@@ -70,6 +70,13 @@ class PanicLockActivity : ComponentActivity() {
         }
         screenView = view
         setContentView(view.root)
+
+        if (com.jarvis.assistant.admin.DeviceOwnerManager.suppressionMode(this) ==
+            com.jarvis.assistant.admin.PanicSuppressionMode.LOCK_TASK &&
+            !PanicController.isEmergencyWindowActive()
+        ) {
+            com.jarvis.assistant.admin.DeviceOwnerManager.enterLockTaskIfDeviceOwner(this)
+        }
         applyEdgeToEdgeFullscreen()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -92,13 +99,6 @@ class PanicLockActivity : ComponentActivity() {
                     finishAndRemoveTaskSafely()
                 }
             }
-        }
-
-        if (com.jarvis.assistant.admin.DeviceOwnerManager.suppressionMode(this) ==
-            com.jarvis.assistant.admin.PanicSuppressionMode.LOCK_TASK &&
-            !PanicController.isEmergencyWindowActive()
-        ) {
-            com.jarvis.assistant.admin.DeviceOwnerManager.enterLockTaskIfDeviceOwner(this)
         }
     }
 

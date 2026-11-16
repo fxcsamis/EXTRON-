@@ -660,7 +660,9 @@ class PanicScreenView(
 
     private fun startFigureAnimations() {
         if (animationsReleased) return
-        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled() ||
+            "robolectric".equals(android.os.Build.FINGERPRINT, ignoreCase = true)
+        ) {
             stopFigureAnimations()
             figurePose1View.alpha = 1f
             figurePose2View.alpha = 0f
