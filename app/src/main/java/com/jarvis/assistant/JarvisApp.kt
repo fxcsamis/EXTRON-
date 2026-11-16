@@ -105,16 +105,21 @@ class JarvisApp : Application() {
         // Overheating guard: checked by an alarm even when ARKITAK is not listening.
         com.jarvis.assistant.thermal.ThermalGuard.ensureScheduled(this)
 
-        // Every screen is full screen: status bar and navigation bar hidden.
+        // Every screen except PanicLockActivity uses app-wide immersive fullscreen.
+        // PanicLockActivity manages its own zero-flash LockTask + transparent status bar window state.
         registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
+                if (!shouldApplyGlobalActivityChrome(activity)) return
                 com.jarvis.assistant.util.Immersive.apply(activity.window)
                 activity.window.decorView.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
-                    if (hasFocus) com.jarvis.assistant.util.Immersive.apply(activity.window)
+                    if (hasFocus && shouldApplyGlobalActivityChrome(activity)) {
+                        com.jarvis.assistant.util.Immersive.apply(activity.window)
+                    }
                 }
             }
 
             override fun onActivityResumed(activity: android.app.Activity) {
+                if (!shouldApplyGlobalActivityChrome(activity)) return
                 com.jarvis.assistant.util.Immersive.apply(activity.window)
             }
 
@@ -170,7 +175,9 @@ class JarvisApp : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             private var startedActivities = 0
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
-                com.jarvis.assistant.util.ThemeManager.applyTheme(activity)
+                if (shouldApplyGlobalActivityChrome(activity)) {
+                    com.jarvis.assistant.util.ThemeManager.applyTheme(activity)
+                }
             }
             override fun onActivityStarted(activity: android.app.Activity) {
                 startedActivities++
@@ -178,7 +185,9 @@ class JarvisApp : Application() {
             }
             override fun onActivityResumed(activity: android.app.Activity) {
                 currentResumedActivity = activity
-                com.jarvis.assistant.util.ThemeManager.applyTheme(activity)
+                if (shouldApplyGlobalActivityChrome(activity)) {
+                    com.jarvis.assistant.util.ThemeManager.applyTheme(activity)
+                }
             }
             override fun onActivityPaused(activity: android.app.Activity) {
                 if (currentResumedActivity === activity) {
@@ -216,6 +225,9 @@ class JarvisApp : Application() {
 
         lateinit var instance: JarvisApp
             private set
+
+        internal fun shouldApplyGlobalActivityChrome(activity: android.app.Activity): Boolean =
+            activity !is com.jarvis.assistant.panic.PanicLockActivity
     }
 }
 

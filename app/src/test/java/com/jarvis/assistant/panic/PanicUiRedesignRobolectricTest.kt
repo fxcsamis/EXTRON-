@@ -175,6 +175,16 @@ class PanicUiRedesignRobolectricTest {
                 0
             )
             assertEquals(R.style.Theme_JarvisAssistant_Panic, info.themeResource)
+
+            // Verify JarvisApp global Immersive/ThemeManager callbacks never hijack PanicLockActivity
+            assertFalse(com.jarvis.assistant.JarvisApp.shouldApplyGlobalActivityChrome(activity))
+
+            val ctrl = androidx.core.view.WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+            assertEquals(
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_DEFAULT,
+                ctrl.systemBarsBehavior
+            )
+            assertFalse(ctrl.isAppearanceLightStatusBars)
         } finally {
             controller.pause().stop().destroy()
         }

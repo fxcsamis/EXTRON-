@@ -48,10 +48,7 @@ class PanicLockActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
-        window.addFlags(
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        )
+        window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
@@ -114,16 +111,28 @@ class PanicLockActivity : ComponentActivity() {
             val ctrl = WindowInsetsControllerCompat(window, window.decorView)
             ctrl.isAppearanceLightStatusBars = false
             ctrl.isAppearanceLightNavigationBars = false
-            if (!doHardLocked) {
-                ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            if (doHardLocked) {
+                // With Device Owner setStatusBarDisabled(true) + LOCK_TASK_FEATURE_NONE, SystemUI already clears
+                // all icons and blocks shade expansion. Keeping statusBars() shown with a transparent bar stops
+                // DisplayPolicy from entering swipe-to-reveal transient bar mode on fast top-edge swipes.
+                ctrl.show(WindowInsetsCompat.Type.statusBars())
+                ctrl.hide(WindowInsetsCompat.Type.navigationBars())
+            } else {
                 ctrl.hide(WindowInsetsCompat.Type.systemBars())
             }
             androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets ->
-                if (PanicController.isArmed() &&
-                    !(com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(this) &&
-                        com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(this))
-                ) {
-                    WindowInsetsControllerCompat(window, v).hide(WindowInsetsCompat.Type.systemBars())
+                val hardLockedNow = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(this) &&
+                    com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(this)
+                if (PanicController.isArmed()) {
+                    val winCtrl = WindowInsetsControllerCompat(window, v)
+                    if (hardLockedNow) {
+                        if (!insets.isVisible(WindowInsetsCompat.Type.statusBars())) {
+                            winCtrl.show(WindowInsetsCompat.Type.statusBars())
+                        }
+                    } else {
+                        winCtrl.hide(WindowInsetsCompat.Type.systemBars())
+                    }
                 }
                 val safe = insets.getInsets(
                     WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -147,6 +156,7 @@ class PanicLockActivity : ComponentActivity() {
         ) {
             com.jarvis.assistant.admin.DeviceOwnerManager.enterLockTaskIfDeviceOwner(this)
         }
+        applyEdgeToEdgeFullscreen()
     }
 
     override fun onUserLeaveHint() {

@@ -111,17 +111,31 @@ object PanicOverlayWindow {
             val doHardLocked = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(ctx) &&
                 com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(ctx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                if (!doHardLocked) {
-                    view.windowInsetsController?.apply {
+                view.windowInsetsController?.apply {
+                    systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
+                    setSystemBarsAppearance(
+                        0,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    )
+                    if (doHardLocked) {
+                        show(WindowInsets.Type.statusBars())
+                        hide(WindowInsets.Type.navigationBars())
+                    } else {
                         hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                        systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
                     }
                 }
                 view.setOnApplyWindowInsetsListener { v, insets ->
                     val hardLockedNow = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(v.context) &&
                         com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(v.context)
-                    if (PanicController.isArmed() && !hardLockedNow) {
-                        v.windowInsetsController?.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    if (PanicController.isArmed()) {
+                        if (hardLockedNow) {
+                            if (!insets.isVisible(WindowInsets.Type.statusBars())) {
+                                v.windowInsetsController?.show(WindowInsets.Type.statusBars())
+                            }
+                        } else {
+                            v.windowInsetsController?.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                        }
                     }
                     val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                     val ime = insets.getInsets(WindowInsets.Type.ime())
