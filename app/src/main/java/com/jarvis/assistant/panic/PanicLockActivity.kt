@@ -114,10 +114,10 @@ class PanicLockActivity : ComponentActivity() {
             ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
             if (doHardLocked) {
                 // With Device Owner setStatusBarDisabled(true) + LOCK_TASK_FEATURE_NONE, SystemUI already clears
-                // all icons and blocks shade expansion. Keeping statusBars() shown with a transparent bar stops
-                // DisplayPolicy from entering swipe-to-reveal transient bar mode on fast top-edge swipes.
-                ctrl.show(WindowInsetsCompat.Type.statusBars())
-                ctrl.hide(WindowInsetsCompat.Type.navigationBars())
+                // status bar icons, disables nav bar Home/Recents, and blocks shade expansion. Keeping systemBars()
+                // shown with transparent bars stops DisplayPolicy from triggering transient-bar reveal swipes AND
+                // avoids Android's "Viewing full screen / GOT IT" ImmersiveModeConfirmation popup.
+                ctrl.show(WindowInsetsCompat.Type.systemBars())
             } else {
                 ctrl.hide(WindowInsetsCompat.Type.systemBars())
             }
@@ -127,8 +127,10 @@ class PanicLockActivity : ComponentActivity() {
                 if (PanicController.isArmed()) {
                     val winCtrl = WindowInsetsControllerCompat(window, v)
                     if (hardLockedNow) {
-                        if (!insets.isVisible(WindowInsetsCompat.Type.statusBars())) {
-                            winCtrl.show(WindowInsetsCompat.Type.statusBars())
+                        if (!insets.isVisible(WindowInsetsCompat.Type.statusBars()) ||
+                            !insets.isVisible(WindowInsetsCompat.Type.navigationBars())
+                        ) {
+                            winCtrl.show(WindowInsetsCompat.Type.systemBars())
                         }
                     } else {
                         winCtrl.hide(WindowInsetsCompat.Type.systemBars())

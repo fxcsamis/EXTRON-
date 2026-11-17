@@ -748,16 +748,21 @@ class PanicHardeningInstrumentedTest {
         try {
             runShell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
             repeat(2) {
-                val fg = activeForegroundPackage()
-                if (fg != "android") return
-                val texts = device.findObjects(By.textContains("")).mapNotNull { it.text?.trim() }.filter { it.isNotEmpty() }
-                Log.w(TAG, "[SETUP] Foreground is 'android' before test; texts=$texts")
                 val btnPattern = java.util.regex.Pattern.compile("^(wait|close app|ok|got it|dismiss)$", java.util.regex.Pattern.CASE_INSENSITIVE)
                 val dismissBtn = device.findObject(By.pkg("android").text(btnPattern))
-                    ?: device.findObject(By.text(btnPattern))
-                dismissBtn?.click()
-                runShell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
-                SystemClock.sleep(500L)
+                    ?: device.findObject(By.pkg("com.android.systemui").text(btnPattern))
+                if (dismissBtn != null) {
+                    Log.w(TAG, "[SETUP] Dismissing cold-boot system dialog button=${dismissBtn.text}")
+                    dismissBtn.click()
+                    runShell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+                    SystemClock.sleep(500L)
+                } else if (activeForegroundPackage() != "android") {
+                    return
+                } else {
+                    device.findObject(By.text(btnPattern))?.click()
+                    runShell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+                    SystemClock.sleep(500L)
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "[SETUP] clearColdBootSystemDialogsIfAny skipped: ${t.message}")

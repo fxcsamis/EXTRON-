@@ -119,8 +119,7 @@ object PanicOverlayWindow {
                             WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
                     )
                     if (doHardLocked) {
-                        show(WindowInsets.Type.statusBars())
-                        hide(WindowInsets.Type.navigationBars())
+                        show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
                     } else {
                         hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
                     }
@@ -130,8 +129,12 @@ object PanicOverlayWindow {
                         com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(v.context)
                     if (PanicController.isArmed()) {
                         if (hardLockedNow) {
-                            if (!insets.isVisible(WindowInsets.Type.statusBars())) {
-                                v.windowInsetsController?.show(WindowInsets.Type.statusBars())
+                            if (!insets.isVisible(WindowInsets.Type.statusBars()) ||
+                                !insets.isVisible(WindowInsets.Type.navigationBars())
+                            ) {
+                                v.windowInsetsController?.show(
+                                    WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars()
+                                )
                             }
                         } else {
                             v.windowInsetsController?.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
