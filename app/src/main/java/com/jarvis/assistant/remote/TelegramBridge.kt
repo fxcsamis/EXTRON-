@@ -102,6 +102,38 @@ object TelegramBridge {
     private val NO_WORDS = setOf("no", "na", "nah", "nope", "cancel", "না", "নাহ", "বাতিল")
     private val lastStartHint = HashMap<String, Long>()
 
+    internal interface TestTransport {
+        fun send(chatId: String, text: String, hasYesNoMarkup: Boolean = false): Long
+        fun edit(chatId: String, messageId: Long, text: String, hasYesNoMarkup: Boolean = false)
+    }
+
+    @Volatile internal var intentClassifier: (String) -> MessageIntent = TelegramMessageClassifier::classify
+    @Volatile internal var offlineModeChecker: (Context) -> Boolean = OfflineMode::isOffline
+    @Volatile internal var chatLlmResponder: suspend (Context, String, List<Pair<String, String>>) -> ChatLlm.Reply =
+        { app, sys, turns -> ChatLlm.chat(app, sys, turns, json = false) }
+    @Volatile internal var delegatedTaskRouter: suspend (Context, String, String, String) -> String =
+        { app, token, chatId, task -> TelegramAgent.routeDelegatedTask(app, token, chatId, task) }
+    @Volatile internal var agentRunnerOnResume: suspend (Context, String) -> String? =
+        { app, task -> TelegramAgent.runAgent(app, task) }
+    @Volatile internal var testTransport: TestTransport? = null
+
+    internal fun resetTestHooks() {
+        intentClassifier = TelegramMessageClassifier::classify
+        offlineModeChecker = OfflineMode::isOffline
+        chatLlmResponder = { app, sys, turns -> ChatLlm.chat(app, sys, turns, json = false) }
+        delegatedTaskRouter = { app, token, chatId, task -> TelegramAgent.routeDelegatedTask(app, token, chatId, task) }
+        agentRunnerOnResume = { app, task -> TelegramAgent.runAgent(app, task) }
+        testTransport = null
+        deduper.clear()
+        clearPendingConfirmations()
+        synchronized(pendingOnline) { pendingOnline.clear() }
+        synchronized(histories) { histories.clear() }
+        lastStartHint.clear()
+        handled = 0
+        lastSendError = null
+        currentThinking = null
+    }
+
     private val pollHttp by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -624,11 +656,15 @@ object TelegramBridge {
         }
     }
 
-    private suspend fun answer(app: Context, token: String, chatId: String, command: String): String {
+    internal suspend fun answer(app: Context, token: String, chatId: String, command: String): String {
         if (command == "start" || command == "help" || command == "commands") {
             return "ARKITAK Telegram remote is connected.\n\n" + TelegramAgent.HELP + "\n\nShort offline commands also work:\n" + OfflineCommands.HELP
         }
-        // 1. Explicit remote commands (agent, sh, task, stop, status, shot, chats ...)
+
+        // 0. Resolve explicit YES/NO ONLY when a real agent task is awaiting offline-mode confirmation.
+        tryResolvePendingOfflineReply(app, token, chatId, command)?.let { return it }
+
+        // 1. Explicit remote commands (agent, sh, task, stop, status, shot, chat, panic, disarm, chats ...)
         TelegramAgent.handle(app, token, chatId, command)?.let { return it }
 
         // 2. Short offline commands (no LLM needed): status, battery, torch on, ring ...
@@ -642,69 +678,75 @@ object TelegramBridge {
             if (offline != null) return offline
         }
 
-        // 3. Offline mode confirmation
-        if (OfflineMode.isOffline(app)) return offlineReply(app, token, chatId, command)
-
-        // 4. Two-LLM entry point: ChatLlm decides between normal chat or delegate_to_arkitak(task_description)
-        sendChatAction(token, chatId)
-        val history = synchronized(histories) { histories.getOrPut(chatId) { mutableListOf() } }
-        val turns = synchronized(history) {
-            history.add("user" to command)
-            while (history.size > 12 || (history.isNotEmpty() && history.first().first != "user")) history.removeAt(0)
-            history.toList()
+        // 3. Classify FIRST (before any OfflineMode.isOffline check!): plain chat vs phone/device task.
+        if (intentClassifier(command) == MessageIntent.CHAT) {
+            // Plain conversation ALWAYS goes directly to ChatLlm; NEVER hits OfflineMode or TelegramAgent.
+            return chatAnswer(app, token, chatId, command)
         }
 
-        val outcome = ChatLlm.chatForTelegram(app, SYSTEM_CHAT_OR_DELEGATE, turns)
-        val delegated = outcome.delegatedTask
-        if (!delegated.isNullOrBlank()) {
-            synchronized(history) {
-                history.add("model" to "[Delegated to ARKITAK phone agent: ${delegated.take(120)}]")
-            }
-            return TelegramAgent.routeDelegatedTask(app, token, chatId, delegated)
+        // 4. Only real phone/agent tasks enter the Offline Mode gate, Accessibility preflight, or VOICE_ACTIVE queue.
+        if (offlineModeChecker(app)) {
+            return offlineReply(app, token, chatId, command)
         }
+        return delegatedTaskRouter(app, token, chatId, command)
+    }
 
-        val text = outcome.text
-        return if (!text.isNullOrBlank()) {
-            synchronized(history) { history.add("model" to text) }
-            TelegramRouter.redactBotToken(text)
-        } else {
-            synchronized(history) { if (history.isNotEmpty() && history.last().first == "user") history.removeAt(history.size - 1) }
-            "Could not get an AI answer: ${TelegramRouter.redactBotToken(outcome.error ?: "unknown problem")}"
+    private suspend fun tryResolvePendingOfflineReply(
+        app: Context,
+        token: String,
+        chatId: String,
+        command: String
+    ): String? {
+        val pending = synchronized(pendingOnline) { pendingOnline[chatId] } ?: return null
+        val norm = command.trim().lowercase()
+        val isYes = YES_WORDS.any { norm == it || norm.startsWith("$it ") }
+        val isNo = NO_WORDS.any { norm == it || norm.startsWith("$it ") }
+        if (!isYes && !isNo) return null
+
+        synchronized(pendingOnline) { pendingOnline.remove(chatId) }
+        if (System.currentTimeMillis() - pending.askedAt > 10 * 60_000L) {
+            return "That request timed out. Offline mode is still ON. Send the task again if you still want it done."
         }
+        if (isNo) {
+            return "OK, staying offline. Send /help for offline commands, or 'offline off'."
+        }
+        return executePendingOnlineTask(app, token, chatId, pending)
+    }
+
+    private suspend fun executePendingOnlineTask(
+        app: Context,
+        token: String,
+        chatId: String,
+        pending: PendingOnline
+    ): String {
+        if (!offlineModeChecker(app)) {
+            return delegatedTaskRouter(app, token, chatId, pending.task)
+        }
+        OfflineMode.end(app)
+        val result = try {
+            agentRunnerOnResume(app, pending.task)
+                ?: "The agent could not start (check the Gemini API key in ARKITAK)."
+        } catch (e: Exception) {
+            "Could not finish the task: ${TelegramRouter.redactBotToken(e.message)}"
+        } finally {
+            if (pending.remainingAtPause > 0L) OfflineMode.start(app, pending.remainingAtPause)
+        }
+        if (result == TelegramAgent.DEFERRED) {
+            return TelegramAgent.DEFERRED
+        }
+        val resumed = if (pending.remainingAtPause > 0L) " Offline mode is back on until ${OfflineMode.untilText(app)}." else ""
+        return "Came online, did it:\n\n$result\n$resumed"
     }
 
     private suspend fun offlineReply(app: Context, token: String, chatId: String, command: String): String {
-        val norm = command.trim().lowercase()
-        val pending = synchronized(pendingOnline) { pendingOnline[chatId] }
-        if (pending != null) {
-            synchronized(pendingOnline) { pendingOnline.remove(chatId) }
-            if (System.currentTimeMillis() - pending.askedAt > 10 * 60_000L) {
-                return "That request timed out. Offline mode is still ON. Send the task again if you still want it done."
-            }
-            val isYes = YES_WORDS.any { norm == it || norm.startsWith("$it ") }
-            val isNo = NO_WORDS.any { norm == it || norm.startsWith("$it ") }
-            if (isYes) {
-                OfflineMode.end(app)
-                val result = try {
-                    TelegramAgent.runAgent(app, pending.task) ?: chatAnswer(app, token, chatId, pending.task)
-                } catch (e: Exception) {
-                    "Could not finish the task: ${TelegramRouter.redactBotToken(e.message)}"
-                } finally {
-                    if (pending.remainingAtPause > 0L) OfflineMode.start(app, pending.remainingAtPause)
-                }
-                val resumed = if (pending.remainingAtPause > 0L) " Offline mode is back on until ${OfflineMode.untilText(app)}." else ""
-                return "Came online, did it:\n\n$result\n$resumed"
-            }
-            if (isNo) return "OK, staying offline. Send /help for offline commands, or 'offline off'."
-        }
+        tryResolvePendingOfflineReply(app, token, chatId, command)?.let { return it }
         val remaining = (OfflineMode.until(app) - System.currentTimeMillis()).coerceAtLeast(0L)
         synchronized(pendingOnline) { pendingOnline[chatId] = PendingOnline(command, remaining, System.currentTimeMillis()) }
         return "Offline mode is ON until ${OfflineMode.untilText(app)}, so I did not do this yet:\n\"${command.take(200)}\"\n\nShould I come online just for this task? Reply yes or no (or send /help for offline commands, or 'offline off' to end offline mode for good)."
     }
 
-    /** Plain AI chat (no phone actions; explicit `chat <text>` command). Uses [ChatLlm] directly. */
+    /** Plain AI chat (never gated by OfflineMode and never delegates to phone agent). Uses [ChatLlm] directly. */
     internal suspend fun chatAnswer(app: Context, token: String, chatId: String, command: String): String {
-        if (OfflineMode.isOffline(app)) return offlineReply(app, token, chatId, command)
         sendChatAction(token, chatId)
         val history = synchronized(histories) { histories.getOrPut(chatId) { mutableListOf() } }
         val turns = synchronized(history) {
@@ -712,7 +754,7 @@ object TelegramBridge {
             while (history.size > 12 || (history.isNotEmpty() && history.first().first != "user")) history.removeAt(0)
             history.toList()
         }
-        val r = ChatLlm.chat(app, SYSTEM_CHAT_ONLY, turns, json = false)
+        val r = chatLlmResponder(app, SYSTEM_CHAT_ONLY, turns)
         val text = r.text
         return if (!text.isNullOrBlank()) {
             synchronized(history) { history.add("model" to text) }
@@ -747,6 +789,10 @@ object TelegramBridge {
         yesData: String,
         noData: String
     ): SendResult = withContext(Dispatchers.IO) {
+        testTransport?.let { transport ->
+            val msgId = transport.send(chatId, text.take(MAX_TEXT), hasYesNoMarkup = true)
+            return@withContext SendResult(true, null, msgId)
+        }
         val markup = buildYesNoReplyMarkup(yesData, noData)
         try {
             val body = FormBody.Builder()
@@ -778,6 +824,10 @@ object TelegramBridge {
         yesData: String,
         noData: String
     ): SendResult = withContext(Dispatchers.IO) {
+        testTransport?.let { transport ->
+            transport.edit(chatId, messageId, text.take(MAX_TEXT), hasYesNoMarkup = true)
+            return@withContext SendResult(true, null, messageId)
+        }
         val markup = buildYesNoReplyMarkup(yesData, noData)
         try {
             val body = FormBody.Builder()
@@ -846,6 +896,10 @@ object TelegramBridge {
     }
 
     suspend fun editMessage(token: String, chatId: String, messageId: Long, text: String): SendResult = withContext(Dispatchers.IO) {
+        testTransport?.let { transport ->
+            transport.edit(chatId, messageId, text.take(MAX_TEXT).ifBlank { "(empty)" }, hasYesNoMarkup = false)
+            return@withContext SendResult(true, null, messageId)
+        }
         var last = SendResult(false, null)
         for (attempt in 1..3) {
             last = try {
@@ -931,6 +985,10 @@ object TelegramBridge {
         error != null && (error.startsWith("No connection") || error.contains("HTTP 429") || error.contains("HTTP 5"))
 
     private suspend fun sendOnce(token: String, chatId: String, text: String): SendResult = withContext(Dispatchers.IO) {
+        testTransport?.let { transport ->
+            val msgId = transport.send(chatId, text, hasYesNoMarkup = false)
+            return@withContext SendResult(true, null, msgId)
+        }
         try {
             val body = FormBody.Builder().add("chat_id", chatId).add("text", text).add("disable_web_page_preview", "true").build()
             val req = Request.Builder().url("$API/bot$token/sendMessage").post(body).build()
@@ -952,6 +1010,7 @@ object TelegramBridge {
     }
 
     private fun sendChatAction(token: String, chatId: String) {
+        if (testTransport != null) return
         try {
             val body = FormBody.Builder().add("chat_id", chatId).add("action", "typing").build()
             sendHttp.newCall(Request.Builder().url("$API/bot$token/sendChatAction").post(body).build()).execute().close()
@@ -1013,14 +1072,6 @@ object TelegramBridge {
         if (rest.isNotEmpty()) out.add(rest)
         return out
     }
-
-    private const val SYSTEM_CHAT_OR_DELEGATE =
-        "You are ARKITAK's Chat LLM on Telegram. Reply in short, clear plain text and address the user as King. " +
-            "Reply in the user's language (if the user writes Bangla or Banglish, answer in Bengali script). " +
-            "If the user is just chatting, greeting, or asking general knowledge questions, answer directly without calling any tool. " +
-            "Whenever the user asks you to perform a real action on the phone (open an app, tap/read the screen, toggle phone settings, " +
-            "send/read SMS, inspect call logs, make calls, manage files, unlock, vault, or check live device UI state), " +
-            "do NOT pretend you executed it — call the `delegate_to_arkitak` tool with a clear `task_description`."
 
     private const val SYSTEM_CHAT_ONLY =
         "You are ARKITAK's Chat LLM on Telegram. Reply with short, clear TEXT only and address the user as King. " +

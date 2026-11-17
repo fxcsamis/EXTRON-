@@ -47,6 +47,141 @@ data class RemoteTaskOutcome(
     val rawText: String
 )
 
+/** High-level classification for incoming non-command Telegram text messages. */
+enum class MessageIntent {
+    CHAT,
+    AGENT
+}
+
+/**
+ * Pure, Android-free, network-free classifier deciding whether an incoming Telegram message is
+ * plain conversation ([MessageIntent.CHAT]) or requires a phone/screen/device action ([MessageIntent.AGENT]).
+ *
+ * Runs BEFORE the Offline Mode gate so casual messages never hit offline prompts or wake the device agent.
+ */
+object TelegramMessageClassifier {
+
+    private val PURE_SMALL_TALK = setOf(
+        "hey", "hi", "hello", "yo", "hola", "sup", "whats up", "what's up", "wassup",
+        "good morning", "good afternoon", "good evening", "good night", "gm", "gn",
+        "how are you", "how r u", "how are u", "how's it going", "hows it going",
+        "how you doing", "thanks", "thank you", "thx", "ty", "tysm",
+        "ok", "okay", "k", "kk", "okey", "alright", "sure", "cool", "nice", "great", "awesome",
+        "lol", "lmao", "rofl", "haha", "hahaha", "hehe", "hmm", "hm", "oh", "ah", "wow",
+        "fine", "good", "not bad", "same here", "bye", "goodbye", "see you", "cya",
+        "salam", "assalamu alaikum", "wa alaikum assalam",
+        "kemon acho", "kemon achen", "ki khobor", "valo achi", "bhalo achi", "valoi",
+        "dhonnobad", "accha", "acha", "thik ache", "thk ache",
+        "হ্যালো", "হাই", "কেমন আছো", "কেমন আছেন", "কি খবর", "ভালো আছি",
+        "ধন্যবাদ", "ওকে", "ঠিক আছে", "আচ্ছা", "বাই"
+    )
+
+    private val GREETING_ONLY_PREFIX = Regex(
+        "^(?:hey|hi|hello|yo|thanks|thank you|thx|ok|okay|lol|haha|gm|gn|bye)(?:\\s+(?:arkitak|jarvis|bro|mate|man|friend|there))?$"
+    )
+
+    private val DEVICE_DATA_TARGET = Regex(
+        "\\b(?:my\\s+screen|on\\s+(?:my\\s+|the\\s+)?screen|on\\s+my\\s+phone|my\\s+notifications?|my\\s+unread|" +
+            "my\\s+messages?|my\\s+sms|my\\s+texts?|my\\s+calls?|my\\s+call\\s+log|missed\\s+calls?|" +
+            "my\\s+whatsapp|my\\s+contacts?|my\\s+files?|my\\s+battery|my\\s+photos?)\\b"
+    )
+
+    private val QUESTION_OR_EXPLANATION_PREFIX = Regex(
+        "^(?:what(?:'s|\\s+is|\\s+are|\\s+was|\\s+were|\\s+does|\\s+do|\\s+did)|" +
+            "who(?:'s|\\s+is|\\s+are|\\s+was|\\s+were)|" +
+            "where(?:'s|\\s+is|\\s+are|\\s+was)|" +
+            "when(?:'s|\\s+is|\\s+are|\\s+was|\\s+did)|" +
+            "why(?:\\s+is|\\s+are|\\s+do|\\s+does|\\s+did|\\s+am|\\s+were)|" +
+            "how(?:\\s+do\\s+i|\\s+can\\s+i|\\s+could\\s+i|\\s+do\\s+you|\\s+to|\\s+does|\\s+did|\\s+is|\\s+are|\\s+were|\\s+old|\\s+much|\\s+many|\\s+far|\\s+long)|" +
+            "explain\\b|define\\b|meaning\\s+of\\b|tell\\s+me\\s+(?:a\\s+joke|about|the\\s+meaning|why|what|who|how)|" +
+            "do\\s+you\\s+(?:know|like|think|play|have|want|remember))"
+    )
+
+    private val POLITE_OR_ADDRESS_PREFIX = Regex(
+        "^(?:(?:hey|hi|hello|yo)\\s+)?(?:arkitak|jarvis)[,:]?\\s+|" +
+            "^(?:please|pls|plz|kindly)\\s+|" +
+            "^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?|" +
+            "^(?:i\\s+need\\s+you\\s+to|i\\s+want\\s+you\\s+to|help\\s+me\\s+to?|tell\\s+arkitak\\s+to)\\s+"
+    )
+
+    private val IMPERATIVE_ACTION_START = Regex(
+        "^(?:play|pause|resume|open|launch|close|minimize|switch\\s+to|go\\s+to|" +
+            "call|dial|send|text|message|dm|email|reply\\s+to|forward|" +
+            "turn\\s+on|turn\\s+off|switch\\s+on|switch\\s+off|enable|disable|toggle|" +
+            "activate|deactivate|set|change|adjust|increase|decrease|raise|lower|" +
+            "mute|unmute|silence|search|google|capture|record|lock|unlock|restart|reboot|" +
+            "download|install|uninstall|delete|remove|tap|click|press|scroll|swipe|type|navigate)\\b"
+    )
+
+    private val SPLIT_TURN_TOGGLE = Regex("^(?:turn|switch)\\s+.+\\s+(?:on|off)\\b")
+
+    private val ACTION_PHRASE_ANYWHERE = Regex(
+        "\\b(?:take\\s+(?:a\\s+)?(?:photo|picture|pic|selfie|video|screenshot)|" +
+            "make\\s+(?:a\\s+)?(?:call|phone\\s+call)|" +
+            "send\\s+(?:a\\s+)?(?:message|sms|text|email|photo|picture|file)|" +
+            "send\\s+\\S+\\s+(?:a\\s+)?(?:message|sms|text)|" +
+            "turn\\s+(?:on|off)\\s+\\S+|" +
+            "(?:read|check|show|list|inspect|open)\\s+(?:my\\s+)?(?:unread|notifications?|messages?|sms|texts?|calls?|call\\s+log|missed\\s+calls?|battery|screen|files?)|" +
+            "whatsapp\\s+(?:message|call|msg))\\b"
+    )
+
+    private val BANGLISH_OR_BANGLA_ACTION = Regex(
+        "(?:\\b(?:kholo|chalao|pathao|barao|komao|screenshot\\s+nao|call\\s+koro|msg\\s+koro|message\\s+koro|sms\\s+koro|whatsapp\\s+koro|" +
+            "wifi\\s+(?:on|off)|bluetooth\\s+(?:on|off)|torch\\s+(?:on|off)|hotspot\\s+(?:on|off)|panic\\s+(?:on|off))\\b|" +
+            "খোলো|খুলো|চালাও|পাঠাও|কল\\s*করো|মেসেজ\\s*পাঠাও|স্ক্রিনশট|টর্চ|ওয়াইফাই|ব্লুটুথ|অ্যালার্ম|প্যানিক|বাড়াও|কমাও|বন্ধ\\s*করো|চালু\\s*করো|ছবি\\s*তোলো)"
+    )
+
+    fun classify(rawText: String): MessageIntent {
+        val norm = normalize(rawText)
+        if (norm.isEmpty()) return MessageIntent.CHAT
+
+        val noPunct = norm.trimEnd('.', '!', '?', '~', ',', ';', ':').trim()
+        if (noPunct in PURE_SMALL_TALK || GREETING_ONLY_PREFIX.matches(noPunct)) {
+            return MessageIntent.CHAT
+        }
+
+        val body = stripPolitePrefixes(norm)
+        val hasDeviceTarget = DEVICE_DATA_TARGET.containsMatchIn(norm)
+
+        // General knowledge / how-to questions ("what's the weather", "how do I turn on wifi") stay CHAT
+        // unless the user is explicitly asking about live state on their phone ("what's on my screen").
+        if (!hasDeviceTarget && (QUESTION_OR_EXPLANATION_PREFIX.containsMatchIn(norm) || QUESTION_OR_EXPLANATION_PREFIX.containsMatchIn(body))) {
+            return MessageIntent.CHAT
+        }
+
+        if (IMPERATIVE_ACTION_START.containsMatchIn(body) ||
+            SPLIT_TURN_TOGGLE.containsMatchIn(body) ||
+            ACTION_PHRASE_ANYWHERE.containsMatchIn(body) ||
+            BANGLISH_OR_BANGLA_ACTION.containsMatchIn(norm) ||
+            hasDeviceTarget
+        ) {
+            return MessageIntent.AGENT
+        }
+
+        return MessageIntent.CHAT
+    }
+
+    private fun normalize(raw: String): String {
+        var t = raw.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+        if (t.startsWith("/")) {
+            t = t.removePrefix("/")
+            val first = t.substringBefore(' ')
+            t = first.substringBefore('@') + t.removePrefix(first)
+        }
+        return t.trim()
+    }
+
+    private fun stripPolitePrefixes(norm: String): String {
+        var cur = norm
+        repeat(3) {
+            val next = POLITE_OR_ADDRESS_PREFIX.replaceFirst(cur, "").trim()
+            if (next.isEmpty() || next == cur) return cur
+            cur = next
+        }
+        return cur
+    }
+}
+
 /**
  * Pure, Android-free routing and security primitives for Telegram <-> ARKITAK two-LLM architecture.
  */
