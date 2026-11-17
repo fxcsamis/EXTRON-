@@ -35,6 +35,7 @@ object PanicPinStore {
     private const val K_ARMED_DURATION_MS = "panic_armed_duration_ms"
     private const val K_TEMP_PIN_SESSION = "panic_temp_pin_session"
     private const val K_PREV_DND_FILTER = "panic_prev_dnd_filter"
+    private const val K_PREV_DND_SUPPRESSED = "panic_prev_dnd_suppressed"
     private const val K_SMS_LAST_TRIGGER_AT = "panic_sms_last_trigger_at"
 
     @Volatile
@@ -174,6 +175,13 @@ object PanicPinStore {
 
     fun setPreviousDndFilter(ctx: Context, filter: Int) {
         statePrefs(ctx).edit().putInt(K_PREV_DND_FILTER, filter).apply()
+    }
+
+    fun previousDndSuppressedEffects(ctx: Context): Int =
+        statePrefs(ctx).getInt(K_PREV_DND_SUPPRESSED, -1)
+
+    fun setPreviousDndSuppressedEffects(ctx: Context, effects: Int) {
+        statePrefs(ctx).edit().putInt(K_PREV_DND_SUPPRESSED, effects).apply()
     }
 
     fun lastSmsTriggerAtMs(ctx: Context): Long =

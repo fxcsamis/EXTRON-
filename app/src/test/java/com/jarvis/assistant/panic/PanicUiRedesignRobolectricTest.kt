@@ -60,11 +60,13 @@ class PanicUiRedesignRobolectricTest {
             assertFalse("Secure indicator must not be focusable", screen.secureStatusIndicator.isFocusable)
             assertFalse("Secure indicator must have no click listener", screen.secureStatusIndicator.hasOnClickListeners())
 
-            // Offline bundled drawables exist cleanly
-            assertTrue(ctx.resources.getDrawable(R.drawable.arkitak_figure_pose1, ctx.theme) != null)
-            assertTrue(ctx.resources.getDrawable(R.drawable.arkitak_figure_pose2, ctx.theme) != null)
+            // Static bundled reference art drawables exist cleanly (no 2-pose character animation)
+            assertTrue(ctx.resources.getDrawable(R.drawable.arkitak_panic_top_left_art, ctx.theme) != null)
+            assertTrue(ctx.resources.getDrawable(R.drawable.arkitak_panic_bottom_art, ctx.theme) != null)
+            assertNotNull(screen.topLeftArtView.drawable)
+            assertNotNull(screen.bottomArtView.drawable)
 
-            // Disarm panel starts collapsed so idle screen shows the clean avatar + branding view
+            // Disarm panel starts collapsed so idle screen shows the clean figure + branding view
             assertEquals(View.GONE, screen.disarmPanel.visibility)
 
             // Tapping "Pin" reveals and focuses the existing PIN EditText

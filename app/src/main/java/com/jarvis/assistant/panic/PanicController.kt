@@ -569,6 +569,32 @@ object PanicController {
                 if (PanicPinStore.previousDndFilter(app) < 0) {
                     PanicPinStore.setPreviousDndFilter(app, nm.currentInterruptionFilter)
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val curPolicy = nm.notificationPolicy
+                    if (PanicPinStore.previousDndSuppressedEffects(app) < 0 && curPolicy != null) {
+                        PanicPinStore.setPreviousDndSuppressedEffects(app, curPolicy.suppressedVisualEffects)
+                    }
+                    val suppressAllVisuals =
+                        NotificationManager.Policy.SUPPRESSED_EFFECT_FULL_SCREEN_INTENT or
+                            NotificationManager.Policy.SUPPRESSED_EFFECT_LIGHTS or
+                            NotificationManager.Policy.SUPPRESSED_EFFECT_PEEK or
+                            NotificationManager.Policy.SUPPRESSED_EFFECT_STATUS_BAR or
+                            NotificationManager.Policy.SUPPRESSED_EFFECT_BADGE or
+                            NotificationManager.Policy.SUPPRESSED_EFFECT_AMBIENT or
+                            NotificationManager.Policy.SUPPRESSED_EFFECT_NOTIFICATION_LIST or
+                            NotificationManager.Policy.SUPPRESSED_EFFECT_SCREEN_ON
+                    val strictPolicy = NotificationManager.Policy(
+                        curPolicy?.priorityCategories ?: 0,
+                        curPolicy?.priorityCallSenders ?: NotificationManager.Policy.PRIORITY_SENDERS_STARRED,
+                        curPolicy?.priorityMessageSenders ?: NotificationManager.Policy.PRIORITY_SENDERS_STARRED,
+                        suppressAllVisuals
+                    )
+                    try {
+                        nm.notificationPolicy = strictPolicy
+                    } catch (pt: Throwable) {
+                        Log.w(TAG, "Failed setting strict DND visual policy: ${pt.message}")
+                    }
+                }
                 nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS)
             }
         } catch (t: Throwable) {
@@ -578,10 +604,26 @@ object PanicController {
 
     private fun restoreDndSuppression(app: Context) {
         try {
+            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val prevEffects = PanicPinStore.previousDndSuppressedEffects(app)
+            if (prevEffects >= 0) {
+                PanicPinStore.setPreviousDndSuppressedEffects(app, -1)
+                if (nm != null && nm.isNotificationPolicyAccessGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val cur = nm.notificationPolicy
+                    val restored = NotificationManager.Policy(
+                        cur?.priorityCategories ?: 0,
+                        cur?.priorityCallSenders ?: NotificationManager.Policy.PRIORITY_SENDERS_ANY,
+                        cur?.priorityMessageSenders ?: NotificationManager.Policy.PRIORITY_SENDERS_ANY,
+                        prevEffects
+                    )
+                    try {
+                        nm.notificationPolicy = restored
+                    } catch (_: Throwable) {}
+                }
+            }
             val prev = PanicPinStore.previousDndFilter(app)
             if (prev >= 0) {
                 PanicPinStore.setPreviousDndFilter(app, -1)
-                val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 if (nm != null && nm.isNotificationPolicyAccessGranted) {
                     nm.setInterruptionFilter(prev)
                 }

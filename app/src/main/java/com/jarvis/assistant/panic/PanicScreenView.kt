@@ -1,10 +1,6 @@
 package com.jarvis.assistant.panic
 
 import android.Manifest
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.AnimatorSet
-import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
@@ -20,7 +16,6 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -50,10 +45,12 @@ import java.util.Locale
 /**
  * Shared native UI view builder for both [PanicLockActivity] and [PanicOverlayWindow].
  *
- * Visual layout (full-bleed black + red edge glow + centered branding + 4-item compact strip +
- * animated offline figure at bottom) matches the ARKITAK lock screen reference while keeping ALL
- * existing security, touch-capture, LockTask, Emergency Dialer, PIN ([PanicPinStore.verifyPin] via
- * [PanicController.attemptPinDisarm]), Strict Owner Voice Disarm, and timed-panic countdown logic intact.
+ * Visual layout matches the user's ARKITAK lock screen reference:
+ * full-bleed #000000 black background, top-left crimson neon ribbons, centered padlock + LOCKED BY +
+ * A ARKITAK branding + compact 4-item action/status strip, and a static bottom crimson-cloaked figure
+ * on a glowing arcane ring with the bottom-right red curve (zero character pose or float animation).
+ * Preserves ALL existing security, touch-capture, LockTask, Emergency Dialer, PIN, Strict Owner Voice,
+ * and timed-panic countdown logic intact.
  */
 class PanicScreenView(
     private val context: Context,
@@ -67,6 +64,7 @@ class PanicScreenView(
 
     val root: View
     internal val backgroundView: PanicBackgroundView
+    internal val topLeftArtView: ImageView
     internal val foregroundScroll: ScrollView
     internal val foregroundContainer: LinearLayout
     internal val timerText: TextView
@@ -80,29 +78,16 @@ class PanicScreenView(
     internal val voiceBtn: Button
     internal val feedbackText: TextView
     internal val figureStage: FrameLayout
-    internal val figurePose1View: ImageView
-    internal val figurePose2View: ImageView
+    internal val bottomArtView: ImageView
 
-    private var poseCycleAnimator: AnimatorSet? = null
-    private var floatAnimator: ObjectAnimator? = null
-    private var animationsReleased = false
     private var safeTopPx = 0
     private var safeBottomPx = 0
 
     init {
         val outerFrame = object : FrameLayout(context) {
             override fun onDetachedFromWindow() {
-                stopFigureAnimations()
                 backgroundView.stopAnimation()
                 super.onDetachedFromWindow()
-            }
-
-            override fun onAttachedToWindow() {
-                super.onAttachedToWindow()
-                if (!animationsReleased) {
-                    backgroundView.startAnimation()
-                    startFigureAnimations()
-                }
             }
         }.apply {
             setBackgroundColor(Color.BLACK)
@@ -111,55 +96,65 @@ class PanicScreenView(
             isFocusable = true
         }
 
-        // Layer 0: Cached canvas edge glow + pulsing radial aura (zero per-frame blur allocations)
+        // Layer 0: Pitch-black canvas with subtle edge crimson wash
         backgroundView = PanicBackgroundView(context)
         outerFrame.addView(
             backgroundView,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
-        // Layer 1: Animated offline hooded ARKITAK figure anchored at the bottom edge
-        figureStage = FrameLayout(context).apply {
-            clipChildren = false
-        }
-        figurePose1View = ImageView(context).apply {
-            setImageResource(R.drawable.arkitak_figure_pose1)
-            scaleType = ImageView.ScaleType.FIT_CENTER
+        // Layer 0.5: Top-left sweeping neon crimson ribbons from reference design
+        topLeftArtView = ImageView(context).apply {
+            setImageResource(R.drawable.arkitak_panic_top_left_art)
+            scaleType = ImageView.ScaleType.FIT_START
             adjustViewBounds = true
-            alpha = 1f
             contentDescription = null
+            isClickable = false
+            isFocusable = false
         }
-        figurePose2View = ImageView(context).apply {
-            setImageResource(R.drawable.arkitak_figure_pose2)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            adjustViewBounds = true
-            alpha = 0f
-            contentDescription = null
-        }
-        val figImgLp = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        )
-        figureStage.addView(figurePose1View, figImgLp)
-        figureStage.addView(figurePose2View, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ))
-
-        val figureHeightPx = (context.resources.displayMetrics.heightPixels * 0.49f)
+        val topLeftWidthPx = (context.resources.displayMetrics.widthPixels * 0.68f)
             .toInt()
-            .coerceAtLeast(dp(260))
+            .coerceAtLeast(dp(220))
+        outerFrame.addView(
+            topLeftArtView,
+            FrameLayout.LayoutParams(
+                topLeftWidthPx,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            )
+        )
+
+        // Layer 1: Static bottom cloaked ARKITAK figure + red arcane floor ring + bottom-right red curve
+        figureStage = FrameLayout(context).apply {
+            clipChildren = true
+            isClickable = false
+            isFocusable = false
+        }
+        bottomArtView = ImageView(context).apply {
+            setImageResource(R.drawable.arkitak_panic_bottom_art)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            adjustViewBounds = true
+            contentDescription = null
+        }
+        figureStage.addView(
+            bottomArtView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            )
+        )
+
+        val figureHeightPx = (context.resources.displayMetrics.heightPixels * 0.43f)
+            .toInt()
+            .coerceAtLeast(dp(250))
         outerFrame.addView(
             figureStage,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 figureHeightPx,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply {
-                bottomMargin = -dp(6)
-            }
+            )
         )
 
         // Top subtle fade veil only over upper half so figure never steals contrast from branding
@@ -583,7 +578,6 @@ class PanicScreenView(
 
         root = outerFrame
         startCountdownUpdates()
-        startFigureAnimations()
     }
 
     /**
@@ -656,66 +650,6 @@ class PanicScreenView(
             false
         }
         return hasProfile && hasMic
-    }
-
-    private fun startFigureAnimations() {
-        if (animationsReleased) return
-        if (!android.animation.ValueAnimator.areAnimatorsEnabled() ||
-            "robolectric".equals(android.os.Build.FINGERPRINT, ignoreCase = true)
-        ) {
-            stopFigureAnimations()
-            figurePose1View.alpha = 1f
-            figurePose2View.alpha = 0f
-            figureStage.translationY = 0f
-            return
-        }
-        if (poseCycleAnimator?.isRunning != true) {
-            val fade1To2 = AnimatorSet().apply {
-                playTogether(
-                    ObjectAnimator.ofFloat(figurePose1View, View.ALPHA, 1f, 0f).setDuration(650L),
-                    ObjectAnimator.ofFloat(figurePose2View, View.ALPHA, 0f, 1f).setDuration(650L)
-                )
-                startDelay = 2_600L
-            }
-            val fade2To1 = AnimatorSet().apply {
-                playTogether(
-                    ObjectAnimator.ofFloat(figurePose2View, View.ALPHA, 1f, 0f).setDuration(650L),
-                    ObjectAnimator.ofFloat(figurePose1View, View.ALPHA, 0f, 1f).setDuration(650L)
-                )
-                startDelay = 2_600L
-            }
-            poseCycleAnimator = AnimatorSet().apply {
-                playSequentially(fade1To2, fade2To1)
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) {
-                        if (!animationsReleased &&
-                            root.isAttachedToWindow &&
-                            android.animation.ValueAnimator.areAnimatorsEnabled()
-                        ) {
-                            start()
-                        }
-                    }
-                })
-                start()
-            }
-        }
-        if (floatAnimator?.isRunning != true) {
-            val bobPx = dp(3).toFloat()
-            floatAnimator = ObjectAnimator.ofFloat(figureStage, View.TRANSLATION_Y, 0f, -bobPx).apply {
-                duration = 4_800L
-                repeatCount = ObjectAnimator.INFINITE
-                repeatMode = ObjectAnimator.REVERSE
-                interpolator = AccelerateDecelerateInterpolator()
-                start()
-            }
-        }
-    }
-
-    private fun stopFigureAnimations() {
-        poseCycleAnimator?.cancel()
-        poseCycleAnimator = null
-        floatAnimator?.cancel()
-        floatAnimator = null
     }
 
     private fun startVoiceVerification() {
@@ -838,8 +772,6 @@ class PanicScreenView(
     }
 
     fun release() {
-        animationsReleased = true
-        stopFigureAnimations()
         backgroundView.release()
         timerJob?.cancel()
         timerJob = null

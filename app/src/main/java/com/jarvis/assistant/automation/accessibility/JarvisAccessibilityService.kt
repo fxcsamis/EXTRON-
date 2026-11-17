@@ -195,6 +195,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     private var deleteForEveryone = false
     private var whatsAppDeleteArmTime = 0L
     private var deleteStage = 0
+    private var lastShadeDismissElapsedMs = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -234,35 +235,77 @@ class JarvisAccessibilityService : AccessibilityService() {
                 com.jarvis.assistant.panic.PanicController.onEmergencyUiVisible()
                 return
             }
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            val isSystemUiPkg = pkg == "com.android.systemui" || pkg.contains("systemui", ignoreCase = true)
+            val isRelevantWindowChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                (isSystemUiPkg && event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+
+            if (isRelevantWindowChange &&
                 pkg.isNotEmpty() &&
                 pkg != packageName &&
                 !pkg.contains("inputmethod", ignoreCase = true) &&
                 !pkg.contains("keyboard", ignoreCase = true)
             ) {
-                if (pkg == "com.android.systemui") {
+                if (isSystemUiPkg) {
                     try {
                         com.jarvis.assistant.powerguard.PowerGuard.onAccessibilityEvent(this, event)
                     } catch (e: Throwable) {
                         com.jarvis.assistant.util.Swallow.log("JarvisAccessibilityService", e)
                     }
                     powerGuardHandled = true
-                    val t0Ns = android.os.SystemClock.elapsedRealtimeNanos()
-                    val dispatched = try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-                        } else {
-                            performGlobalAction(GLOBAL_ACTION_BACK)
+                    val looksLikePowerDialog = cls.contains("globalactions", ignoreCase = true) ||
+                        event.text.any { it.toString().contains("power off", ignoreCase = true) || it.toString().contains("restart", ignoreCase = true) }
+                    val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                    if (!looksLikePowerDialog && nowElapsed - lastShadeDismissElapsedMs >= 220L) {
+                        lastShadeDismissElapsedMs = nowElapsed
+                        val t0Ns = android.os.SystemClock.elapsedRealtimeNanos()
+                        val dispatched = try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                            } else {
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                            }
+                        } catch (_: Throwable) {
+                            false
                         }
-                    } catch (_: Throwable) {
-                        false
+                        if (!dispatched && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+                        }
+                        // HyperOS / MIUI split Control Center often ignores DISMISS_NOTIFICATION_SHADE alone;
+                        // check shortly after and issue BACK if a SystemUI shade window is still open.
+                        handler.postDelayed({
+                            if (com.jarvis.assistant.panic.PanicController.isArmed(this@JarvisAccessibilityService) &&
+                                !com.jarvis.assistant.panic.PanicController.isEmergencyWindowActive() &&
+                                isSystemUiShadeCurrentlyOpen()
+                            ) {
+                                try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+                                com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this@JarvisAccessibilityService)
+                            }
+                        }, 140L)
+                        val elapsedUs = ((android.os.SystemClock.elapsedRealtimeNanos() - t0Ns) / 1_000L).coerceAtLeast(0L)
+                        Log.i(TAG, "SystemUI dismiss dispatched=$dispatched latencyUs=$elapsedUs")
                     }
-                    val elapsedUs = ((android.os.SystemClock.elapsedRealtimeNanos() - t0Ns) / 1_000L).coerceAtLeast(0L)
-                    Log.i(TAG, "SystemUI dismiss dispatched=$dispatched latencyUs=$elapsedUs")
-                } else if (pkg == "com.android.settings" || cls.contains("recents", ignoreCase = true)) {
+                } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                    (pkg == "com.android.settings" || cls.contains("recents", ignoreCase = true))
+                ) {
                     try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
                 }
                 com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this)
+            } else if (!com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(this) &&
+                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+                isSystemUiShadeCurrentlyOpen()
+            ) {
+                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                if (nowElapsed - lastShadeDismissElapsedMs >= 220L) {
+                    lastShadeDismissElapsedMs = nowElapsed
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                        }
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    } catch (_: Throwable) {}
+                    com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this)
+                }
             }
         }
         if (com.jarvis.assistant.automation.learn.LearnRecorder.active) {
@@ -354,6 +397,28 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         Log.w(TAG, "JarvisAccessibilityService interrupted")
+    }
+
+    private fun isSystemUiShadeCurrentlyOpen(): Boolean {
+        return try {
+            windows?.any { win ->
+                val title = win.title?.toString().orEmpty()
+                val pkgName = win.root?.packageName?.toString().orEmpty()
+                val isSysUi = pkgName.contains("systemui", ignoreCase = true) ||
+                    win.type == AccessibilityWindowInfo.TYPE_SYSTEM
+                val isBarOrNavOnly = title.equals("StatusBar", ignoreCase = true) ||
+                    title.equals("NavigationBar0", ignoreCase = true) ||
+                    title.contains("ScreenDecor", ignoreCase = true)
+                val looksLikeShade = title.contains("Notification", ignoreCase = true) ||
+                    title.contains("Control center", ignoreCase = true) ||
+                    title.contains("Quick settings", ignoreCase = true) ||
+                    title.contains("Shade", ignoreCase = true) ||
+                    (pkgName.contains("systemui", ignoreCase = true) && !isBarOrNavOnly && win.isActive)
+                isSysUi && looksLikeShade
+            } == true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     override fun onDestroy() {

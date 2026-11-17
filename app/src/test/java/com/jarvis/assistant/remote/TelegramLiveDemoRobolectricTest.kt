@@ -53,8 +53,24 @@ class TelegramLiveDemoRobolectricTest {
         TelegramRemote.save(ctx, "", "", enabled = false)
     }
 
+    private fun <T> runSuspendPumpingMainLooper(block: suspend () -> T): T {
+        val exec = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val future = exec.submit<T> { runBlocking { block() } }
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (!future.isDone && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10L)
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+            return future.get(1, TimeUnit.SECONDS)
+        } finally {
+            exec.shutdownNow()
+        }
+    }
+
     @Test
-    fun handlerCallsClassifierBeforeOfflineGate_andNeverChecksOfflineModeForPlainChat() = runBlocking {
+    fun handlerCallsClassifierBeforeOfflineGate_andNeverChecksOfflineModeForPlainChat() = runSuspendPumpingMainLooper {
         OfflineMode.start(ctx, 60 * 60_000L)
         assertTrue(OfflineMode.isOffline(ctx))
 

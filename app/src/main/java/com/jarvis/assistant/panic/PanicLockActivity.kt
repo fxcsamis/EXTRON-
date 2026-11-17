@@ -146,11 +146,36 @@ class PanicLockActivity : ComponentActivity() {
         } catch (_: Throwable) {}
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (!PanicController.isArmed(this)) {
+            finishAndRemoveTaskSafely()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+        }
+        if (com.jarvis.assistant.admin.DeviceOwnerManager.suppressionMode(this) ==
+            com.jarvis.assistant.admin.PanicSuppressionMode.LOCK_TASK &&
+            !PanicController.isEmergencyWindowActive()
+        ) {
+            com.jarvis.assistant.admin.DeviceOwnerManager.enterLockTaskIfDeviceOwner(this)
+        }
+        applyEdgeToEdgeFullscreen()
+    }
+
     override fun onResume() {
         super.onResume()
         if (!PanicController.isArmed()) {
             finishAndRemoveTaskSafely()
             return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
         }
         if (com.jarvis.assistant.admin.DeviceOwnerManager.suppressionMode(this) ==
             com.jarvis.assistant.admin.PanicSuppressionMode.LOCK_TASK &&
@@ -190,7 +215,8 @@ class PanicLockActivity : ComponentActivity() {
                     addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                     )
                 }
                 ctx.applicationContext.startActivity(i)

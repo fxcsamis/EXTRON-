@@ -231,6 +231,8 @@ class SettingsFragment : Fragment() {
         }
         val dndAllowed = nm?.isNotificationPolicyAccessGranted == true
         val notifAccessGranted = com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService.isEnabled(ctx)
+        val a11yGranted = com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.isEnabled()
+        val isDeviceOwner = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(ctx)
 
         val statusSummary = buildString {
             append(
@@ -246,11 +248,15 @@ class SettingsFragment : Fragment() {
             append(if (dndAllowed) "Granted." else "Not granted.")
             append("\nHide message previews (Notification Access): ")
             append(if (notifAccessGranted) "Granted." else "Not granted.")
+            append("\nCollapse top Control Center (Accessibility): ")
+            append(if (a11yGranted) "Enabled." else "Disabled.")
+            append("\nTrue OS LockTask & status-bar block (Device Owner): ")
+            append(if (isDeviceOwner) "ACTIVE." else "Inactive (normal phone).")
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 append("\nFull-screen lock UI (API 34+): ")
                 append(if (fullScreenAllowed) "Granted." else "Denied (overlay still works when unlocked).")
             }
-            append("\n\nConnectivity note: ARKITAK can enable Wi-Fi on panic (when Device Owner), but cannot enable mobile data — this needs the phone to already have data enabled, or be near a known Wi-Fi network.")
+            append("\n\nNote (Xiaomi/HyperOS/ColorOS): Enable 'Show on Lock screen' & 'Background pop-up windows' in App Info so ARKITAK covers the screen immediately when waking with Power button.")
         }
 
         val viewLayout = android.widget.LinearLayout(ctx).apply {
@@ -293,6 +299,32 @@ class SettingsFragment : Fragment() {
                     }
                 })
             }
+            if (!a11yGranted) {
+                addView(android.widget.Button(ctx).apply {
+                    text = "Enable Accessibility (Auto-Close Control Center)"
+                    setOnClickListener {
+                        try {
+                            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        } catch (_: Throwable) {
+                            Toast.makeText(ctx, "Open Settings > Accessibility > Installed apps > ARKITAK.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                })
+            }
+            addView(android.widget.Button(ctx).apply {
+                text = "App Info (Allow Show on Lock Screen / Pop-ups)"
+                setOnClickListener {
+                    try {
+                        startActivity(
+                            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.parse("package:${ctx.packageName}")
+                            }
+                        )
+                    } catch (_: Throwable) {
+                        Toast.makeText(ctx, "Open App Info > Other permissions > Show on Lock screen.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            })
             addView(android.widget.Button(ctx).apply {
                 text = if (smsPwSet) "Manage Offline SMS Panic Password" else "Set Offline SMS Panic Password"
                 setOnClickListener {

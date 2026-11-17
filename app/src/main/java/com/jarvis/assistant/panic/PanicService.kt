@@ -7,8 +7,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -64,6 +66,7 @@ class PanicService : Service() {
     private var locationCallback: LocationCallback? = null
     private var fallbackJob: Job? = null
     private var overlayWatchJob: Job? = null
+    private var screenStateReceiver: BroadcastReceiver? = null
 
     @Volatile
     private var liveMessageId: Long = 0L
@@ -159,6 +162,7 @@ class PanicService : Service() {
     }
 
     private fun beginPanicSession() {
+        registerScreenStateReceiver()
         if (fallbackJob?.isActive == true) return
 
         PanicLockActivity.launch(this)
@@ -207,13 +211,116 @@ class PanicService : Service() {
                     val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
                     if (km?.isKeyguardLocked == true) {
                         PanicLockActivity.launch(this@PanicService)
-                    } else if (!PanicOverlayWindow.isShowing()) {
+                    } else {
+                        cancelLockWakeupNotification()
+                        if (!PanicOverlayWindow.isShowing()) {
+                            PanicOverlayWindow.show(this@PanicService)
+                        }
+                    }
+                    try {
+                        com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService
+                            .cancelAllNonSelfOnPanic(this@PanicService)
+                    } catch (_: Throwable) {}
+                }
+                delay(750L)
+            }
+        }
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenStateReceiver != null) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (!PanicController.isArmed(this@PanicService) || PanicController.isEmergencyWindowActive()) return
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON -> {
+                        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                        if (km?.isKeyguardLocked == true || intent.action == Intent.ACTION_SCREEN_ON) {
+                            PanicLockActivity.launch(this@PanicService)
+                            postSilentLockFullScreenIntent()
+                        }
+                        if (km?.isKeyguardLocked != true && !PanicOverlayWindow.isShowing()) {
+                            PanicOverlayWindow.show(this@PanicService)
+                        }
+                    }
+                    Intent.ACTION_USER_PRESENT -> {
+                        cancelLockWakeupNotification()
+                        PanicLockActivity.launch(this@PanicService)
                         PanicOverlayWindow.show(this@PanicService)
                     }
                 }
-                delay(1_000L)
             }
         }
+        screenStateReceiver = receiver
+        try {
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed registering screen receiver: ${t.message}")
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        val r = screenStateReceiver ?: return
+        screenStateReceiver = null
+        try {
+            unregisterReceiver(r)
+        } catch (_: Throwable) {}
+    }
+
+    private fun postSilentLockFullScreenIntent() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !nm.canUseFullScreenIntent()) {
+                return
+            }
+            nm.createNotificationChannel(
+                NotificationChannel(LOCK_WAKE_CHANNEL_ID, "ARKITAK Lock Screen Guard", NotificationManager.IMPORTANCE_HIGH).apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+            )
+            val fullIntent = Intent(this, PanicLockActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                LOCK_WAKE_NOTIF_ID,
+                fullIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val lockNotif = NotificationCompat.Builder(this, LOCK_WAKE_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setContentTitle("Locked by ARKITAK")
+                .setContentText("Owner PIN or strict voice required to disarm.")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setSilent(true)
+                .setOngoing(true)
+                .setFullScreenIntent(pi, true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(LOCK_WAKE_NOTIF_ID, lockNotif)
+        } catch (_: Throwable) {}
+    }
+
+    private fun cancelLockWakeupNotification() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.cancel(LOCK_WAKE_NOTIF_ID)
+        } catch (_: Throwable) {}
     }
 
     private suspend fun sendInitialActivationReport() {
@@ -367,6 +474,8 @@ class PanicService : Service() {
     }
 
     private fun teardownAndStopSelf() {
+        unregisterScreenStateReceiver()
+        cancelLockWakeupNotification()
         stopLocationUpdatesAndLivePin()
         fallbackJob?.cancel()
         overlayWatchJob?.cancel()
@@ -387,6 +496,8 @@ class PanicService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterScreenStateReceiver()
+        cancelLockWakeupNotification()
         stopLocationUpdatesAndLivePin()
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -400,7 +511,9 @@ class PanicService : Service() {
     companion object {
         private const val TAG = "PanicService"
         private const val CHANNEL_ID = "arkitak_panic_mode_service"
+        private const val LOCK_WAKE_CHANNEL_ID = "arkitak_panic_lock_wakeup"
         private const val NOTIF_ID = 9111
+        private const val LOCK_WAKE_NOTIF_ID = 9112
         private const val ACTION_START = "com.jarvis.assistant.panic.START"
         private const val ACTION_STOP = "com.jarvis.assistant.panic.STOP"
 

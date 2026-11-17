@@ -671,7 +671,7 @@ object TelegramBridge {
         val words = command.trim().split(Regex("\\s+")).size
         if (words <= 3) {
             val offline = try {
-                withContext(Dispatchers.Main) { OfflineCommands.handle(app, command, null, viaSms = true) }
+                withContext(Dispatchers.Main.immediate) { OfflineCommands.handle(app, command, null, viaSms = true) }
             } catch (e: Exception) {
                 return "Error: ${TelegramRouter.redactBotToken(e.message)}"
             }
