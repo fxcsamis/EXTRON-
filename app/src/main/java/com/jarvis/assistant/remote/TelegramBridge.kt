@@ -8,7 +8,6 @@ import android.provider.Settings
 import android.util.Log
 import com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService
 import com.jarvis.assistant.chat.ChatLlm
-import com.jarvis.assistant.offline.OfflineCommands
 import com.jarvis.assistant.offline.OfflineMode
 import com.jarvis.assistant.shizuku.ShizukuGrant
 import com.jarvis.assistant.shizuku.ShizukuManager
@@ -658,27 +657,17 @@ object TelegramBridge {
 
     internal suspend fun answer(app: Context, token: String, chatId: String, command: String): String {
         if (command == "start" || command == "help" || command == "commands") {
-            return "ARKITAK Telegram remote is connected.\n\n" + TelegramAgent.HELP + "\n\nShort offline commands also work:\n" + OfflineCommands.HELP
+            return "ARKITAK Telegram remote is connected.\n\n" + TelegramAgent.HELP
         }
 
         // 0. Resolve explicit YES/NO ONLY when a real agent task is awaiting offline-mode confirmation.
         tryResolvePendingOfflineReply(app, token, chatId, command)?.let { return it }
 
-        // 1. Explicit remote commands (agent, sh, task, stop, status, shot, chat, panic, disarm, chats ...)
+        // 1. Explicit remote commands (agent, sh, task, stop, status, shot, chat, panic, disarm, offline, chats ...)
         TelegramAgent.handle(app, token, chatId, command)?.let { return it }
 
-        // 2. Short offline commands (no LLM needed): status, battery, torch on, ring ...
-        val words = command.trim().split(Regex("\\s+")).size
-        if (words <= 3) {
-            val offline = try {
-                withContext(Dispatchers.Main.immediate) { OfflineCommands.handle(app, command, null, viaSms = true) }
-            } catch (e: Exception) {
-                return "Error: ${TelegramRouter.redactBotToken(e.message)}"
-            }
-            if (offline != null) return offline
-        }
-
-        // 3. Classify FIRST (before any OfflineMode.isOffline check!): plain chat vs phone/device task.
+        // 2. Classify FIRST (before any OfflineMode.isOffline check!): plain chat vs phone/device task.
+        // Note: Telegram never falls back to OfflineCommands or SMS.
         if (intentClassifier(command) == MessageIntent.CHAT) {
             // Plain conversation ALWAYS goes directly to ChatLlm; NEVER hits OfflineMode or TelegramAgent.
             return chatAnswer(app, token, chatId, command)
@@ -708,7 +697,7 @@ object TelegramBridge {
             return "That request timed out. Offline mode is still ON. Send the task again if you still want it done."
         }
         if (isNo) {
-            return "OK, staying offline. Send /help for offline commands, or 'offline off'."
+            return "OK, staying offline. Send /help for commands, or 'offline off'."
         }
         return executePendingOnlineTask(app, token, chatId, pending)
     }
@@ -742,7 +731,7 @@ object TelegramBridge {
         tryResolvePendingOfflineReply(app, token, chatId, command)?.let { return it }
         val remaining = (OfflineMode.until(app) - System.currentTimeMillis()).coerceAtLeast(0L)
         synchronized(pendingOnline) { pendingOnline[chatId] = PendingOnline(command, remaining, System.currentTimeMillis()) }
-        return "Offline mode is ON until ${OfflineMode.untilText(app)}, so I did not do this yet:\n\"${command.take(200)}\"\n\nShould I come online just for this task? Reply yes or no (or send /help for offline commands, or 'offline off' to end offline mode for good)."
+        return "Offline mode is ON until ${OfflineMode.untilText(app)}, so I did not do this yet:\n\"${command.take(200)}\"\n\nShould I come online just for this task? Reply yes or no (or send /help for commands, or 'offline off' to end offline mode for good)."
     }
 
     /** Plain AI chat (never gated by OfflineMode and never delegates to phone agent). Uses [ChatLlm] directly. */

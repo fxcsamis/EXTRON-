@@ -72,11 +72,15 @@ class JarvisApp : Application() {
         if (userUnlocked()) {
             fullInit()
         } else {
-            // Direct boot (phone just started, PIN not typed yet): only the power guard may run, it uses device-protected
-            // storage. The normal start-up waits until the user unlocks the phone.
+            // Direct boot (phone just started, PIN not typed yet): restore Panic Mode & power guard from DE storage immediately.
+            try { com.jarvis.assistant.panic.PanicController.restoreOnBoot(this, lockedBoot = true) } catch (_: Throwable) {}
             val r = object : android.content.BroadcastReceiver() {
                 override fun onReceive(c: Context, i: android.content.Intent?) {
                     ensureInit()
+                    try { com.jarvis.assistant.panic.PanicController.restoreOnBoot(c, lockedBoot = false) } catch (_: Throwable) {}
+                    appScope.launch(Dispatchers.IO) {
+                        try { com.jarvis.assistant.remote.TelegramRemoteService.ensure(c) } catch (_: Throwable) {}
+                    }
                     try { unlockReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) { /* unregister cleanup */ }
                     unlockReceiver = null
                 }

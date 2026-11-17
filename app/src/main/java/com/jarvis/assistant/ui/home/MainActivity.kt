@@ -138,6 +138,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (com.jarvis.assistant.panic.PanicController.isArmed(this) &&
+            !com.jarvis.assistant.panic.PanicController.isEmergencyWindowActive()
+        ) {
+            super.onCreate(savedInstanceState)
+            com.jarvis.assistant.panic.PanicController.bringPanicUiToFront(this)
+            finish()
+            return
+        }
         com.jarvis.assistant.util.ThemeManager.applyTheme(this)
         val prefs = com.jarvis.assistant.JarvisApp.instance.preferences
         appliedThemeKey = prefs.appTheme
@@ -207,6 +215,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (com.jarvis.assistant.panic.PanicController.isArmed(this) &&
+            !com.jarvis.assistant.panic.PanicController.isEmergencyWindowActive()
+        ) {
+            com.jarvis.assistant.panic.PanicController.bringPanicUiToFront(this)
+            finish()
+            return
+        }
         if (pendingScreenShare) {
             pendingScreenShare = false
             window.decorView.post {

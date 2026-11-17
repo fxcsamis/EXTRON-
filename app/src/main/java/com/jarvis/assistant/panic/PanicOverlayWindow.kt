@@ -127,7 +127,7 @@ object PanicOverlayWindow {
                 view.setOnApplyWindowInsetsListener { v, insets ->
                     val hardLockedNow = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(v.context) &&
                         com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(v.context)
-                    if (PanicController.isArmed()) {
+                    if (PanicController.isArmed(v.context)) {
                         if (hardLockedNow) {
                             if (!insets.isVisible(WindowInsets.Type.statusBars()) ||
                                 !insets.isVisible(WindowInsets.Type.navigationBars())
@@ -164,7 +164,7 @@ object PanicOverlayWindow {
 
     fun resumeAfterEmergency(ctx: Context) {
         suspendedForEmergency = false
-        if (PanicController.isArmed() && !PanicController.isEmergencyWindowActive()) {
+        if (PanicController.isArmed(ctx) && !PanicController.isEmergencyWindowActive()) {
             show(ctx)
         }
     }

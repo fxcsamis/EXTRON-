@@ -94,7 +94,13 @@ object TelegramAgent {
             com.jarvis.assistant.panic.PanicPolicy.isPanicDisarmCommand(command)) {
             return true
         }
-        return parse(command).name in setOf(
+        val parsed = parse(command)
+        if (parsed.name == "offline" &&
+            parsed.arg.lowercase(Locale.ROOT) in setOf("off", "end", "disable", "status", "")
+        ) {
+            return true
+        }
+        return parsed.name in setOf(
             "start", "stop", "cancel", "status", "help", "chats", "speak", "mute", "llm",
             "unread", "shot", "screenshot", "mirror", "chatstop", "voice", "callassist",
             "callbrief", "callowner", "callback", "calls", "panic", "disarm"
@@ -277,6 +283,14 @@ object TelegramAgent {
                 }
             }
             "disarm", "unpanic" -> com.jarvis.assistant.panic.PanicController.disarmByTelegram(app, chatId)
+            "offline" -> when (c.arg.lowercase(Locale.ROOT)) {
+                "off", "end", "disable" -> {
+                    OfflineMode.end(app)
+                    "Offline mode turned OFF."
+                }
+                "status", "" -> if (OfflineMode.isOffline(app)) "Offline mode is ON until ${OfflineMode.untilText(app)}." else "Offline mode is OFF."
+                else -> null
+            }
             else -> null
         }
     }

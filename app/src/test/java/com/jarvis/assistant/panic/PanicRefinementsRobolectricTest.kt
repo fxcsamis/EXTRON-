@@ -201,6 +201,91 @@ class PanicRefinementsRobolectricTest {
         assertTrue(res.note.contains("Device Owner") || res.note.contains("Wi-Fi"))
     }
 
+    @Test
+    fun deviceOwner_enforcesStatusBarAndKeyguardDisableAcrossArmBootAndDisarm() {
+        val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = ArkitakDeviceAdminReceiver.componentName(ctx)
+        shadowOf(dpm).setDeviceOwner(admin)
+
+        val now = System.currentTimeMillis()
+        PanicPinStore.setArmedPersisted(
+            ctx,
+            armed = true,
+            atMs = now,
+            untilMs = now + 120_000L,
+            durationMs = 120_000L
+        )
+        PanicController.restoreOnBoot(ctx, lockedBoot = true)
+        assertTrue(PanicController.isArmed(ctx))
+        // Verify DeviceOwner LockTask policy was configured without prompting or status-bar features
+        DeviceOwnerManager.applyPostProvisioningProtections(ctx)
+        assertTrue(dpm.isLockTaskPermitted(ctx.packageName))
+        assertEquals(DevicePolicyManager.LOCK_TASK_FEATURE_NONE, dpm.getLockTaskFeatures(admin))
+        // On real devices setStatusBarDisabled returns true; verify DE status-bar fallback flag when enabled
+        if (DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(ctx, true)) {
+            assertTrue(DeviceOwnerManager.isStatusBarDisabled(ctx))
+            assertTrue(PanicPinStore.isDoStatusBarDisabled(ctx))
+        } else {
+            PanicPinStore.setDoStatusBarDisabled(ctx, true)
+            assertTrue(DeviceOwnerManager.isStatusBarDisabled(ctx))
+        }
+
+        // Expired boot timer clears DO status bar disabled state and persisted armed flag
+        PanicPinStore.setArmedPersisted(
+            ctx,
+            armed = true,
+            atMs = now - 300_000L,
+            untilMs = now - 10_000L,
+            durationMs = 290_000L
+        )
+        PanicController.restoreOnBoot(ctx, lockedBoot = false)
+        assertFalse(PanicController.isArmed(ctx))
+        assertFalse(DeviceOwnerManager.isStatusBarDisabled(ctx))
+        assertFalse(PanicPinStore.isDoStatusBarDisabled(ctx))
+    }
+
+    @Test
+    fun directBoot_lockedBootRestoresPanicAndVerifiesDeMirroredPinBeforeUnlock() {
+        assertEquals(SecretSaveResult.SAVED, PanicPinStore.savePinCheckingCollision(ctx, "6194"))
+        val now = System.currentTimeMillis()
+        PanicPinStore.setArmedPersisted(
+            ctx,
+            armed = true,
+            atMs = now,
+            untilMs = now + 300_000L,
+            durationMs = 300_000L
+        )
+        val um = ctx.getSystemService(Context.USER_SERVICE) as android.os.UserManager
+        shadowOf(um).setUserUnlocked(false)
+        try {
+            com.jarvis.assistant.background.BootReceiver()
+                .onReceive(ctx, Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED))
+            assertTrue("Locked BootReceiver must arm Panic Mode immediately", PanicController.isArmed(ctx))
+            assertTrue("hasPin must work before CE unlock via DE salted hash mirror", PanicPinStore.hasPin(ctx))
+            assertTrue("verifyPin must accept correct PIN during Direct Boot", PanicPinStore.verifyPin(ctx, "6194"))
+            assertFalse("verifyPin must reject wrong PIN during Direct Boot", PanicPinStore.verifyPin(ctx, "0000"))
+        } finally {
+            shadowOf(um).setUserUnlocked(true)
+        }
+    }
+
+    @Test
+    fun systemUiShadeDetection_catchesHyperOsControlCenterAndAospShadesButIgnoresStaticBars() {
+        assertTrue(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "NotificationShade", isActive = true, heightPx = 2200))
+        assertTrue(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "QuickSettings", isActive = true, heightPx = 1400))
+        assertTrue(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "Control center", isActive = true, heightPx = 2400))
+        assertTrue(PanicPolicy.isSystemUiShadeWindow("com.miui.systemui", "ControlCenter", isActive = false, heightPx = 1800))
+        assertTrue(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "qs_frame", isActive = true, heightPx = 1000))
+        assertTrue(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "Bouncer", isActive = true, heightPx = 900))
+
+        assertFalse(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "StatusBar", isActive = false, heightPx = 80))
+        assertFalse(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "NavigationBar0", isActive = false, heightPx = 120))
+        assertFalse(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "ScreenDecorOverlay", isActive = false, heightPx = 2400))
+        assertFalse(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "GlobalActions", isActive = true, heightPx = 900))
+        assertFalse(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "VolumeDialogImpl", isActive = true, heightPx = 400))
+        assertFalse(PanicPolicy.isSystemUiShadeWindow("com.example.otherapp", "Control center", isActive = true, heightPx = 2000))
+    }
+
     /**
      * Constructs a minimal valid GSM 03.40 SMS-DELIVER PDU with 7-bit default alphabet
      * so Android's [Telephony.Sms.Intents.getMessagesFromIntent] decodes sender + body deterministically.

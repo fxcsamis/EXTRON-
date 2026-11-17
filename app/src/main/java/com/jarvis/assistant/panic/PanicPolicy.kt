@@ -428,6 +428,58 @@ object PanicPolicy {
         return false
     }
 
+    fun isSystemUiPackage(packageName: String?): Boolean {
+        val pkg = packageName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (pkg.isEmpty()) return false
+        return pkg == "com.android.systemui" ||
+            pkg.contains("systemui") ||
+            pkg.contains("miui.notification") ||
+            pkg.contains("controlcenter")
+    }
+
+    /**
+     * Pure detector identifying expanded Android / OEM SystemUI panels (Notification Shade,
+     * Quick Settings, HyperOS/MIUI Control Center, Keyguard Bouncer) while ignoring the static
+     * StatusBar strip, NavigationBar, display-cutout ScreenDecor, and GlobalActions power menu.
+     */
+    fun isSystemUiShadeWindow(
+        packageName: String?,
+        windowTitle: String?,
+        isActive: Boolean,
+        heightPx: Int,
+        isSystemWindowType: Boolean = false
+    ): Boolean {
+        val pkg = packageName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val title = windowTitle?.trim().orEmpty()
+        val titleLower = title.lowercase(Locale.ROOT)
+        val isSysUi = isSystemUiPackage(pkg) || isSystemWindowType
+        if (!isSysUi) return false
+
+        val isBarOrDecor = titleLower == "statusbar" ||
+            titleLower == "navigationbar0" ||
+            titleLower == "navigationbar" ||
+            titleLower.contains("screendecor") ||
+            titleLower.contains("globalactions") ||
+            titleLower.contains("power") ||
+            titleLower.contains("volume")
+        if (isBarOrDecor) return false
+
+        val looksLikeShadeTitle = titleLower.contains("notification") ||
+            titleLower.contains("control center") ||
+            titleLower.contains("controlcenter") ||
+            titleLower.contains("quick settings") ||
+            titleLower.contains("quicksettings") ||
+            titleLower.contains("quickpanel") ||
+            titleLower.contains("qs_frame") ||
+            titleLower.contains("qsdetail") ||
+            titleLower.contains("shade") ||
+            titleLower.contains("status_bar_expanded") ||
+            titleLower.contains("bouncer")
+        if (looksLikeShadeTitle) return true
+
+        return isSystemUiPackage(pkg) && (isActive || heightPx > 180)
+    }
+
     /** Strips any hardware/SIM identifying keys (IMEI, SIM, phone number, IMSI, serial, Android ID). */
     fun sanitizeTelemetryMap(raw: Map<String, String>): Map<String, String> =
         raw.filterKeys { key ->

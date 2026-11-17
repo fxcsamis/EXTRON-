@@ -63,6 +63,10 @@ object DeviceOwnerManager {
         } catch (t: Throwable) {
             Log.w(TAG, "LockTask policy configuration failed: ${t.message}")
         }
+        if (com.jarvis.assistant.panic.PanicPinStore.isArmedPersisted(app)) {
+            setStatusBarDisabledIfDeviceOwner(app, true)
+            setKeyguardDisabledIfDeviceOwner(app, true)
+        }
         return ok
     }
 
@@ -79,21 +83,47 @@ object DeviceOwnerManager {
     fun setStatusBarDisabledIfDeviceOwner(ctx: Context, disabled: Boolean): Boolean {
         val app = ctx.applicationContext
         val dpm = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
-        if (!isDeviceOwnerApp(dpm, app.packageName)) return false
-        return try {
+        if (!isDeviceOwnerApp(dpm, app.packageName)) {
+            com.jarvis.assistant.panic.PanicPinStore.setDoStatusBarDisabled(app, false)
+            return false
+        }
+        val ok = try {
             dpm.setStatusBarDisabled(ArkitakDeviceAdminReceiver.componentName(app), disabled)
         } catch (t: Throwable) {
             Log.w(TAG, "setStatusBarDisabled($disabled) failed: ${t.message}")
             false
         }
+        if (ok) {
+            com.jarvis.assistant.panic.PanicPinStore.setDoStatusBarDisabled(app, disabled)
+        } else if (!disabled) {
+            com.jarvis.assistant.panic.PanicPinStore.setDoStatusBarDisabled(app, false)
+        }
+        return ok
     }
 
     fun isStatusBarDisabled(ctx: Context): Boolean {
         val app = ctx.applicationContext
         val dpm = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        if (!isDeviceOwnerApp(dpm, app.packageName)) return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            try { dpm.isStatusBarDisabled } catch (_: Throwable) { false }
+            try {
+                dpm.isStatusBarDisabled || com.jarvis.assistant.panic.PanicPinStore.isDoStatusBarDisabled(app)
+            } catch (_: Throwable) {
+                com.jarvis.assistant.panic.PanicPinStore.isDoStatusBarDisabled(app)
+            }
         } else {
+            com.jarvis.assistant.panic.PanicPinStore.isDoStatusBarDisabled(app)
+        }
+    }
+
+    fun setKeyguardDisabledIfDeviceOwner(ctx: Context, disabled: Boolean): Boolean {
+        val app = ctx.applicationContext
+        val dpm = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        if (!isDeviceOwnerApp(dpm, app.packageName)) return false
+        return try {
+            dpm.setKeyguardDisabled(ArkitakDeviceAdminReceiver.componentName(app), disabled)
+        } catch (t: Throwable) {
+            Log.w(TAG, "setKeyguardDisabled($disabled) failed: ${t.message}")
             false
         }
     }
@@ -125,7 +155,7 @@ object DeviceOwnerManager {
 
     /**
      * Cleanly revokes Device Owner status so the owner is never trapped on a test device.
-     * Clears status-bar lock, uninstall protection, and LockTask allowlists first, then calls `clearDeviceOwnerApp`.
+     * Clears status-bar lock, keyguard disable, uninstall protection, and LockTask allowlists first, then calls `clearDeviceOwnerApp`.
      */
     @Suppress("DEPRECATION")
     fun exitDeviceOwnerMode(ctx: Context): Pair<Boolean, String> {
@@ -137,6 +167,8 @@ object DeviceOwnerManager {
         }
         val admin = ArkitakDeviceAdminReceiver.componentName(app)
         try { dpm.setStatusBarDisabled(admin, false) } catch (_: Throwable) {}
+        com.jarvis.assistant.panic.PanicPinStore.setDoStatusBarDisabled(app, false)
+        try { dpm.setKeyguardDisabled(admin, false) } catch (_: Throwable) {}
         try { dpm.setUninstallBlocked(admin, app.packageName, false) } catch (_: Throwable) {}
         try { dpm.setLockTaskPackages(admin, emptyArray()) } catch (_: Throwable) {}
         return try {

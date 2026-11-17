@@ -170,12 +170,15 @@ class PanicLockActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!PanicController.isArmed()) {
+        if (!PanicController.isArmed(this)) {
+            isActivityForeground = false
             finishAndRemoveTaskSafely()
             return
         }
+        isActivityForeground = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
+            setTurnScreenOn(true)
         }
         if (com.jarvis.assistant.admin.DeviceOwnerManager.suppressionMode(this) ==
             com.jarvis.assistant.admin.PanicSuppressionMode.LOCK_TASK &&
@@ -186,14 +189,20 @@ class PanicLockActivity : ComponentActivity() {
         applyEdgeToEdgeFullscreen()
     }
 
+    override fun onPause() {
+        isActivityForeground = false
+        super.onPause()
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (PanicController.isArmed() && !PanicController.isEmergencyWindowActive()) {
+        if (PanicController.isArmed(this) && !PanicController.isEmergencyWindowActive()) {
             launch(this)
         }
     }
 
     override fun onDestroy() {
+        isActivityForeground = false
         com.jarvis.assistant.admin.DeviceOwnerManager.exitLockTaskSafely(this)
         screenView?.release()
         screenView = null
@@ -201,6 +210,7 @@ class PanicLockActivity : ComponentActivity() {
     }
 
     private fun finishAndRemoveTaskSafely() {
+        isActivityForeground = false
         com.jarvis.assistant.admin.DeviceOwnerManager.exitLockTaskSafely(this)
         try {
             if (!isFinishing) finish()
@@ -208,10 +218,15 @@ class PanicLockActivity : ComponentActivity() {
     }
 
     companion object {
+        @Volatile
+        var isActivityForeground: Boolean = false
+            private set
+
         fun launch(ctx: Context) {
-            if (!PanicController.isArmed() || PanicController.isEmergencyWindowActive()) return
+            val app = ctx.applicationContext
+            if (!PanicController.isArmed(app) || PanicController.isEmergencyWindowActive()) return
             try {
-                val i = Intent(ctx.applicationContext, PanicLockActivity::class.java).apply {
+                val i = Intent(app, PanicLockActivity::class.java).apply {
                     addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -219,7 +234,7 @@ class PanicLockActivity : ComponentActivity() {
                             Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                     )
                 }
-                ctx.applicationContext.startActivity(i)
+                app.startActivity(i)
             } catch (_: Throwable) {}
         }
     }

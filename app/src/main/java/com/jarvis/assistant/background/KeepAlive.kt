@@ -241,20 +241,44 @@ class WatchdogReceiver : BroadcastReceiver() {
     }
 }
 
-/** Restarts ARKITAK after the phone reboots or the app is updated. */
+/** Restarts Panic Mode on Direct Boot and ARKITAK/Telegram after unlock, reboot, or app update. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        when (intent?.action) {
-            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
-                try { com.jarvis.assistant.JarvisApp.instance.ensureInit() } catch (e: Throwable) { com.jarvis.assistant.util.Swallow.log("BootReceiver", e) }
-                com.jarvis.assistant.panic.PanicController.restoreOnBoot(context, lockedBoot = false)
-                com.jarvis.assistant.thermal.ThermalGuard.ensureScheduled(context)
-                KeepAlive.resumeSnoozeAfterBoot(context)
-                KeepAlive.ensureRunning(context, "boot")
-                if (!KeepAlive.isUserStopped(context)) KeepAlive.scheduleWatchdog(context)
-                com.jarvis.assistant.remote.TelegramRemoteService.ensure(context)
+        val action = intent?.action ?: return
+        val unlocked = try {
+            (context.getSystemService(Context.USER_SERVICE) as? android.os.UserManager)?.isUserUnlocked ?: true
+        } catch (_: Exception) { true }
+
+        when (action) {
+            Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            "android.intent.action.QUICKBOOT_POWERON",
+            "com.htc.intent.action.QUICKBOOT_POWERON" -> {
+                if (!unlocked) {
+                    com.jarvis.assistant.panic.PanicController.restoreOnBoot(context, lockedBoot = true)
+                    return
+                }
+                restoreAfterUnlock(context)
+            }
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_USER_UNLOCKED,
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                if (!unlocked) {
+                    com.jarvis.assistant.panic.PanicController.restoreOnBoot(context, lockedBoot = true)
+                    return
+                }
+                restoreAfterUnlock(context)
             }
         }
+    }
+
+    private fun restoreAfterUnlock(context: Context) {
+        try { com.jarvis.assistant.JarvisApp.instance.ensureInit() } catch (e: Throwable) { com.jarvis.assistant.util.Swallow.log("BootReceiver", e) }
+        com.jarvis.assistant.panic.PanicController.restoreOnBoot(context, lockedBoot = false)
+        com.jarvis.assistant.thermal.ThermalGuard.ensureScheduled(context)
+        KeepAlive.resumeSnoozeAfterBoot(context)
+        KeepAlive.ensureRunning(context, "boot")
+        if (!KeepAlive.isUserStopped(context)) KeepAlive.scheduleWatchdog(context)
+        com.jarvis.assistant.remote.TelegramRemoteService.ensure(context)
     }
 }
 

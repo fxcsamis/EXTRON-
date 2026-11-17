@@ -82,7 +82,7 @@ class PanicService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP || !PanicController.isArmed()) {
+        if (intent?.action == ACTION_STOP || !PanicController.isArmed(this)) {
             teardownAndStopSelf()
             return START_NOT_STICKY
         }
@@ -180,7 +180,7 @@ class PanicService : Service() {
             }
 
             val deadline = System.currentTimeMillis() + PanicPolicy.MAX_TRACKING_DURATION_MS
-            while (isActive && PanicController.isArmed() && System.currentTimeMillis() < deadline) {
+            while (isActive && PanicController.isArmed(this@PanicService) && System.currentTimeMillis() < deadline) {
                 if (PermissionHelper.hasLocationPermission(this@PanicService) && liveMessageId == 0L) {
                     val fix = try {
                         DeviceLocation.getFix(this@PanicService, preferGps = true, budgetMs = 8_000L, allowStale = true)
@@ -193,7 +193,7 @@ class PanicService : Service() {
                 }
                 delay(20_000L)
             }
-            if (isActive && PanicController.isArmed()) {
+            if (isActive && PanicController.isArmed(this@PanicService)) {
                 // Tracking duration reached 3h upper bound: stop location updates while remaining locked until disarmed.
                 stopLocationUpdatesAndLivePin()
                 sendTelegramText("Panic live location reached the 3-hour limit and stopped to preserve battery. Device remains locked until owner disarms.")
@@ -208,21 +208,29 @@ class PanicService : Service() {
                     break
                 }
                 if (!PanicController.isEmergencyWindowActive()) {
+                    try {
+                        com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance
+                            ?.collapseShadeIfPanicArmed()
+                    } catch (_: Throwable) {}
                     val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                    if (km?.isKeyguardLocked == true) {
+                    val keyguardLocked = km?.isKeyguardLocked == true
+                    if (keyguardLocked || !PanicLockActivity.isActivityForeground) {
                         PanicLockActivity.launch(this@PanicService)
+                        if (keyguardLocked) {
+                            postSilentLockFullScreenIntent()
+                        }
                     } else {
                         cancelLockWakeupNotification()
-                        if (!PanicOverlayWindow.isShowing()) {
-                            PanicOverlayWindow.show(this@PanicService)
-                        }
+                    }
+                    if (!keyguardLocked && !PanicOverlayWindow.isShowing()) {
+                        PanicOverlayWindow.show(this@PanicService)
                     }
                     try {
                         com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService
                             .cancelAllNonSelfOnPanic(this@PanicService)
                     } catch (_: Throwable) {}
                 }
-                delay(750L)
+                delay(350L)
             }
         }
     }
@@ -233,23 +241,33 @@ class PanicService : Service() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS)
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (!PanicController.isArmed(this@PanicService) || PanicController.isEmergencyWindowActive()) return
                 when (intent?.action) {
-                    Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON -> {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        // Stage PanicLockActivity + silent fullScreenIntent immediately on screen off so
+                        // standard Android Keyguard never flashes when the screen powers back on.
+                        PanicLockActivity.launch(this@PanicService)
+                        postSilentLockFullScreenIntent()
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        com.jarvis.assistant.admin.DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(this@PanicService, true)
+                        com.jarvis.assistant.admin.DeviceOwnerManager.setKeyguardDisabledIfDeviceOwner(this@PanicService, true)
+                        PanicLockActivity.launch(this@PanicService)
                         val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                        if (km?.isKeyguardLocked == true || intent.action == Intent.ACTION_SCREEN_ON) {
-                            PanicLockActivity.launch(this@PanicService)
+                        if (km?.isKeyguardLocked == true) {
                             postSilentLockFullScreenIntent()
-                        }
-                        if (km?.isKeyguardLocked != true && !PanicOverlayWindow.isShowing()) {
+                        } else if (!PanicOverlayWindow.isShowing()) {
                             PanicOverlayWindow.show(this@PanicService)
                         }
                     }
-                    Intent.ACTION_USER_PRESENT -> {
+                    Intent.ACTION_USER_PRESENT, Intent.ACTION_CLOSE_SYSTEM_DIALOGS -> {
                         cancelLockWakeupNotification()
+                        com.jarvis.assistant.admin.DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(this@PanicService, true)
+                        com.jarvis.assistant.admin.DeviceOwnerManager.setKeyguardDisabledIfDeviceOwner(this@PanicService, true)
                         PanicLockActivity.launch(this@PanicService)
                         PanicOverlayWindow.show(this@PanicService)
                     }
@@ -375,7 +393,7 @@ class PanicService : Service() {
 
             val cb = object : LocationCallback() {
                 override fun onLocationResult(result: LocationResult) {
-                    if (!PanicController.isArmed()) return
+                    if (!PanicController.isArmed(this@PanicService)) return
                     val loc = result.lastLocation ?: return
                     scope.launch {
                         publishLiveCoordinate(loc.latitude, loc.longitude, if (loc.hasAccuracy()) loc.accuracy else 0f)
@@ -493,6 +511,14 @@ class PanicService : Service() {
             }
         } catch (_: Throwable) {}
         stopSelf()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (PanicController.isArmed(this) && !PanicController.isEmergencyWindowActive()) {
+            start(this)
+            PanicController.bringPanicUiToFront(this)
+        }
     }
 
     override fun onDestroy() {

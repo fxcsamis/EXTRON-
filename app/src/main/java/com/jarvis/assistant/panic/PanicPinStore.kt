@@ -37,9 +37,19 @@ object PanicPinStore {
     private const val K_PREV_DND_FILTER = "panic_prev_dnd_filter"
     private const val K_PREV_DND_SUPPRESSED = "panic_prev_dnd_suppressed"
     private const val K_SMS_LAST_TRIGGER_AT = "panic_sms_last_trigger_at"
+    private const val K_DO_STATUS_BAR_DISABLED = "panic_do_status_bar_disabled"
+    private const val K_DE_PIN_HASH = "de_pin_hash"
+    private const val K_DE_PIN_SALT = "de_pin_salt"
 
     @Volatile
     private var cachedPinPrefs: SharedPreferences? = null
+
+    private fun userUnlocked(ctx: Context): Boolean = try {
+        val app = ctx.applicationContext
+        (app.getSystemService(Context.USER_SERVICE) as? android.os.UserManager)?.isUserUnlocked ?: true
+    } catch (_: Throwable) {
+        true
+    }
 
     private fun pinPrefs(ctx: Context): SharedPreferences = cachedPinPrefs ?: synchronized(this) {
         cachedPinPrefs ?: buildPinPrefs(ctx).also { cachedPinPrefs = it }
@@ -72,9 +82,32 @@ object PanicPinStore {
         return storageCtx.getSharedPreferences(STATE_FILE, Context.MODE_PRIVATE)
     }
 
+    private fun readPinHashAndSalt(ctx: Context): Pair<String, String> {
+        val de = statePrefs(ctx)
+        if (!userUnlocked(ctx)) {
+            return de.getString(K_DE_PIN_HASH, null).orEmpty() to de.getString(K_DE_PIN_SALT, null).orEmpty()
+        }
+        return try {
+            val p = pinPrefs(ctx)
+            val ceHash = p.getString(K_PIN_HASH, null).orEmpty()
+            val ceSalt = p.getString(K_PIN_SALT, null).orEmpty()
+            if (ceHash.isNotEmpty() && ceSalt.isNotEmpty()) {
+                // Upgrade safety: lazily mirror existing CE salted hash/salt to DE so Direct Boot works after reboot.
+                if (de.getString(K_DE_PIN_HASH, null) != ceHash || de.getString(K_DE_PIN_SALT, null) != ceSalt) {
+                    de.edit().putString(K_DE_PIN_HASH, ceHash).putString(K_DE_PIN_SALT, ceSalt).apply()
+                }
+                ceHash to ceSalt
+            } else {
+                de.getString(K_DE_PIN_HASH, null).orEmpty() to de.getString(K_DE_PIN_SALT, null).orEmpty()
+            }
+        } catch (_: Throwable) {
+            de.getString(K_DE_PIN_HASH, null).orEmpty() to de.getString(K_DE_PIN_SALT, null).orEmpty()
+        }
+    }
+
     fun hasPin(ctx: Context): Boolean {
-        val p = pinPrefs(ctx)
-        return !p.getString(K_PIN_HASH, null).isNullOrEmpty() && !p.getString(K_PIN_SALT, null).isNullOrEmpty()
+        val (hash, salt) = readPinHashAndSalt(ctx)
+        return hash.isNotEmpty() && salt.isNotEmpty()
     }
 
     fun savePin(ctx: Context, rawPin: String): Boolean =
@@ -90,25 +123,37 @@ object PanicPinStore {
             .putString(K_PIN_HASH, hash)
             .putString(K_PIN_SALT, salt)
             .commit()
+        if (ok) {
+            statePrefs(ctx).edit()
+                .putString(K_DE_PIN_HASH, hash)
+                .putString(K_DE_PIN_SALT, salt)
+                .commit()
+        }
         return if (ok) SecretSaveResult.SAVED else SecretSaveResult.INVALID_FORMAT
     }
 
     fun clearPin(ctx: Context) {
-        pinPrefs(ctx).edit().remove(K_PIN_HASH).remove(K_PIN_SALT).commit()
+        try {
+            pinPrefs(ctx).edit().remove(K_PIN_HASH).remove(K_PIN_SALT).commit()
+        } catch (_: Throwable) {}
+        statePrefs(ctx).edit().remove(K_DE_PIN_HASH).remove(K_DE_PIN_SALT).commit()
     }
 
     fun verifyPin(ctx: Context, rawInput: String): Boolean {
-        val p = pinPrefs(ctx)
-        val hash = p.getString(K_PIN_HASH, null).orEmpty()
-        val salt = p.getString(K_PIN_SALT, null).orEmpty()
+        val (hash, salt) = readPinHashAndSalt(ctx)
         return PanicPolicy.verifyPin(rawInput.trim(), hash, salt)
     }
 
     // ---- PART D: Offline SMS Panic Password (salted SHA-256 in same EncryptedSharedPreferences vault)
 
     fun hasSmsPassword(ctx: Context): Boolean {
-        val p = pinPrefs(ctx)
-        return !p.getString(K_SMS_PW_HASH, null).isNullOrEmpty() && !p.getString(K_SMS_PW_SALT, null).isNullOrEmpty()
+        if (!userUnlocked(ctx)) return false
+        return try {
+            val p = pinPrefs(ctx)
+            !p.getString(K_SMS_PW_HASH, null).isNullOrEmpty() && !p.getString(K_SMS_PW_SALT, null).isNullOrEmpty()
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun saveSmsPassword(ctx: Context, rawPassword: String): SecretSaveResult {
@@ -126,14 +171,21 @@ object PanicPinStore {
     }
 
     fun clearSmsPassword(ctx: Context) {
-        pinPrefs(ctx).edit().remove(K_SMS_PW_HASH).remove(K_SMS_PW_SALT).commit()
+        try {
+            pinPrefs(ctx).edit().remove(K_SMS_PW_HASH).remove(K_SMS_PW_SALT).commit()
+        } catch (_: Throwable) {}
     }
 
     fun verifySmsPassword(ctx: Context, rawIncomingBody: String): Boolean {
-        val p = pinPrefs(ctx)
-        val hash = p.getString(K_SMS_PW_HASH, null).orEmpty()
-        val salt = p.getString(K_SMS_PW_SALT, null).orEmpty()
-        return PanicPolicy.verifySmsPassword(rawIncomingBody, hash, salt)
+        if (!userUnlocked(ctx)) return false
+        return try {
+            val p = pinPrefs(ctx)
+            val hash = p.getString(K_SMS_PW_HASH, null).orEmpty()
+            val salt = p.getString(K_SMS_PW_SALT, null).orEmpty()
+            PanicPolicy.verifySmsPassword(rawIncomingBody, hash, salt)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     // ---- Device-protected persisted Panic state
@@ -168,6 +220,13 @@ object PanicPinStore {
             .putLong(K_ARMED_DURATION_MS, if (armed && durationMs > 0L) durationMs else 0L)
             .putBoolean(K_TEMP_PIN_SESSION, armed && tempPinSession)
             .commit()
+    }
+
+    fun isDoStatusBarDisabled(ctx: Context): Boolean =
+        statePrefs(ctx).getBoolean(K_DO_STATUS_BAR_DISABLED, false)
+
+    fun setDoStatusBarDisabled(ctx: Context, disabled: Boolean) {
+        statePrefs(ctx).edit().putBoolean(K_DO_STATUS_BAR_DISABLED, disabled).commit()
     }
 
     fun previousDndFilter(ctx: Context): Int =

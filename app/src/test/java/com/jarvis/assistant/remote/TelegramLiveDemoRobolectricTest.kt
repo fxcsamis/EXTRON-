@@ -300,4 +300,61 @@ class TelegramLiveDemoRobolectricTest {
             assertTrue("Expected YES/NO accessibility preflight prompt for '$taskMsg'", r.hasYesNoMarkup)
         }
     }
+
+    @Test
+    fun chatLlmStaysOperationalAndWatchdogRemainsScheduledWhenArkitakStoppedOrSnoozed() = runSuspendPumpingMainLooper {
+        com.jarvis.assistant.background.KeepAlive.setUserStopped(ctx, true)
+        com.jarvis.assistant.background.KeepAlive.startSnooze(ctx, 3_600_000L)
+        try {
+            TelegramRemoteService.ensure(ctx)
+            assertTrue(
+                "Telegram watchdog must remain scheduled even when ARKITAK is stopped/snoozed",
+                TelegramRemoteService.isWatchdogScheduled(ctx)
+            )
+            TelegramBridge.chatLlmResponder = { _, _, _ ->
+                ChatLlm.Reply("Hey King! Telegram Chat LLM is still live even while ARKITAK is off.", null)
+            }
+            val reply = TelegramBridge.answer(ctx, botToken, chatId, "Hey")
+            assertEquals("Hey King! Telegram Chat LLM is still live even while ARKITAK is off.", reply)
+        } finally {
+            TelegramRemoteService.cancelWatchdog(ctx)
+            com.jarvis.assistant.background.KeepAlive.endSnooze(ctx)
+            com.jarvis.assistant.background.KeepAlive.setUserStopped(ctx, false)
+        }
+    }
+
+    @Test
+    fun unconfiguredChatLlmNeverFallsBackToSmsOrOfflineCommands() = runSuspendPumpingMainLooper {
+        ChatLlm.saveMode(ctx, "auto", "", "", "")
+        assertFalse(ChatLlm.isConfigured(ctx))
+
+        for (msg in listOf("Hey", "sms on akt123456", "battery", "time")) {
+            val reply = TelegramBridge.answer(ctx, botToken, chatId, msg)
+            assertTrue(
+                "Expected explicit Chat LLM missing-key response for '$msg', got: $reply",
+                reply.contains("no API key", ignoreCase = true)
+            )
+            assertFalse("Must never invoke SMS command replies for '$msg': $reply", reply.contains("SMS", ignoreCase = true))
+        }
+
+        // 'offline off' is handled directly without SMS / OfflineCommands
+        OfflineMode.start(ctx, 60_000L)
+        assertTrue(OfflineMode.isOffline(ctx))
+        val offlineOffReply = TelegramBridge.answer(ctx, botToken, chatId, "offline off")
+        assertTrue(offlineOffReply.contains("OFF", ignoreCase = true))
+        assertFalse(OfflineMode.isOffline(ctx))
+
+        // ARKITAK remote status and delegated routing operate independently without Chat LLM key
+        val statusReply = TelegramBridge.answer(ctx, botToken, chatId, "status")
+        assertTrue(statusReply.contains("ARKITAK service:"))
+        assertEquals(
+            TelegramRouteAction.RUN_SILENT_AGENT,
+            TelegramRouter.routeTelegramRequest(
+                state = VoiceAppState.SLEEP,
+                senderAllowed = true,
+                needsAgent = true,
+                accessibilityEnabled = true
+            )
+        )
+    }
 }

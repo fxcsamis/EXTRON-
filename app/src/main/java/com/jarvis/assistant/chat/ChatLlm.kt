@@ -171,6 +171,8 @@ object ChatLlm {
 
     // ------------------------------------------------------------------ settings
 
+    fun isConfigured(ctx: Context): Boolean = plans(ctx).any { it.key.isNotBlank() }
+
     fun config(ctx: Context): Config {
         val pl = plans(ctx).firstOrNull() ?: return Config(Provider.GEMINI, "", "", "", false)
         return Config(pl.kind, pl.key, pl.models.firstOrNull().orEmpty(), if (pl.kind == Provider.OPENAI) pl.baseUrl else "", pl.own)

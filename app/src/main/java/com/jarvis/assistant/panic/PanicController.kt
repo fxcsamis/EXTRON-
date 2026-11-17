@@ -92,11 +92,12 @@ object PanicController {
     }
 
     fun onNonEmergencyWindowVisible(ctx: Context) {
-        if (!stateMachine.isArmed()) return
         val app = ctx.applicationContext
+        if (!isArmed(app)) return
         if (!stateMachine.isEmergencyWindowActive() || stateMachine.clearEmergencyWindowIfSettled()) {
             _emergencyActiveFlow.value = false
             DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, true)
+            DeviceOwnerManager.setKeyguardDisabledIfDeviceOwner(app, true)
             bringPanicUiToFront(app)
         }
     }
@@ -120,6 +121,7 @@ object PanicController {
             PanicPinStore.setArmedPersisted(app, false)
             _armedFlow.value = false
             DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, false)
+            DeviceOwnerManager.setKeyguardDisabledIfDeviceOwner(app, false)
             if (!lockedBoot) {
                 restoreDndSuppression(app)
                 val label = PanicPolicy.formatDurationLabel(totalDur)
@@ -134,11 +136,12 @@ object PanicController {
         Log.i(TAG, "Panic Mode restored on boot (locked=$lockedBoot, boot+${bootElapsedMs}ms, remainingMs=$remaining)")
 
         DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, true)
+        DeviceOwnerManager.setKeyguardDisabledIfDeviceOwner(app, true)
+        applyDndAndNotificationSuppression(app)
+        PanicService.start(app)
+        bringPanicUiToFront(app)
         if (!lockedBoot) {
-            applyDndAndNotificationSuppression(app)
             restoreWifiOnArmIfPossible(app)
-            PanicService.start(app)
-            bringPanicUiToFront(app)
         }
     }
 
@@ -652,6 +655,7 @@ object PanicController {
         } catch (_: Throwable) {}
         applyDndAndNotificationSuppression(app)
         DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, true)
+        DeviceOwnerManager.setKeyguardDisabledIfDeviceOwner(app, true)
         restoreWifiOnArmIfPossible(app)
         PanicService.start(app)
         bringPanicUiToFront(app)
@@ -662,6 +666,7 @@ object PanicController {
         _emergencyActiveFlow.value = false
         _armedFlow.value = false
         DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, false)
+        DeviceOwnerManager.setKeyguardDisabledIfDeviceOwner(app, false)
         restoreDndSuppression(app)
         PanicOverlayWindow.dismiss()
         PanicService.stop(app)
