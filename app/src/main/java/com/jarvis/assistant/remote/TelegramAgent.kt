@@ -203,6 +203,7 @@ object TelegramAgent {
         outcome: RemoteTaskOutcome
     ): String {
         val fallback = buildDeterministicOutcomeSummary(outcome)
+        if (!ChatLlm.isConfigured(app)) return fallback
         val prompt = buildString {
             appendLine("The user asked ARKITAK via Telegram to execute a phone task:")
             appendLine("Task: ${task.take(300)}")
@@ -244,6 +245,7 @@ object TelegramAgent {
         return when (c.name) {
             "agent", "do", "ark" -> {
                 if (c.arg.isBlank()) "Usage: agent <what ARKITAK should do>"
+                else if (!ChatLlm.isConfigured(app) && TelegramMessageClassifier.isMessagingOrSmsRequest(c.arg)) ChatLlm.UNCONFIGURED_MESSAGE
                 else routeDelegatedTask(app, token, chatId, c.arg)
             }
             "sh", "run", "cmd" -> runShell(app, c.arg, confirmed = false)
@@ -320,7 +322,7 @@ object TelegramAgent {
     }
 
     private fun noAgent(): String =
-        "The agent cannot run right now (offline mode is ON, or the Gemini API key is not set in ARKITAK). Use sh / task / chat, or fix that and try again."
+        "ARKITAK Main LLM is unavailable (offline mode is ON or the Main LLM Gemini API key is not set in ARKITAK Settings). Chat LLM cannot take over Main LLM tasks. Use sh / task / chat, or configure Main LLM and try again."
 
     /**
      * Queues or immediately starts a silent remote task in [VoiceAppState.SILENT_TASK] mode (queue cap = [MAX_SILENT_QUEUE]).

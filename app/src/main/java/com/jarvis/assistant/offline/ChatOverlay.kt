@@ -24,8 +24,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import com.jarvis.assistant.JarvisApp
-import com.jarvis.assistant.terminal.GeminiText
+import com.jarvis.assistant.chat.ChatLlm
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -219,21 +218,20 @@ object ChatOverlay {
                 addBubble("Offline mode চালু — AI উত্তর দিতে পারছে না। 'help' লিখে কমান্ড দেখুন, অথবা 'offline off' লিখুন।", false); return
             }
             if (!hasInternet()) { addBubble("ইন্টারনেট নেই। AI-এর উত্তরের জন্য ইন্টারনেট লাগে; 'help' লিখে অফলাইন কমান্ড দেখুন।", false); return }
-            val key = JarvisApp.instance.preferences.apiKey
-            if (key.isBlank()) { addBubble("Gemini API key সেট করা নেই।", false); return }
+            if (!ChatLlm.isConfigured(ctx)) { addBubble(ChatLlm.UNCONFIGURED_MESSAGE, false); return }
             val waiting = addBubble("…", false)
             history.add("user" to text)
             while (history.size > 12 || (history.isNotEmpty() && history.first().first != "user")) history.removeAt(0)
             val turns = history.toList()
             scope.launch {
-                val reply = GeminiText.chat(ctx, key, SYSTEM, turns) { msg -> waiting.post { waiting.text = "… $msg" } }
+                val reply = ChatLlm.chat(ctx, SYSTEM, turns)
                 val answer = reply.text
                 if (answer != null) {
                     history.add("model" to answer)
                     waiting.text = answer
                 } else {
                     if (history.isNotEmpty() && history.last().first == "user") history.removeAt(history.size - 1)
-                    waiting.text = "উত্তর আনা গেল না: ${reply.error ?: "অজানা সমস্যা"}"
+                    waiting.text = reply.error ?: "উত্তর আনা গেল না: অজানা সমস্যা"
                 }
                 scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
             }

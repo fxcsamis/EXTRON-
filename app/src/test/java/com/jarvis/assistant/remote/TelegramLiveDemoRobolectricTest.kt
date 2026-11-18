@@ -328,11 +328,12 @@ class TelegramLiveDemoRobolectricTest {
         ChatLlm.saveMode(ctx, "auto", "", "", "")
         assertFalse(ChatLlm.isConfigured(ctx))
 
-        for (msg in listOf("Hey", "sms on akt123456", "battery", "time")) {
+        for (msg in listOf("Hey", "sms on akt123456", "send sms to Mom hello", "battery", "time")) {
             val reply = TelegramBridge.answer(ctx, botToken, chatId, msg)
-            assertTrue(
-                "Expected explicit Chat LLM missing-key response for '$msg', got: $reply",
-                reply.contains("no API key", ignoreCase = true)
+            assertEquals(
+                "Expected exact Chat LLM unconfigured response for '$msg', got: $reply",
+                ChatLlm.UNCONFIGURED_MESSAGE,
+                reply
             )
             assertFalse("Must never invoke SMS command replies for '$msg': $reply", reply.contains("SMS", ignoreCase = true))
         }

@@ -178,13 +178,12 @@ object ChatProxy {
     }
 
     private fun start(ctx: Context, args: JSONObject): JSONObject {
+        if (!ChatLlm.isConfigured(ctx)) return fail(ChatLlm.UNCONFIGURED_MESSAGE)
         val names = splitContacts(args.optString("contacts").ifBlank { args.optString("contact") })
         if (names.isEmpty()) return fail("Who should I talk to? Give the person's name exactly as it shows on their messages.")
         if (ArkitakNotificationListenerService.instance == null) {
             return fail("Notification access is off, so I cannot see their messages. Call permission_center(action=\"request\", which=\"notification_access\").")
         }
-        val llm = ChatLlm.config(ctx)
-        if (llm.apiKey.isBlank()) return fail("The chat LLM (second brain) has no API key. Call chat_proxy(action=\"open_llm_settings\") so the user can enter one.")
         val appArg = args.optString("app").trim().lowercase(Locale.ROOT)
         val pkg = if (appArg.isEmpty()) null else (UnreadMessageStore.APP_ALIASES[appArg] ?: appArg)
         val mins = args.optInt("minutes", 60).coerceIn(5, 1440)

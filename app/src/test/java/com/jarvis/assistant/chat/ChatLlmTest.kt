@@ -12,6 +12,7 @@ class ChatLlmTest {
     @Test fun retryDelayIsReadFromJson() = assertEquals(30_000L, ChatLlm.retryDelayMs("\"retryDelay\": \"30s\""))
     @Test fun noDelayMeansZero() = assertEquals(0L, ChatLlm.retryDelayMs("quota exceeded"))
     @Test fun keyTypesAreDescribed() {
+        assert(ChatLlm.previewKey("").contains("no Main LLM fallback"))
         assert(ChatLlm.previewKey("AIzaSyXXXX").contains("Gemini"))
         assert(ChatLlm.previewKey("gsk_abc").contains("Groq"))
         assert(ChatLlm.previewKey("sk-or-v1-abc").contains("OpenRouter"))

@@ -49,15 +49,15 @@ class ChatLlmSettingsActivity : ComponentActivity() {
             setSingleLine(true)
             inputType = if (pwd) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
-        root.addView(TextView(this).apply { text = "Chat LLM (second brain)"; setTextColor(0xFFB388FF.toInt()); textSize = 22f })
+        root.addView(TextView(this).apply { text = "Chat LLM (Second LLM)"; setTextColor(0xFFB388FF.toInt()); textSize = 22f })
         root.addView(TextView(this).apply {
-            text = "This model only talks for you in the background (WhatsApp, Messenger, Instagram, Telegram, SMS, phone calls). " +
+            text = "Exclusively handles all conversations, Telegram replies, SMS & messaging tasks, and call assistant speech. " +
                 "Just paste an API key: the provider, base URL and model are chosen automatically (Gemini, Groq, OpenRouter, DeepSeek, OpenAI, xAI, Cerebras). " +
-                "Leave the key empty to reuse the main Gemini key."
+                "Chat LLM is mandatory and completely separate from ARKITAK's Main LLM (never falls back to Main LLM)."
             setTextColor(0xFFB8A8E0.toInt()); textSize = 12f; setPadding(0, dp(6), 0, dp(6))
         })
 
-        root.addView(label("API key (empty = use the main Gemini key)"))
+        root.addView(label("Chat LLM API key (required, separate from Main LLM)"))
         val key = field("paste key here", ChatLlm.savedKey(this), true).also { root.addView(it) }
         val detected = TextView(this).apply { setTextColor(0xFF9BE8B0.toInt()); textSize = 12f; setPadding(0, dp(4), 0, 0); text = ChatLlm.previewKey(key.text.toString()) }
         root.addView(detected)
@@ -115,6 +115,10 @@ class ChatLlmSettingsActivity : ComponentActivity() {
             text = "Save and test"
             setOnClickListener {
                 saveNow()
+                if (!ChatLlm.isConfigured(this@ChatLlmSettingsActivity)) {
+                    status.text = ChatLlm.UNCONFIGURED_MESSAGE
+                    return@setOnClickListener
+                }
                 status.text = "Testing..."
                 uiScope.launch { status.text = ChatLlm.test(this@ChatLlmSettingsActivity) }
             }

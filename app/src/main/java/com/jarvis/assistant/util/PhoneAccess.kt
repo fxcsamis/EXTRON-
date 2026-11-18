@@ -23,6 +23,7 @@ import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import androidx.core.app.NotificationManagerCompat
 import com.jarvis.assistant.admin.ArkitakDeviceAdminReceiver
+import com.jarvis.assistant.chat.ChatLlm
 import com.jarvis.assistant.ui.permission.PermissionRequestActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -273,6 +274,7 @@ object PhoneAccess {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ctx.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
 
     private fun sendSms(ctx: Context, args: JSONObject): JSONObject {
+        if (!ChatLlm.isConfigured(ctx)) return fail(ChatLlm.UNCONFIGURED_MESSAGE)
         if (!has(ctx, Manifest.permission.SEND_SMS)) return needs("sms", "Sending an SMS")
         val text = args.optString("message").trim()
         if (text.isEmpty()) return fail("The message is empty.")
@@ -289,6 +291,7 @@ object PhoneAccess {
     }
 
     private fun readSms(ctx: Context, args: JSONObject): JSONObject {
+        if (!ChatLlm.isConfigured(ctx)) return fail(ChatLlm.UNCONFIGURED_MESSAGE)
         if (!has(ctx, Manifest.permission.READ_SMS)) return needs("sms", "Reading SMS")
         val n = args.optInt("count", 5).coerceIn(1, 20)
         val from = args.optString("from").trim()

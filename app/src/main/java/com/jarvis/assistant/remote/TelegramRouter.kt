@@ -161,6 +161,26 @@ object TelegramMessageClassifier {
         return MessageIntent.CHAT
     }
 
+    private val MESSAGING_OR_SMS_REQUEST = Regex(
+        "^(?:send\\s+(?:an?\\s+)?(?:sms|text|message|msg|whatsapp)|text\\s+\\S+|message\\s+\\S+|dm\\s+\\S+|" +
+            "read\\s+(?:my\\s+)?(?:sms|texts?|messages?|unread)|check\\s+(?:my\\s+)?(?:sms|messages?|unread|messenger)|" +
+            "reply\\s+to\\s+\\S+|sms\\b)|" +
+            "\\b(?:send\\s+(?:an?\\s+)?(?:sms|text|message)\\s+to|send\\s+\\S+\\s+(?:an?\\s+)?(?:sms|text|message)|" +
+            "whatsapp\\s+(?:message|msg)|(?:sms|msg|message)\\s+(?:koro|pathao|dekho))\\b|" +
+            "মেসেজ\\s*পাঠাও|এসএমএস"
+    )
+
+    /**
+     * Returns true when [rawText] asks for SMS sending/reading or messaging/chat-platform tasks
+     * (which belong exclusively to Chat LLM under the strict two-LLM separation).
+     */
+    fun isMessagingOrSmsRequest(rawText: String): Boolean {
+        val norm = normalize(rawText)
+        if (norm.isEmpty()) return false
+        val body = stripPolitePrefixes(norm)
+        return MESSAGING_OR_SMS_REQUEST.containsMatchIn(norm) || MESSAGING_OR_SMS_REQUEST.containsMatchIn(body)
+    }
+
     private fun normalize(raw: String): String {
         var t = raw.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
         if (t.startsWith("/")) {

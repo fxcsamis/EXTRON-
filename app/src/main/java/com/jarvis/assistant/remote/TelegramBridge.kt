@@ -666,7 +666,13 @@ object TelegramBridge {
         // 1. Explicit remote commands (agent, sh, task, stop, status, shot, chat, panic, disarm, offline, chats ...)
         TelegramAgent.handle(app, token, chatId, command)?.let { return it }
 
-        // 2. Classify FIRST (before any OfflineMode.isOffline check!): plain chat vs phone/device task.
+        // 2. Messaging / SMS requests belong exclusively to Chat LLM. If Chat LLM is unconfigured,
+        // refuse immediately with the exact message (no Main LLM fallback, no SMS connection fallback).
+        if (!ChatLlm.isConfigured(app) && TelegramMessageClassifier.isMessagingOrSmsRequest(command)) {
+            return ChatLlm.UNCONFIGURED_MESSAGE
+        }
+
+        // 3. Classify FIRST (before any OfflineMode.isOffline check!): plain chat vs phone/device task.
         // Note: Telegram never falls back to OfflineCommands or SMS.
         if (intentClassifier(command) == MessageIntent.CHAT) {
             // Plain conversation ALWAYS goes directly to ChatLlm; NEVER hits OfflineMode or TelegramAgent.
@@ -750,7 +756,9 @@ object TelegramBridge {
             TelegramRouter.redactBotToken(text)
         } else {
             synchronized(history) { if (history.isNotEmpty() && history.last().first == "user") history.removeAt(history.size - 1) }
-            "Could not get an AI answer: ${TelegramRouter.redactBotToken(r.error ?: "unknown problem")}"
+            val err = r.error ?: "unknown problem"
+            if (err == ChatLlm.UNCONFIGURED_MESSAGE) ChatLlm.UNCONFIGURED_MESSAGE
+            else "Could not get an AI answer: ${TelegramRouter.redactBotToken(err)}"
         }
     }
 

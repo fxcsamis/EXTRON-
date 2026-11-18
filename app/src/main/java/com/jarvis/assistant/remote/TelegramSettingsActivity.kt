@@ -1,5 +1,6 @@
 package com.jarvis.assistant.remote
 
+import android.content.Intent
 import android.os.Bundle
 import android.text.InputType
 import android.widget.Button
@@ -10,6 +11,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import com.jarvis.assistant.chat.ChatLlm
+import com.jarvis.assistant.chat.ChatLlmSettingsActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,10 +22,16 @@ import kotlinx.coroutines.launch
 /** Screen where the user types the Telegram bot token and chat id themselves. */
 class TelegramSettingsActivity : ComponentActivity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var chatLlmStatus: TextView? = null
 
     override fun onDestroy() {
         uiScope.cancel()
         super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        chatLlmStatus?.text = ChatLlm.describe(this)
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -51,6 +60,16 @@ class TelegramSettingsActivity : ComponentActivity() {
             setTextColor(0xFFE9DBFF.toInt()); textSize = 13f; setPadding(0, dp(12), 0, dp(4))
             text = TelegramBridge.statusText(this@TelegramSettingsActivity)
         }.also { root.addView(it) }
+        chatLlmStatus = TextView(this).apply {
+            setTextColor(0xFFB8A8E0.toInt()); textSize = 12f; setPadding(0, dp(8), 0, dp(4))
+            text = ChatLlm.describe(this@TelegramSettingsActivity)
+        }.also { root.addView(it) }
+        root.addView(Button(this).apply {
+            text = "Configure Chat LLM (Second LLM)"
+            setOnClickListener {
+                startActivity(Intent(this@TelegramSettingsActivity, ChatLlmSettingsActivity::class.java))
+            }
+        })
         root.addView(Button(this).apply {
             text = "Test connection"
             setOnClickListener {

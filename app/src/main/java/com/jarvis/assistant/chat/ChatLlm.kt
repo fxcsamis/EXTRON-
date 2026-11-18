@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.jarvis.assistant.data.preferences.AppPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -26,12 +25,7 @@ import java.util.concurrent.TimeUnit
  * KEY-ONLY SETUP: the owner pastes just an API key. The provider, base URL and model are chosen automatically:
  *   AIza...   -> Gemini            gsk_...  -> Groq          sk-or-... -> OpenRouter
  *   xai-...   -> xAI               csk-...  -> Cerebras      sk-proj-... -> OpenAI      sk-<32 hex> -> DeepSeek
- * Model / base URL are optional "advanced" overrides. An empty key reuses the main Gemini key.
- *
- * WHY THE OLD VERSION SAID "HTTP 429" WHILE THE MAIN BRAIN WORKED: the main brain uses the Gemini LIVE model, the chat LLM
- * uses generateContent on gemini-2.5-flash. Google counts quota per model, so one can be empty while the other is fine.
- * Now a 429 moves on to the next model at once (each model has its own quota), exhausted models are remembered for a while,
- * the last model that worked is tried first, and the main Gemini key is a last resort.
+ * Model / base URL are optional "advanced" overrides. Chat LLM MUST have its own key and NEVER falls back to Main LLM.
  */
 object ChatLlm {
 
@@ -42,6 +36,8 @@ object ChatLlm {
     data class TelegramChatOutcome(val text: String?, val delegatedTask: String?, val error: String?)
 
     const val TOOL_DELEGATE_TO_ARKITAK = "delegate_to_arkitak"
+    const val UNCONFIGURED_MESSAGE =
+        "Chat LLM is not configured. Please set up your Chat LLM first. I cannot handle Chat LLM responsibilities using my Main LLM."
     private const val TAG = "ChatLlm"
     private const val FILE = "arkitak_chat_llm"
     private const val K_PROVIDER = "provider"      // "auto" (default) | "gemini" | "openai"
@@ -100,8 +96,6 @@ object ChatLlm {
 
     // ------------------------------------------------------------------ auto detection
 
-    private fun mainKey(ctx: Context): String = try { AppPreferences(ctx.applicationContext).apiKey.trim() } catch (_: Exception) { "" }
-
     private fun isHex32(s: String) = s.length == 32 && s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
     /** Which provider(s) a key belongs to, most likely first. Empty = not recognised. */
@@ -131,11 +125,11 @@ object ChatLlm {
         val p = prefs(ctx)
         val mode = p.getString(K_PROVIDER, "auto").orEmpty()
         val own = p.getString(K_KEY, "").orEmpty().trim()
+        if (own.isEmpty()) return emptyList()
         val model = p.getString(K_MODEL, "").orEmpty().trim()
         val base = p.getString(K_BASE, "").orEmpty().trim().trimEnd('/')
-        val main = mainKey(ctx)
         val out = ArrayList<Plan>()
-        fun gemini(key: String, isOwn: Boolean) = Plan(Provider.GEMINI, "Gemini", key, GEMINI_BASE, geminiModels(if (isOwn) model else ""), isOwn)
+        fun gemini(key: String) = Plan(Provider.GEMINI, "Gemini", key, GEMINI_BASE, geminiModels(model), true)
         fun openAi(pr: Preset?, key: String): Plan {
             val b = base.ifEmpty { pr?.baseUrl.orEmpty() }
             val models = LinkedHashSet<String>()
@@ -143,12 +137,8 @@ object ChatLlm {
             if (pr != null && base.isEmpty()) models.addAll(pr.models)
             return Plan(Provider.OPENAI, pr?.name ?: "OpenAI-compatible", key, b, models.toList(), true)
         }
-        if (own.isEmpty()) {
-            if (main.isNotEmpty()) out.add(gemini(main, false))
-            return out
-        }
         when (mode) {
-            "gemini" -> out.add(gemini(own, true))
+            "gemini" -> out.add(gemini(own))
             "openai" -> {
                 val pr = detect(own).filterIsInstance<Preset>().firstOrNull()
                 out.add(openAi(pr, own))
@@ -156,22 +146,20 @@ object ChatLlm {
             else -> { // auto
                 val d = detect(own)
                 if (d.isEmpty()) {
-                    if (base.isNotEmpty()) out.add(openAi(null, own)) else out.add(gemini(own, true))
+                    if (base.isNotEmpty()) out.add(openAi(null, own)) else out.add(gemini(own))
                 } else {
                     for (x in d) {
-                        if (x == Provider.GEMINI) out.add(gemini(own, true)) else if (x is Preset) out.add(openAi(x, own))
+                        if (x == Provider.GEMINI) out.add(gemini(own)) else if (x is Preset) out.add(openAi(x, own))
                     }
                 }
             }
         }
-        // last resort: the main Gemini key (its generateContent quota is a different bucket from the Live one)
-        if (main.isNotEmpty() && main != own) out.add(gemini(main, false))
         return out
     }
 
     // ------------------------------------------------------------------ settings
 
-    fun isConfigured(ctx: Context): Boolean = plans(ctx).any { it.key.isNotBlank() }
+    fun isConfigured(ctx: Context): Boolean = savedKey(ctx).isNotBlank() && plans(ctx).any { it.key.isNotBlank() }
 
     fun config(ctx: Context): Config {
         val pl = plans(ctx).firstOrNull() ?: return Config(Provider.GEMINI, "", "", "", false)
@@ -203,7 +191,7 @@ object ChatLlm {
     /** What a typed key will be treated as (for the settings screen). The key itself is never shown. */
     fun previewKey(key: String): String {
         val k = key.trim()
-        if (k.isEmpty()) return "No key: the main Gemini key is used."
+        if (k.isEmpty()) return "No API key set. Chat LLM requires its own dedicated API key (no Main LLM fallback)."
         val d = detect(k)
         if (d.isEmpty()) return "Key type not recognised: open Advanced and add the base URL and model (or it is tried as Gemini)."
         val first = d.first()
@@ -213,11 +201,10 @@ object ChatLlm {
 
     fun describe(ctx: Context): String {
         val pl = plans(ctx).firstOrNull()
-        if (pl == null || pl.key.isBlank()) return "Chat LLM (LLM #2): NOT READY - no API key. Open the chat LLM settings and enter one."
+        if (pl == null || pl.key.isBlank()) return UNCONFIGURED_MESSAGE
         val where = if (pl.kind == Provider.OPENAI) "${pl.label} (${pl.baseUrl.ifBlank { "no base URL!" }})" else "Gemini"
-        val keyInfo = if (pl.own) "its own key" else "the main Gemini key (no separate key saved)"
         val last = prefs(ctx).getString(K_LAST_OK, "").orEmpty()
-        return "Chat LLM (LLM #2): $where, model ${pl.models.firstOrNull() ?: "(auto)"}, using $keyInfo." + if (last.isNotEmpty()) " Last worked: $last." else ""
+        return "Chat LLM (LLM #2): $where, model ${pl.models.firstOrNull() ?: "(auto)"}, using its own dedicated key." + if (last.isNotEmpty()) " Last worked: $last." else ""
     }
 
     // ------------------------------------------------------------------ chat
@@ -226,7 +213,7 @@ object ChatLlm {
     suspend fun chat(ctx: Context, system: String, turns: List<Pair<String, String>>, json: Boolean = false): Reply =
         withContext(Dispatchers.IO) {
             val list = plans(ctx)
-            if (list.isEmpty() || list.all { it.key.isBlank() }) return@withContext Reply(null, "The chat LLM has no API key.")
+            if (list.isEmpty() || list.all { it.key.isBlank() }) return@withContext Reply(null, UNCONFIGURED_MESSAGE)
             try {
                 runPlans(ctx, list) { pl ->
                     when (pl.kind) {
@@ -248,7 +235,7 @@ object ChatLlm {
         withContext(Dispatchers.IO) {
             val list = plans(ctx)
             if (list.isEmpty() || list.all { it.key.isBlank() }) {
-                return@withContext TelegramChatOutcome(null, null, "The chat LLM has no API key.")
+                return@withContext TelegramChatOutcome(null, null, UNCONFIGURED_MESSAGE)
             }
             try {
                 var firstFail: TelegramChatOutcome? = null
@@ -275,15 +262,14 @@ object ChatLlm {
 
     /**
      * Like [chat], but the last user turn is SPEECH (16 kHz mono PCM): one request gives the transcript and the answer
-     * (phone-call assistant). Needs Gemini: if the chat LLM is another provider, the main Gemini key is used for the audio.
+     * (phone-call assistant). Uses Chat LLM's Gemini key strictly (never falls back to Main LLM).
      */
     suspend fun chatAudio(ctx: Context, system: String, turns: List<Pair<String, String>>, pcm: ByteArray, json: Boolean = true): Reply =
         withContext(Dispatchers.IO) {
             val all = plans(ctx)
+            if (all.isEmpty() || all.all { it.key.isBlank() }) return@withContext Reply(null, UNCONFIGURED_MESSAGE)
             val geminiPlans = ArrayList(all.filter { it.kind == Provider.GEMINI && it.key.isNotBlank() })
-            val main = mainKey(ctx)
-            if (geminiPlans.isEmpty() && main.isNotEmpty()) geminiPlans.add(Plan(Provider.GEMINI, "Gemini", main, GEMINI_BASE, GEMINI_MODELS, false))
-            if (geminiPlans.isEmpty()) return@withContext Reply(null, "Phone calls need a Gemini key (it must understand speech). Add one in the chat LLM settings or the main API settings.")
+            if (geminiPlans.isEmpty()) return@withContext Reply(null, "Phone calls need a Gemini key configured in Chat LLM (speech understanding requires Chat LLM's Gemini key; Main LLM cannot be used).")
             try {
                 val wav = com.jarvis.assistant.call.CallAudio.pcmToWav(pcm)
                 val b64 = android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)
@@ -293,20 +279,19 @@ object ChatLlm {
             }
         }
 
-    /** True when some Gemini key (chat LLM or main) is available: needed for call audio and the natural voice. */
-    fun hasGeminiKey(ctx: Context): Boolean = plans(ctx).any { it.kind == Provider.GEMINI && it.key.isNotBlank() } || mainKey(ctx).isNotEmpty()
+    /** True when Chat LLM itself has a Gemini key configured (no Main LLM fallback). */
+    fun hasGeminiKey(ctx: Context): Boolean = plans(ctx).any { it.kind == Provider.GEMINI && it.key.isNotBlank() }
 
     private val ttsHttp by lazy { http.newBuilder().callTimeout(14, TimeUnit.SECONDS).readTimeout(13, TimeUnit.SECONDS).build() }
     private val TTS_MODELS = listOf("gemini-2.5-flash-preview-tts")
 
     /**
-     * Natural speech (24 kHz mono 16-bit PCM) from Gemini text-to-speech, in the language of the text (Bangla, Hindi, English).
-     * Returns null when it is not possible right now; the caller then falls back to the phone's own voice.
+     * Natural speech (24 kHz mono 16-bit PCM) from Gemini text-to-speech using Chat LLM's Gemini key strictly.
+     * Returns null when not available; the caller then falls back to the phone's own TTS voice.
      */
     suspend fun speechPcm(ctx: Context, text: String, voice: String = "Kore"): ByteArray? = withContext(Dispatchers.IO) {
         val keys = LinkedHashSet<String>()
         plans(ctx).filter { it.kind == Provider.GEMINI && it.key.isNotBlank() }.forEach { keys.add(it.key) }
-        mainKey(ctx).takeIf { it.isNotEmpty() }?.let { keys.add(it) }
         for (key in keys) {
             for (model in TTS_MODELS) {
                 if (isCool(key, "tts:$model")) continue

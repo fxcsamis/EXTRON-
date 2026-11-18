@@ -1050,14 +1050,14 @@ class JarvisConversationService : Service() {
         val apiKey = preferences.apiKey.trim()
         if (apiKey.isBlank()) {
             _liveError.value = JarvisLiveError(
-                title = "API KEY MISSING",
-                message = "No Gemini API Key configured. Please enter your API Key in Settings to activate ARKITAK.",
+                title = "MAIN LLM API KEY MISSING",
+                message = "No Main LLM Gemini API Key configured. Please enter ARKITAK's Main LLM API Key in Settings (Chat LLM cannot replace Main LLM).",
                 errorCode = "API_KEY_MISSING",
                 actionText = "OPEN SETTINGS"
             )
-            serviceScope.launch { _events.emit("Please configure your Gemini API Key in Settings first.") }
+            serviceScope.launch { _events.emit("Please configure ARKITAK's Main LLM Gemini API Key in Settings first.") }
             if (silentTask) {
-                finishSilentRemoteTask(false, "No Gemini API key is configured in ARKITAK Settings.")
+                finishSilentRemoteTask(false, "ARKITAK Main LLM Gemini API key is not configured in Settings. Chat LLM cannot replace Main LLM tasks.")
             } else {
                 fullStop()
             }
@@ -2520,6 +2520,12 @@ class JarvisConversationService : Service() {
                     }
 
                     "send_whatsapp_message" -> {
+                        if (!com.jarvis.assistant.chat.ChatLlm.isConfigured(this@JarvisConversationService)) {
+                            result.put("sent", false)
+                            result.put("success", false)
+                            result.put("status", "Chat LLM Not Configured")
+                            result.put("message", com.jarvis.assistant.chat.ChatLlm.UNCONFIGURED_MESSAGE)
+                        } else {
                         val recipient = args.optString("recipient_name", "").trim()
                         val message = args.optString("message", "").trim()
                         val appNumber = if (args.has("app_number")) args.optInt("app_number", 1) else null
@@ -2575,6 +2581,7 @@ class JarvisConversationService : Service() {
                                 result.put("status", "Failed")
                                 result.put("message", "Not sent: ${waResult.reason}")
                             }
+                        }
                         }
                     }
 
@@ -2755,7 +2762,10 @@ class JarvisConversationService : Service() {
                     }
 
                     "read_unread_messages" -> {
-                        if (!com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService.isEnabled(this@JarvisConversationService)) {
+                        if (!com.jarvis.assistant.chat.ChatLlm.isConfigured(this@JarvisConversationService)) {
+                            result.put("success", false)
+                            result.put("message", com.jarvis.assistant.chat.ChatLlm.UNCONFIGURED_MESSAGE)
+                        } else if (!com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService.isEnabled(this@JarvisConversationService)) {
                             result.put("success", false)
                             result.put("message", "Notification access is not turned on for ARKITAK yet. Tell the user to turn it on once (Settings -> ARKITAK Terminal -> Notification access), then try again.")
                         } else {
@@ -2804,14 +2814,19 @@ class JarvisConversationService : Service() {
                     }
 
                     "check_messenger_unread" -> {
-                        val r = com.jarvis.assistant.automation.social.SocialAppScanner.scanMessengerUnread(this@JarvisConversationService)
-                        result.put("success", r.success)
-                        result.put("message", r.message)
-                        result.put("rows", org.json.JSONArray(r.rows))
-                        withContext(Dispatchers.Main) {
-                            com.jarvis.assistant.util.FeatureHealth.showOutcome(
-                                this@JarvisConversationService, "MESSENGER: UNREAD", r.success, r.message, r.rows, r.fix
-                            )
+                        if (!com.jarvis.assistant.chat.ChatLlm.isConfigured(this@JarvisConversationService)) {
+                            result.put("success", false)
+                            result.put("message", com.jarvis.assistant.chat.ChatLlm.UNCONFIGURED_MESSAGE)
+                        } else {
+                            val r = com.jarvis.assistant.automation.social.SocialAppScanner.scanMessengerUnread(this@JarvisConversationService)
+                            result.put("success", r.success)
+                            result.put("message", r.message)
+                            result.put("rows", org.json.JSONArray(r.rows))
+                            withContext(Dispatchers.Main) {
+                                com.jarvis.assistant.util.FeatureHealth.showOutcome(
+                                    this@JarvisConversationService, "MESSENGER: UNREAD", r.success, r.message, r.rows, r.fix
+                                )
+                            }
                         }
                     }
 
@@ -3296,8 +3311,14 @@ class JarvisConversationService : Service() {
                     }
 
                     "chat_proxy" -> {
-                        val r = com.jarvis.assistant.longmem.ChatProxy.handleTool(applicationContext, args)
-                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                        val act = args.optString("action", "status").lowercase()
+                        if (act == "start" && !com.jarvis.assistant.chat.ChatLlm.isConfigured(applicationContext)) {
+                            result.put("success", false)
+                            result.put("message", com.jarvis.assistant.chat.ChatLlm.UNCONFIGURED_MESSAGE)
+                        } else {
+                            val r = com.jarvis.assistant.longmem.ChatProxy.handleTool(applicationContext, args)
+                            r.keys().forEach { k -> result.put(k, r.get(k)) }
+                        }
                     }
 
                     "public_api" -> {
