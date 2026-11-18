@@ -19,7 +19,9 @@ data class VoiceMatchResult(
     /** How many audio windows were scored (1 = the whole utterance only). */
     val windows: Int = 1,
     /** The speaker vector of the whole utterance (used to teach the owner profile). */
-    val vector: FloatArray? = null
+    val vector: FloatArray? = null,
+    val spoofRejected: Boolean = false,
+    val spoofMessage: String? = null
 )
 
 object OwnerVoiceManager {
@@ -259,11 +261,54 @@ object OwnerVoiceManager {
      * and the audio is long enough, up to 3 two-second windows are scored too and the median is used. This rescues the
      * owner in noise and still keeps strangers out, without slowing down the normal case.
      */
-    fun verifySpeakerAudio(pcmAudio: ByteArray, prefs: AppPreferences, wake: Boolean = false): VoiceMatchResult {
+    fun verifySpeakerAudio(
+        pcmAudio: ByteArray,
+        prefs: AppPreferences,
+        wake: Boolean = false,
+        ctx: android.content.Context? = null
+    ): VoiceMatchResult {
+        if (ctx != null && com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(ctx)) {
+            val health = com.jarvis.assistant.audio.auth.SdCardStateMonitor.checkStorageHealth(ctx, prefs, triggeredByRemovalEvent = false)
+            if (health != com.jarvis.assistant.audio.auth.VoiceStorageHealth.ACTIVE_VERIFIED) {
+                return VoiceMatchResult(
+                    isMatch = false,
+                    distance = 1.0f,
+                    similarityPercent = 0,
+                    threshold = effectiveThreshold(prefs),
+                    hasExtractedVector = false,
+                    verdict = VoiceVerdict.UNKNOWN,
+                    spoofRejected = false,
+                    spoofMessage = com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+                )
+            }
+        }
         if (!prefs.isOwnerVoiceEnabled || !prefs.hasOwnerVoiceProfile()) {
             return VoiceMatchResult(true, 0.0f, 100, prefs.ownerVoiceThreshold, verdict = VoiceVerdict.OWNER)
         }
         val whole = extractSpeakerVector(pcmAudio)
+        if (!wake && pcmAudio.size >= 6400) {
+            val spoof = com.jarvis.assistant.audio.auth.VoiceAntiSpoofingEngine.analyzeLiveAudio(pcmAudio, whole, recordHistory = true)
+            if (!spoof.passed) {
+                if (ctx != null) {
+                    com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.notify(
+                        ctx,
+                        com.jarvis.assistant.audio.auth.VoiceSecurityEvent.SUSPICIOUS_OR_REPLAY_DETECTED,
+                        spoof.message
+                    )
+                }
+                return VoiceMatchResult(
+                    isMatch = false,
+                    distance = 1.0f,
+                    similarityPercent = 0,
+                    threshold = effectiveThreshold(prefs),
+                    hasExtractedVector = whole != null,
+                    verdict = VoiceVerdict.UNKNOWN,
+                    vector = whole,
+                    spoofRejected = true,
+                    spoofMessage = spoof.message
+                )
+            }
+        }
         var result: VoiceMatchResult = if (whole != null) {
             verifySpeakerVector(whole, prefs, wake)
         } else {
@@ -296,32 +341,85 @@ object OwnerVoiceManager {
         return result
     }
 
-    // ---------------------------------------------------------------- learning the owner's voice over time
+    const val SENSITIVE_ANCHOR_MAX_DISTANCE = 0.68f
+    const val MAX_DRIFT_FROM_ANCHOR = 0.58f
 
     /**
-     * After a very confident match the new sample is added to the profile (the oldest "learned" sample is replaced once
-     * 16 are stored; the original enrolment samples are never replaced). The profile follows the owner's voice
-     * (cold, tired, new phone, new microphone) and strangers cannot teach it: only distances well inside the
-     * threshold are used, at most once per 30 seconds.
+     * After a very confident, liveness-verified match the new sample is added to the rolling learned slots
+     * (total <= 16; the original enrollment samples and immutable anchorEmbedding are NEVER overwritten).
+     * Drift adaptation is rate-limited, gated behind strict distance (< 0.72 * threshold), and blocked if
+     * updating would shift adaptedEmbedding beyond [MAX_DRIFT_FROM_ANCHOR] from the original anchor.
      */
-    fun adaptIfConfident(prefs: AppPreferences, vector: FloatArray, distance: Float, threshold: Float) {
+    fun adaptIfConfident(
+        prefs: AppPreferences,
+        vector: FloatArray,
+        distance: Float,
+        threshold: Float,
+        ctx: android.content.Context? = null,
+        spoofCheckedPassed: Boolean = true
+    ): Boolean {
+        if (!spoofCheckedPassed) return false
         val now = System.currentTimeMillis()
-        if (distance > threshold * 0.75f || now - lastAdaptAt < 30_000L) return
+        if (distance > threshold * 0.72f || now - lastAdaptAt < 30_000L) return false
         synchronized(this) {
+            if (ctx != null && com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(ctx)) {
+                val vault = com.jarvis.assistant.audio.auth.VoiceCryptoStore.loadVerifiedVault(ctx) ?: return false
+                val owner = vault.primaryOwner ?: return false
+                val anchorDist = calculateCosineDistance(vector, owner.anchorEmbedding)
+                if (anchorDist > MAX_DRIFT_FROM_ANCHOR) {
+                    Log.w(TAG, "Blocked drift adaptation: sample exceeds anchor bound (dist=$anchorDist)")
+                    return false
+                }
+                val learned = owner.learnedSamples.toMutableList()
+                val maxLearned = (MAX_SAMPLES - owner.enrolledSamples.size).coerceAtLeast(1)
+                if (learned.size < maxLearned) {
+                    learned.add(vector)
+                } else {
+                    val slot = (adaptCursor++ % maxLearned)
+                    learned[slot] = vector
+                }
+                val combined = owner.enrolledSamples + learned
+                val newAdapted = averageVectors(combined) ?: return false
+                if (calculateCosineDistance(newAdapted, owner.anchorEmbedding) > MAX_DRIFT_FROM_ANCHOR) {
+                    Log.w(TAG, "Blocked drift adaptation: new centroid would exceed anchor bound")
+                    return false
+                }
+                val updatedOwner = owner.copy(
+                    adaptedEmbedding = newAdapted,
+                    learnedSamples = learned,
+                    driftCount = owner.driftCount + 1,
+                    updatedAt = now
+                )
+                com.jarvis.assistant.audio.auth.VoiceCryptoStore.saveVault(
+                    ctx,
+                    vault.copy(primaryOwner = updatedOwner),
+                    prefs,
+                    autoRegisterMountedSd = false
+                )
+                lastAdaptAt = now
+                return true
+            }
+
+            // Legacy pre-vault fallback (keeps original enrolled prefix untouched)
             val samples = prefs.getOwnerVoiceSamples().toMutableList()
-            if (samples.isEmpty()) return
+            if (samples.isEmpty()) return false
             val enrolled = prefs.ownerVoiceEnrollCount.takeIf { it > 0 } ?: samples.size
+            val enrolledAnchor = averageVectors(samples.take(enrolled))
+            if (enrolledAnchor != null && calculateCosineDistance(vector, enrolledAnchor) > MAX_DRIFT_FROM_ANCHOR) {
+                return false
+            }
             if (samples.size < MAX_SAMPLES) {
                 samples.add(vector)
             } else {
                 val slots = (MAX_SAMPLES - enrolled).coerceAtLeast(1)
                 val slot = enrolled + (adaptCursor++ % slots)
-                if (slot >= samples.size) return
+                if (slot >= samples.size) return false
                 samples[slot] = vector
             }
-            val master = averageVectors(samples) ?: return
+            val master = averageVectors(samples) ?: return false
             prefs.saveAdaptedOwnerVoice(master, samples)
             lastAdaptAt = now
+            return true
         }
     }
 }

@@ -275,6 +275,11 @@ class BootReceiver : BroadcastReceiver() {
         try { com.jarvis.assistant.JarvisApp.instance.ensureInit() } catch (e: Throwable) { com.jarvis.assistant.util.Swallow.log("BootReceiver", e) }
         Thread {
             try { com.jarvis.assistant.data.memory.DeviceKnowledgeStore.reconcileDeltas(context.applicationContext) } catch (_: Throwable) {}
+            try {
+                val appPrefs = com.jarvis.assistant.JarvisApp.instance.preferences
+                com.jarvis.assistant.audio.auth.VoiceCryptoStore.initializeOnStartup(context.applicationContext, appPrefs)
+                com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingActive(context.applicationContext)
+            } catch (_: Throwable) {}
         }.start()
         com.jarvis.assistant.panic.PanicController.restoreOnBoot(context, lockedBoot = false)
         com.jarvis.assistant.thermal.ThermalGuard.ensureScheduled(context)

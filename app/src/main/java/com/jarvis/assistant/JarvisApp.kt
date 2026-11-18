@@ -168,6 +168,10 @@ class JarvisApp : Application() {
         )
 
         VoskModelManager.init(this, CoroutineScope(Dispatchers.Default))
+        try {
+            com.jarvis.assistant.audio.auth.VoiceCryptoStore.initializeOnStartup(this, preferences)
+            com.jarvis.assistant.audio.auth.SdCardStateMonitor.registerRuntimeMonitor(this)
+        } catch (_: Throwable) {}
 
         // Telegram remote: starts the message listener when the remote is linked and ON (no-op otherwise).
         appScope.launch(Dispatchers.IO) { com.jarvis.assistant.remote.TelegramRemoteService.ensure(this@JarvisApp) }

@@ -1119,6 +1119,25 @@ class GeminiLiveWebSocket(
                         })
 
 
+                        // 22. voice_auth_status (training control & status; NEVER reset or disable Voice Lock)
+                        put(JSONObject().apply {
+                            put("name", "voice_auth_status")
+                            put("description", "Starts/completes/cancels Owner Voice Training mode or inspects Voice Lock & SD card storage status. NEVER resets or disables an active Voice Lock (that is strictly Settings + device PIN/biometric only).")
+                            put("parameters", JSONObject().apply {
+                                put("type", "OBJECT")
+                                put("properties", JSONObject().apply {
+                                    put("action", JSONObject().apply {
+                                        put("type", "STRING")
+                                        put("enum", JSONArray().apply {
+                                            put("status"); put("start_training"); put("complete_training"); put("cancel_training")
+                                        })
+                                        put("description", "Use 'start_training' for 'Voice training on', 'complete_training' for 'Voice training done'/'Lock my voice in', 'cancel_training' to abort training, or 'status' to check Voice Lock and SD backup state.")
+                                    })
+                                })
+                                put("required", JSONArray().put("action"))
+                            })
+                        })
+
                     })
                 }))
             })

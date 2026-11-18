@@ -663,6 +663,11 @@ object TelegramBridge {
         // 0. Resolve explicit YES/NO ONLY when a real agent task is awaiting offline-mode confirmation.
         tryResolvePendingOfflineReply(app, token, chatId, command)?.let { return it }
 
+        // 0b. Voice Lock reset is NEVER allowed via voice or chat commands (Settings + OS auth only).
+        if (com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isForbiddenResetCommand(command)) {
+            return "Voice Lock cannot be reset or disabled through chat or voice commands. Open ARKITAK Settings on the device and authenticate with your PIN, pattern, password, or biometrics."
+        }
+
         // 1. Explicit remote commands (agent, sh, task, stop, status, shot, chat, panic, disarm, offline, chats ...)
         TelegramAgent.handle(app, token, chatId, command)?.let { return it }
 

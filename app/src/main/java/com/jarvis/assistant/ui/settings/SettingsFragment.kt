@@ -26,6 +26,19 @@ class SettingsFragment : Fragment() {
     private var _binding: FragmentSettingsBinding? = null
     private val binding get() = _binding!!
     private val preferences by lazy { JarvisApp.instance.preferences }
+    private var pendingNativeAuthCallback: ((Boolean, String) -> Unit)? = null
+
+    private val keyguardAuthLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = pendingNativeAuthCallback
+        pendingNativeAuthCallback = null
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            cb?.invoke(true, "Device credential verified.")
+        } else {
+            cb?.invoke(false, "Authentication cancelled.")
+        }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -69,12 +82,28 @@ class SettingsFragment : Fragment() {
         binding.tvProfileSubtitle.text = "ARKITAK OPERATOR • PRIMARY USER"
 
         // Owner Voice Profile Status
+        val ctx = requireContext()
+        val lockExpected = com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(ctx)
+        val voiceHealth = com.jarvis.assistant.audio.auth.SdCardStateMonitor.checkStorageHealth(ctx, preferences, triggeredByRemovalEvent = false)
         val hasVoiceProfile = preferences.hasOwnerVoiceProfile()
-        if (hasVoiceProfile) {
+        val registeredCardCount = com.jarvis.assistant.audio.auth.VoiceCryptoStore.getRegisteredCards(ctx).size
+
+        if (lockExpected && voiceHealth != com.jarvis.assistant.audio.auth.VoiceStorageHealth.ACTIVE_VERIFIED) {
+            binding.tvOwnerVoiceBadge.text = "INACTIVE"
+            binding.tvOwnerVoiceBadge.setTextColor(Color.parseColor("#EF4444"))
+            binding.tvOwnerVoiceBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
+            binding.tvOwnerVoiceSubtitle.text = com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+
+            binding.tvProfileVoiceStatus.text = "SD UNAVAILABLE"
+            binding.tvProfileVoiceStatus.setTextColor(Color.parseColor("#EF4444"))
+            binding.chipProfileVoiceStatus.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
+            binding.ivProfileVoiceBadgeIcon.setImageResource(R.drawable.ic_settings_owner_voice)
+            binding.ivProfileVoiceBadgeIcon.imageTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#EF4444"))
+        } else if (hasVoiceProfile) {
             binding.tvOwnerVoiceBadge.text = "ACTIVE"
             binding.tvOwnerVoiceBadge.setTextColor(Color.parseColor("#10B981"))
             binding.tvOwnerVoiceBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge_green)
-            binding.tvOwnerVoiceSubtitle.text = "Voice Profile Active • Only you can speak"
+            binding.tvOwnerVoiceSubtitle.text = "Voice Lock Active • $registeredCardCount/3 SD backup(s) • Anti-spoof ON"
 
             binding.tvProfileVoiceStatus.text = "VOICE ENROLLED"
             binding.tvProfileVoiceStatus.setTextColor(Color.parseColor("#10B981"))
@@ -83,17 +112,23 @@ class SettingsFragment : Fragment() {
             binding.ivProfileVoiceBadgeIcon.imageTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#10B981"))
         } else {
             binding.tvOwnerVoiceBadge.text = "SETUP"
-            binding.tvOwnerVoiceBadge.setTextColor(ContextCompat.getColor(requireContext(), R.color.accent_sapphire))
+            binding.tvOwnerVoiceBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_sapphire))
             binding.tvOwnerVoiceBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
-            binding.tvOwnerVoiceSubtitle.text = "Not enrolled • Tap to record voice profile"
+            binding.tvOwnerVoiceSubtitle.text = "Not enrolled • Tap or say \"Voice training on\""
 
             binding.tvProfileVoiceStatus.text = "ENROLL VOICE"
-            binding.tvProfileVoiceStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.accent_sapphire))
+            binding.tvProfileVoiceStatus.setTextColor(ContextCompat.getColor(ctx, R.color.accent_sapphire))
             binding.chipProfileVoiceStatus.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
             binding.ivProfileVoiceBadgeIcon.setImageResource(R.drawable.ic_settings_owner_voice)
             binding.ivProfileVoiceBadgeIcon.imageTintList = android.content.res.ColorStateList.valueOf(
-                ContextCompat.getColor(requireContext(), R.color.accent_sapphire)
+                ContextCompat.getColor(ctx, R.color.accent_sapphire)
             )
+        }
+
+        binding.tvResetVoiceLockSubtitle.text = if (lockExpected || hasVoiceProfile) {
+            "Active ($registeredCardCount/3 SD cards) • Requires device PIN, pattern, or biometric"
+        } else {
+            "No active Voice Lock • Settings PIN/biometric reset only"
         }
 
         // Language
@@ -152,6 +187,10 @@ class SettingsFragment : Fragment() {
         // Section 1: AI & Voice Intelligence
         binding.rowOwnerVoice.setOnClickListener {
             startActivity(Intent(requireContext(), VoiceEnrollmentActivity::class.java))
+        }
+
+        binding.rowResetVoiceLock.setOnClickListener {
+            handleSettingsResetVoiceLock()
         }
 
         binding.rowLanguage.setOnClickListener {
@@ -216,6 +255,42 @@ class SettingsFragment : Fragment() {
 
         binding.rowDeviceOwner.setOnClickListener {
             startActivity(Intent(requireContext(), com.jarvis.assistant.admin.DeviceOwnerSetupActivity::class.java))
+        }
+    }
+
+    private fun handleSettingsResetVoiceLock() {
+        val ctx = requireContext()
+        if (!com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(ctx) &&
+            !preferences.hasOwnerVoiceProfile()
+        ) {
+            com.jarvis.assistant.ui.popup.HudPopup.toast(ctx, "Voice Lock is not currently configured.")
+            return
+        }
+        com.jarvis.assistant.ui.voice.NativeAuthHelper.authenticateOwner(
+            activity = requireActivity(),
+            title = "Reset Voice Lock",
+            subtitle = "Confirm device PIN, pattern, password, or biometric to reset Owner Voice Lock",
+            keyguardLauncher = keyguardAuthLauncher,
+            pendingCallbackSlot = { cb -> pendingNativeAuthCallback = cb }
+        ) { ok, msg ->
+            if (!ok) {
+                com.jarvis.assistant.ui.popup.HudPopup.toast(ctx, msg, long = true)
+                return@authenticateOwner
+            }
+            com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
+                .setTitle("Confirm Voice Lock Reset")
+                .setMessage("This will clear your local Owner Voice Profile and revoke mounted SD backups until you train your voice again.")
+                .setPositiveButton("RESET") { _, _ ->
+                    val (_, resetMsg) = com.jarvis.assistant.audio.auth.VoiceCryptoStore.resetVoiceLockWithNativeAuth(
+                        ctx = ctx,
+                        prefs = preferences,
+                        nativeAuthenticated = true
+                    )
+                    loadUserData()
+                    com.jarvis.assistant.ui.popup.HudPopup.toast(ctx, resetMsg, long = true)
+                }
+                .setNegativeButton("CANCEL", null)
+                .show()
         }
     }
 

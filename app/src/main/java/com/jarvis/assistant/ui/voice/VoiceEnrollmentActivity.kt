@@ -43,9 +43,23 @@ class VoiceEnrollmentActivity : AppCompatActivity() {
 
     private var isRecording = false
     private var isTesting = false
+    private var updatingSwitchUi = false
     private var recordingJob: Job? = null
     private var audioRecord: AudioRecord? = null
     private val recordingBuffer = ByteArrayOutputStream()
+    private var pendingAuthCallback: ((Boolean, String) -> Unit)? = null
+
+    private val keyguardLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = pendingAuthCallback
+        pendingAuthCallback = null
+        if (result.resultCode == RESULT_OK) {
+            cb?.invoke(true, "Device credential verified.")
+        } else {
+            cb?.invoke(false, "Authentication cancelled.")
+        }
+    }
 
     private val requestAudioLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -79,21 +93,60 @@ class VoiceEnrollmentActivity : AppCompatActivity() {
     }
 
     private fun setupUI() {
+        val lockExpected = com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(this)
+        val health = com.jarvis.assistant.audio.auth.SdCardStateMonitor.checkStorageHealth(this, preferences, triggeredByRemovalEvent = false)
         val hasProfile = preferences.hasOwnerVoiceProfile()
-        val isEnabled = preferences.isOwnerVoiceEnabled && hasProfile
-
-        binding.switchOwnerOnly.isChecked = isEnabled
-        binding.switchOwnerOnly.isEnabled = hasProfile
-
-        if (hasProfile) {
-            binding.tvEnrollmentStatus.text = if (isEnabled) "OWNER VOICE: ACTIVE" else "OWNER VOICE: PAUSED"
-            binding.tvEnrollmentStatus.setTextColor(getColor(if (isEnabled) R.color.primary_cyan else R.color.text_secondary))
-            binding.tvStatusDescription.text = "ARKITAK is calibrated to your voice. Any speech or commands from other people are automatically blocked."
-            binding.viewStatusDot.setBackgroundResource(if (isEnabled) R.drawable.circle_cyan else R.drawable.circle_cyan)
+        val isUsable = if (lockExpected) {
+            health == com.jarvis.assistant.audio.auth.VoiceStorageHealth.ACTIVE_VERIFIED && preferences.isOwnerVoiceEnabled && hasProfile
         } else {
-            binding.tvEnrollmentStatus.text = "OWNER VOICE: NOT ENROLLED"
-            binding.tvEnrollmentStatus.setTextColor(getColor(R.color.status_amber))
-            binding.tvStatusDescription.text = "Enroll 3 voice samples below. Once saved, ARKITAK will respond ONLY to you and ignore anyone else."
+            preferences.isOwnerVoiceEnabled && hasProfile
+        }
+
+        updatingSwitchUi = true
+        binding.switchOwnerOnly.isChecked = isUsable
+        binding.switchOwnerOnly.isEnabled = hasProfile
+        updatingSwitchUi = false
+
+        when {
+            lockExpected && health != com.jarvis.assistant.audio.auth.VoiceStorageHealth.ACTIVE_VERIFIED -> {
+                binding.tvEnrollmentStatus.text = "VOICE LOCK: INACTIVE (SD UNAVAILABLE)"
+                binding.tvEnrollmentStatus.setTextColor(getColor(R.color.status_red))
+                binding.tvStatusDescription.text = com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+            }
+            hasProfile -> {
+                binding.tvEnrollmentStatus.text = if (isUsable) "OWNER VOICE: ACTIVE" else "OWNER VOICE: PAUSED"
+                binding.tvEnrollmentStatus.setTextColor(getColor(if (isUsable) R.color.primary_cyan else R.color.text_secondary))
+                binding.tvStatusDescription.text = "ARKITAK is calibrated to your voice. Encrypted vector vault is bound to this phone; strangers and spoof playback are blocked."
+                binding.viewStatusDot.setBackgroundResource(R.drawable.circle_cyan)
+            }
+            else -> {
+                binding.tvEnrollmentStatus.text = "OWNER VOICE: NOT ENROLLED"
+                binding.tvEnrollmentStatus.setTextColor(getColor(R.color.status_amber))
+                binding.tvStatusDescription.text = "Enroll 3 voice samples below or say \"Voice training on\". Once saved, ARKITAK will respond ONLY to you."
+            }
+        }
+
+        val cards = com.jarvis.assistant.audio.auth.VoiceCryptoStore.getRegisteredCards(this)
+        val mountedSdDirs = com.jarvis.assistant.audio.auth.VoiceCryptoStore.discoverRemovableSdVoiceDirs(this)
+        binding.tvSdStorageStatus.text = when (health) {
+            com.jarvis.assistant.audio.auth.VoiceStorageHealth.ACTIVE_VERIFIED ->
+                if (mountedSdDirs.isNotEmpty()) "SD Vault: VERIFIED & MOUNTED (${cards.size}/3 cards)"
+                else "Vault: DEVICE-KEYSTORE ACTIVE (Insert SD card to add hardware backup)"
+            com.jarvis.assistant.audio.auth.VoiceStorageHealth.UNAVAILABLE_SD_REMOVED ->
+                "SD Vault: REMOVED — Voice Lock INACTIVE"
+            com.jarvis.assistant.audio.auth.VoiceStorageHealth.UNAVAILABLE_FOREIGN_DEVICE ->
+                "SD Vault: REJECTED — Bound to a different phone"
+            com.jarvis.assistant.audio.auth.VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED ->
+                "SD Vault: CORRUPTED OR TAMPERED — Profile unavailable"
+            com.jarvis.assistant.audio.auth.VoiceStorageHealth.INACTIVE_NOT_ENROLLED ->
+                if (mountedSdDirs.isNotEmpty()) "SD Card Ready (${mountedSdDirs.size} detected) • Not yet locked"
+                else "No removable SD card detected"
+        }
+        binding.tvBackupCardsSummary.text = if (cards.isEmpty()) {
+            "Registered Backup Cards: 0 / ${com.jarvis.assistant.audio.auth.VoiceCryptoStore.MAX_BACKUP_CARDS} (AES-256-GCM + HMAC-SHA256)"
+        } else {
+            val labels = cards.joinToString(", ") { it.label }
+            "Registered Backup Cards: ${cards.size} / ${com.jarvis.assistant.audio.auth.VoiceCryptoStore.MAX_BACKUP_CARDS} ($labels)"
         }
 
         // Sensitivity
@@ -138,6 +191,27 @@ class VoiceEnrollmentActivity : AppCompatActivity() {
 
     private fun setupListeners() {
         binding.switchOwnerOnly.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingSwitchUi) return@setOnCheckedChangeListener
+            if (!isChecked && com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(this)) {
+                updatingSwitchUi = true
+                binding.switchOwnerOnly.isChecked = true
+                updatingSwitchUi = false
+                NativeAuthHelper.authenticateOwner(
+                    activity = this,
+                    title = "Pause Voice Lock",
+                    subtitle = "Confirm device PIN, pattern, or biometric to pause Owner Voice Lock",
+                    keyguardLauncher = keyguardLauncher,
+                    pendingCallbackSlot = { cb -> pendingAuthCallback = cb }
+                ) { ok, msg ->
+                    if (ok) {
+                        preferences.isOwnerVoiceEnabled = false
+                        setupUI()
+                    } else {
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(this, msg, long = true)
+                    }
+                }
+                return@setOnCheckedChangeListener
+            }
             preferences.isOwnerVoiceEnabled = isChecked
             setupUI()
         }
@@ -146,13 +220,32 @@ class VoiceEnrollmentActivity : AppCompatActivity() {
             if (isRecording) {
                 stopRecordingSample()
             } else {
-                if (currentSampleIndex >= samplePrompts.size) {
-                    // Reset to start over
-                    recordedVectors.clear()
-                    currentSampleIndex = 0
-                    updateEnrollmentStepUI()
+                val restartEnrollment = currentSampleIndex >= samplePrompts.size || preferences.hasOwnerVoiceProfile()
+                if (restartEnrollment && com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(this) && recordedVectors.isEmpty()) {
+                    NativeAuthHelper.authenticateOwner(
+                        activity = this,
+                        title = "Re-calibrate Owner Voice",
+                        subtitle = "Verify device credential before re-recording your Owner Voice Profile",
+                        keyguardLauncher = keyguardLauncher,
+                        pendingCallbackSlot = { cb -> pendingAuthCallback = cb }
+                    ) { ok, msg ->
+                        if (ok) {
+                            recordedVectors.clear()
+                            currentSampleIndex = 0
+                            updateEnrollmentStepUI()
+                            startRecordingSample()
+                        } else {
+                            com.jarvis.assistant.ui.popup.HudPopup.toast(this, msg, long = true)
+                        }
+                    }
+                } else {
+                    if (currentSampleIndex >= samplePrompts.size) {
+                        recordedVectors.clear()
+                        currentSampleIndex = 0
+                        updateEnrollmentStepUI()
+                    }
+                    startRecordingSample()
                 }
-                startRecordingSample()
             }
         }
 
@@ -173,19 +266,80 @@ class VoiceEnrollmentActivity : AppCompatActivity() {
             com.jarvis.assistant.ui.popup.HudPopup.toast(this, "Sensitivity updated")
         }
 
-        binding.btnClearProfile.setOnClickListener {
-            com.jarvis.assistant.ui.popup.HudDialogBuilder(this)
-                .setTitle("Reset Voice Profile?")
-                .setMessage("This will remove your enrolled voiceprint. ARKITAK will respond to all voices until you re-train.")
-                .setPositiveButton("RESET") { _, _ ->
-                    preferences.clearOwnerVoiceProfile()
-                    recordedVectors.clear()
-                    currentSampleIndex = 0
-                    setupUI()
-                    com.jarvis.assistant.ui.popup.HudPopup.toast(this, "Voice profile cleared")
+        binding.btnRegisterBackupCard.setOnClickListener {
+            if (com.jarvis.assistant.audio.auth.VoiceCryptoStore.loadVerifiedVault(this) == null) {
+                com.jarvis.assistant.ui.popup.HudPopup.toast(this, "Enroll and lock an Owner Voice Profile first.", long = true)
+                return@setOnClickListener
+            }
+            val dirs = com.jarvis.assistant.audio.auth.VoiceCryptoStore.discoverRemovableSdVoiceDirs(this)
+            if (dirs.isEmpty()) {
+                com.jarvis.assistant.ui.popup.HudPopup.toast(
+                    this,
+                    "No removable SD card detected. Insert a microSD card (and grant All Files access in Permissions) to register a backup card.",
+                    long = true
+                )
+                return@setOnClickListener
+            }
+            NativeAuthHelper.authenticateOwner(
+                activity = this,
+                title = "Register Backup SD Card",
+                subtitle = "Confirm device PIN, pattern, or biometric to register this SD card",
+                keyguardLauncher = keyguardLauncher,
+                pendingCallbackSlot = { cb -> pendingAuthCallback = cb }
+            ) { ok, msg ->
+                if (!ok) {
+                    com.jarvis.assistant.ui.popup.HudPopup.toast(this, msg, long = true)
+                    return@authenticateOwner
                 }
-                .setNegativeButton("CANCEL", null)
-                .show()
+                val targetDir = dirs.first()
+                val nextNum = com.jarvis.assistant.audio.auth.VoiceCryptoStore.getRegisteredCards(this).size + 1
+                val (regOk, regMsg) = com.jarvis.assistant.audio.auth.VoiceCryptoStore.registerBackupCard(
+                    ctx = this,
+                    sdVoiceDir = targetDir,
+                    label = "Backup SD #$nextNum",
+                    prefs = preferences,
+                    nativeAuthenticated = true
+                )
+                com.jarvis.assistant.ui.popup.HudPopup.toast(this, regMsg, long = true)
+                if (regOk) setupUI()
+            }
+        }
+
+        binding.btnVerifyRestoreSd.setOnClickListener {
+            val outcome = com.jarvis.assistant.audio.auth.VoiceCryptoStore.tryRestoreAuthorizedProfile(this, preferences)
+            com.jarvis.assistant.ui.popup.HudPopup.toast(this, outcome.message, long = true)
+            setupUI()
+        }
+
+        binding.btnClearProfile.setOnClickListener {
+            NativeAuthHelper.authenticateOwner(
+                activity = this,
+                title = "Reset Voice Lock",
+                subtitle = "Native PIN, pattern, password, or biometric authentication is required to reset Voice Lock",
+                keyguardLauncher = keyguardLauncher,
+                pendingCallbackSlot = { cb -> pendingAuthCallback = cb }
+            ) { ok, msg ->
+                if (!ok) {
+                    com.jarvis.assistant.ui.popup.HudPopup.toast(this, msg, long = true)
+                    return@authenticateOwner
+                }
+                com.jarvis.assistant.ui.popup.HudDialogBuilder(this)
+                    .setTitle("Confirm Voice Lock Reset")
+                    .setMessage("This will revoke encrypted voice keys on this device and any mounted registered SD cards. Voice Auth will remain inactive until re-enrolled.")
+                    .setPositiveButton("RESET NOW") { _, _ ->
+                        val (resetOk, resetMsg) = com.jarvis.assistant.audio.auth.VoiceCryptoStore.resetVoiceLockWithNativeAuth(
+                            ctx = this,
+                            prefs = preferences,
+                            nativeAuthenticated = true
+                        )
+                        recordedVectors.clear()
+                        currentSampleIndex = 0
+                        setupUI()
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(this, resetMsg, long = resetOk)
+                    }
+                    .setNegativeButton("CANCEL", null)
+                    .show()
+            }
         }
     }
 
@@ -226,30 +380,81 @@ class VoiceEnrollmentActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.Default) {
             val vector = OwnerVoiceManager.extractSpeakerVector(pcmAudio)
+            val spoof = if (pcmAudio.size >= 6400) {
+                com.jarvis.assistant.audio.auth.VoiceAntiSpoofingEngine.analyzeLiveAudio(pcmAudio, vector, recordHistory = false)
+            } else null
 
             withContext(Dispatchers.Main) {
                 binding.btnRecordSample.isEnabled = true
                 binding.btnRecordSample.setBackgroundColor(getColor(R.color.primary_cyan))
 
+                if (spoof != null && !spoof.passed) {
+                    binding.tvRecordFeedback.text = "Sample rejected (${spoof.message}). Speak live into the microphone."
+                    binding.btnRecordSample.text = "RETRY SAMPLE ${currentSampleIndex + 1}"
+                    return@withContext
+                }
+
                 if (vector != null && vector.isNotEmpty()) {
+                    // Multi-speaker check even in manual UI enrollment: ensure all 3 samples match the same voice
+                    if (recordedVectors.isNotEmpty()) {
+                        val anchor = OwnerVoiceManager.averageVectors(recordedVectors) ?: recordedVectors.first()
+                        val d = OwnerVoiceManager.calculateCosineDistance(vector, anchor)
+                        if (d > 0.65f) {
+                            binding.tvRecordFeedback.text = "Voice sounded like another person (d=${String.format(Locale.ROOT, "%.2f", d)}). Please keep the same speaker."
+                            binding.btnRecordSample.text = "RETRY SAMPLE ${currentSampleIndex + 1}"
+                            return@withContext
+                        }
+                    }
+
                     recordedVectors.add(vector)
                     currentSampleIndex++
 
                     if (currentSampleIndex >= samplePrompts.size) {
-                        // Average vectors and save both centroid and individual samples
                         val masterProfile = OwnerVoiceManager.averageVectors(recordedVectors)
                         if (masterProfile != null) {
-                            preferences.saveOwnerVoiceProfile(masterProfile, recordedVectors)
-                            preferences.ownerVoiceEnrollCount = recordedVectors.size
-                            preferences.ownerVoiceCalibrated = OwnerVoiceManager.calibrate(recordedVectors) ?: 0f
-                            preferences.isOwnerVoiceEnabled = true
-                            com.jarvis.assistant.ui.popup.HudPopup.toast(this@VoiceEnrollmentActivity, "Voice profile trained successfully!", long = true)
+                            val calibrated = OwnerVoiceManager.calibrate(recordedVectors) ?: OwnerVoiceManager.DEFAULT_THRESHOLD
+                            val deviceHash = com.jarvis.assistant.audio.auth.VoiceCryptoStore.computeDeviceBindingHash(this@VoiceEnrollmentActivity)
+                            val nextEpoch = maxOf(
+                                com.jarvis.assistant.audio.auth.VoiceCryptoStore.activeEpoch(this@VoiceEnrollmentActivity),
+                                com.jarvis.assistant.audio.auth.VoiceCryptoStore.revokedEpoch(this@VoiceEnrollmentActivity)
+                            ) + 1L
+                            val ownerProfile = com.jarvis.assistant.audio.auth.VoiceIdentityProfile(
+                                identityId = "owner_primary",
+                                displayName = preferences.userName.ifBlank { "My King" },
+                                role = com.jarvis.assistant.audio.auth.VoiceRole.PRIMARY_OWNER,
+                                permissions = com.jarvis.assistant.audio.auth.VoicePermissionPolicy.PRIMARY_OWNER_PERMISSIONS,
+                                anchorEmbedding = masterProfile,
+                                adaptedEmbedding = masterProfile.copyOf(),
+                                enrolledSamples = recordedVectors.toList(),
+                                learnedSamples = emptyList(),
+                                calibratedThreshold = calibrated,
+                                deviceIdHash = deviceHash,
+                                epoch = nextEpoch
+                            )
+                            val existingCards = com.jarvis.assistant.audio.auth.VoiceCryptoStore.getRegisteredCards(this@VoiceEnrollmentActivity)
+                            val vault = com.jarvis.assistant.audio.auth.VoiceIdentityVault(
+                                primaryOwner = ownerProfile,
+                                authorizedCards = existingCards,
+                                epoch = nextEpoch
+                            )
+                            com.jarvis.assistant.audio.auth.VoiceCryptoStore.saveVault(
+                                this@VoiceEnrollmentActivity,
+                                vault,
+                                preferences,
+                                autoRegisterMountedSd = true
+                            )
+                            com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.notify(
+                                this@VoiceEnrollmentActivity,
+                                com.jarvis.assistant.audio.auth.VoiceSecurityEvent.VOICE_LOCK_ACTIVATED,
+                                "Enrolled manually."
+                            )
+                            com.jarvis.assistant.ui.popup.HudPopup.toast(this@VoiceEnrollmentActivity, "Encrypted Voice Lock active!", long = true)
                             setupUI()
                         } else {
                             com.jarvis.assistant.ui.popup.HudPopup.toast(this@VoiceEnrollmentActivity, "Failed to average voice vectors. Please retry.")
                         }
                     } else {
-                        com.jarvis.assistant.ui.popup.HudPopup.toast(this@VoiceEnrollmentActivity, "Sample ${currentSampleIndex} saved! Say next phrase.")
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(this@VoiceEnrollmentActivity, "Sample $currentSampleIndex saved! Say next phrase.")
                         updateEnrollmentStepUI()
                     }
                 } else {
@@ -309,7 +514,7 @@ class VoiceEnrollmentActivity : AppCompatActivity() {
         binding.btnTestVoice.isEnabled = false
 
         lifecycleScope.launch(Dispatchers.Default) {
-            val result = OwnerVoiceManager.verifySpeakerAudio(pcmAudio, preferences)
+            val result = OwnerVoiceManager.verifySpeakerAudio(pcmAudio, preferences, wake = false, ctx = this@VoiceEnrollmentActivity)
 
             withContext(Dispatchers.Main) {
                 binding.btnTestVoice.isEnabled = true

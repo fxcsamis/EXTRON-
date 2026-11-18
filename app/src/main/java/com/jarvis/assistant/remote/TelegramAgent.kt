@@ -513,12 +513,20 @@ object TelegramAgent {
         return if (r.ok) "Screenshot sent." else "Screenshot could not be sent: ${r.error}"
     }
 
-    /** The last owner-voice decisions (distance, threshold, verdict): real numbers to tune the voice lock with. */
+    /** The last owner-voice decisions (distance, threshold, verdict) plus encrypted Voice Lock health. */
     private fun voiceLog(): String {
+        val ctx = appCtx
+        val statusHeader = if (ctx != null) {
+            val prefs = AppPreferences(ctx)
+            val expected = com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(ctx)
+            val health = com.jarvis.assistant.audio.auth.SdCardStateMonitor.checkStorageHealth(ctx, prefs)
+            val cards = com.jarvis.assistant.audio.auth.VoiceCryptoStore.getRegisteredCards(ctx).size
+            "Voice Lock: ${if (expected) health.name else "NOT_ENROLLED"} | Usable=${com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceAuthUsable(ctx, prefs)} | Backup SD cards=$cards/${com.jarvis.assistant.audio.auth.VoiceCryptoStore.MAX_BACKUP_CARDS}\n"
+        } else ""
         val ev = com.jarvis.assistant.util.DebugLog.since(0L).filter { it.kind == "voice" }.takeLast(20)
-        if (ev.isEmpty()) return "No voice checks recorded yet (owner voice lock off, or nobody has spoken since the app started)."
+        if (ev.isEmpty()) return "${statusHeader}No voice checks recorded yet (nobody has spoken since the app started)."
         val fmt = java.text.SimpleDateFormat("HH:mm:ss", Locale.ROOT)
-        return "Last ${ev.size} voice checks (OWNER / UNSURE / UNKNOWN, d = distance, T = threshold):\n" +
+        return "${statusHeader}Last ${ev.size} voice checks (OWNER / UNSURE / UNKNOWN, d = distance, T = threshold):\n" +
             ev.joinToString("\n") { "${fmt.format(java.util.Date(it.atMs))}  ${it.text}" }
     }
 

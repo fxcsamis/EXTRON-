@@ -362,6 +362,86 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
+            <!-- Encrypted SD Card & Backup Cards (Up to 3) -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                app:cardBackgroundColor="?attr/themeCardBg"
+                app:cardCornerRadius="16dp"
+                app:strokeColor="?attr/themeCardBorder"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="ENCRYPTED SD STORAGE &amp; BACKUP CARDS (UP TO 3)"
+                        android:textColor="?attr/themeAccent"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:letterSpacing="0.08" />
+
+                    <TextView
+                        android:id="@+id/tvSdStorageStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="SD Vault: Checking storage status..."
+                        android:textColor="?attr/themeTextPrimary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvBackupCardsSummary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Registered Backup Cards: 0 / 3 (Device-bound AES-256-GCM + HMAC)"
+                        android:textColor="?attr/themeTextSecondary"
+                        android:textSize="12sp"
+                        android:lineSpacingExtra="2dp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRegisterBackupCard"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="48dp"
+                            android:layout_weight="1"
+                            android:layout_marginEnd="6dp"
+                            android:text="REGISTER SD CARD BACKUP"
+                            android:textSize="11sp"
+                            android:textColor="?attr/themeAccent"
+                            app:strokeColor="?attr/themeAccent"
+                            app:cornerRadius="12dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnVerifyRestoreSd"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="48dp"
+                            android:layout_weight="1"
+                            android:layout_marginStart="6dp"
+                            android:text="VERIFY / RESTORE SD"
+                            android:textSize="11sp"
+                            android:textColor="?attr/themeTextPrimary"
+                            app:strokeColor="?attr/themeCardBorder"
+                            app:cornerRadius="12dp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
             <!-- Reset Button -->
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnClearProfile"
@@ -369,7 +449,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
                 android:layout_marginTop="16dp"
-                android:text="RESET / RE-ENROLL VOICE PROFILE"
+                android:text="RESET VOICE LOCK (PIN / BIOMETRIC REQUIRED)"
                 android:textColor="@color/status_red"
                 app:strokeColor="@color/status_red"
                 app:strokeWidth="1dp"

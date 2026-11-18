@@ -13,6 +13,7 @@ import com.jarvis.assistant.audio.OwnerVoiceManager
 import com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService
 import com.jarvis.assistant.background.JarvisConversationService
 import com.jarvis.assistant.background.KeepAlive
+import com.jarvis.assistant.data.preferences.AppPreferences
 import com.jarvis.assistant.remote.TelegramBridge
 import com.jarvis.assistant.remote.TelegramRemote
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -369,14 +370,29 @@ object PanicController {
         val prefs = try {
             JarvisApp.instance.preferences
         } catch (_: Throwable) {
-            return false to "Voice service unavailable. Use PIN or Telegram disarm."
+            AppPreferences(app)
+        }
+        val avail = com.jarvis.assistant.audio.auth.VoiceSecurityGate.checkAvailability(app, prefs)
+        if (!avail.allowed) {
+            return false to avail.message
         }
         if (!prefs.hasOwnerVoiceProfile()) {
             return false to "Owner voice profile not enrolled. Use PIN or Telegram disarm."
         }
         val vec = OwnerVoiceManager.extractSpeakerVector(pcmAudio)
             ?: return false to "Voice not clear enough. Speak again or use PIN."
+        val spoof = com.jarvis.assistant.audio.auth.VoiceAntiSpoofingEngine.analyzeLiveAudio(pcmAudio, vec, recordHistory = true)
+        if (!spoof.passed) {
+            com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.notify(
+                app,
+                com.jarvis.assistant.audio.auth.VoiceSecurityEvent.SUSPICIOUS_OR_REPLAY_DETECTED,
+                "Panic disarm spoof rejected: ${spoof.message}"
+            )
+            return false to "Suspicious or recorded audio detected. Use PIN or Telegram disarm."
+        }
         val match = OwnerVoiceManager.verifySpeakerVector(vec, prefs, wake = false)
+        val vault = com.jarvis.assistant.audio.auth.VoiceCryptoStore.loadVerifiedVault(app)
+        val anchorDist = vault?.primaryOwner?.let { OwnerVoiceManager.calculateCosineDistance(vec, it.anchorEmbedding) } ?: match.distance
         val strictOk = PanicPolicy.isStrictVoiceMatch(
             hasProfile = true,
             hasExtractedVector = match.hasExtractedVector,
@@ -384,11 +400,18 @@ object PanicController {
             effectiveThreshold = OwnerVoiceManager.effectiveThreshold(prefs),
             strictConstant = OwnerVoiceManager.STRICT_THRESHOLD,
             ageMs = 0L
-        )
+        ) && anchorDist <= OwnerVoiceManager.SENSITIVE_ANCHOR_MAX_DISTANCE
         if (!strictOk) {
-            Log.w(TAG, "Panic voice disarm rejected (distance=${match.distance})")
+            com.jarvis.assistant.audio.auth.VoiceSecurityGate.recordAuthResult(app, false, "Panic disarm voice mismatch d=${match.distance}")
+            com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.notify(
+                app,
+                com.jarvis.assistant.audio.auth.VoiceSecurityEvent.UNAUTHORIZED_PROTECTED_ACTION,
+                "Rejected Panic Mode voice disarm attempt."
+            )
+            Log.w(TAG, "Panic voice disarm rejected (distance=${match.distance}, anchor=$anchorDist)")
             return false to "Rejected"
         }
+        com.jarvis.assistant.audio.auth.VoiceSecurityGate.recordAuthResult(app, true)
         stateMachine.disarm(DisarmSource.STRICT_OWNER_VOICE, authorized = true)
         onDisarmedTransition(app)
         TelegramBridge.notifyOwner(app, "ARKITAK Panic Mode DISARMED via strict owner voice.")
@@ -405,6 +428,11 @@ object PanicController {
         val app = ctx.applicationContext
         return when (val action = args.optString("action", "status").trim().lowercase(Locale.ROOT)) {
             "arm", "on" -> {
+                val prefs = try { JarvisApp.instance.preferences } catch (_: Throwable) { AppPreferences(app) }
+                val avail = com.jarvis.assistant.audio.auth.VoiceSecurityGate.checkAvailability(app, prefs)
+                if (!avail.allowed) {
+                    return JSONObject().put("success", false).put("message", avail.message)
+                }
                 val mins = args.optInt("duration_minutes", 0)
                 val durMs = if (mins > 0) {
                     (mins.toLong() * 60_000L).coerceIn(PanicPolicy.MIN_PANIC_DURATION_MS, PanicPolicy.MAX_PANIC_DURATION_MS)
