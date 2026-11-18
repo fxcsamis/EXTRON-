@@ -52,9 +52,12 @@ object SdCardMemory {
     internal fun restoreDone(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_RESTORE_DONE, false)
     private fun markRestoreDone(ctx: Context) { prefs(ctx).edit().putBoolean(KEY_RESTORE_DONE, true).apply() }
 
-    internal fun allFilesGranted(ctx: Context): Boolean =
+    internal fun allFilesGranted(ctx: Context): Boolean = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
         else ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    } catch (_: Throwable) {
+        false
+    }
 
     private fun usable(dir: File): Boolean = try { dir.isDirectory || dir.mkdirs() } catch (_: Exception) { false }
 
@@ -211,10 +214,11 @@ object SdCardMemory {
         val n = try { restoreMemories(app, repo) } catch (e: Exception) { Log.w(TAG, "restore failed: ${e.message}"); -1 }
         val s = try { StateBackup.restore(app) } catch (e: Exception) { Log.w(TAG, "state restore failed: ${e.message}"); -1 }
         val l = try { com.jarvis.assistant.longmem.LongMemory.restoreFromBackupNow(app) } catch (_: Exception) { 0 }
-        val foundSomething = n >= 0 || s >= 0 || l > 0
+        val dk = try { if (DeviceKnowledgeStore.tryRestoreFromSd(app)) 1 else 0 } catch (_: Exception) { 0 }
+        val foundSomething = n >= 0 || s >= 0 || l > 0 || dk > 0
         // No copy anywhere and we are allowed to look everywhere: this is a fresh start, nothing to wait for.
         if (foundSomething || allFilesGranted(app)) markRestoreDone(app)
-        return maxOf(n, 0) + maxOf(s, 0) + l
+        return maxOf(n, 0) + maxOf(s, 0) + l + dk
     }
 
     /** Called once from the Application: restores after a reinstall, then mirrors every change. */
@@ -265,6 +269,7 @@ object SdCardMemory {
                 setEnabled(app, true)
                 val err = write(app, repo.getAllMemories())
                 StateBackup.write(app)
+                DeviceKnowledgeStore.mirrorToSd(app)
                 if (err != null) fail(err) else ok("Memory is now copied to the SD card / phone storage. " + describe(app))
             }
             "use_phone" -> { setEnabled(app, false); ok("The outside copy is off. Memory stays inside the app only (it is lost on uninstall).") }
@@ -272,6 +277,7 @@ object SdCardMemory {
                 if (allTargets(app).isEmpty()) return fail("No SD card or storage access is available.")
                 val err = write(app, repo.getAllMemories())
                 StateBackup.write(app)
+                DeviceKnowledgeStore.mirrorToSd(app)
                 if (err != null) fail(err) else ok("Memory copied. " + describe(app))
             }
             "restore_now" -> {

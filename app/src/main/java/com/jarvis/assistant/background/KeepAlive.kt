@@ -273,6 +273,9 @@ class BootReceiver : BroadcastReceiver() {
 
     private fun restoreAfterUnlock(context: Context) {
         try { com.jarvis.assistant.JarvisApp.instance.ensureInit() } catch (e: Throwable) { com.jarvis.assistant.util.Swallow.log("BootReceiver", e) }
+        Thread {
+            try { com.jarvis.assistant.data.memory.DeviceKnowledgeStore.reconcileDeltas(context.applicationContext) } catch (_: Throwable) {}
+        }.start()
         com.jarvis.assistant.panic.PanicController.restoreOnBoot(context, lockedBoot = false)
         com.jarvis.assistant.thermal.ThermalGuard.ensureScheduled(context)
         KeepAlive.resumeSnoozeAfterBoot(context)

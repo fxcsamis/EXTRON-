@@ -73,8 +73,21 @@ class MemoryManager(
         }
         _shortTermHistory.value = current
 
+        try {
+            val ctx = com.jarvis.assistant.JarvisApp.instance.applicationContext
+            com.jarvis.assistant.data.preferences.CommanderProfile.recordTopicThread(ctx, cleanUser, cleanJarvis)
+        } catch (_: Exception) {
+        }
+
         // Trigger automatic semantic extraction on user input
         learnPreferencesFromConversation(cleanUser)
+    }
+
+    private fun ownerLabel(): String = try {
+        val ctx = com.jarvis.assistant.JarvisApp.instance.applicationContext
+        com.jarvis.assistant.data.preferences.CommanderProfile.effectiveTitle(ctx, preferences.userName)
+    } catch (_: Exception) {
+        preferences.userName.ifBlank { "Commander" }
     }
 
     // --- Long-Term Memory (Persistent in SQLite Room Database) ---
@@ -85,7 +98,7 @@ class MemoryManager(
             .trim()
 
         if (clean.isBlank()) {
-            return "I didn't catch what you'd like me to remember, My King."
+            return "I didn't catch what you'd like me to remember, ${ownerLabel()}."
         }
 
         learnPreferencesFromConversation(clean)
@@ -112,7 +125,7 @@ class MemoryManager(
             value = clean
         )
         Log.i(TAG, "Saved long-term memory in category '$category': $clean")
-        val response = "My King, I have permanently committed that to memory: $clean."
+        val response = "Got it, ${ownerLabel()} — I've saved that to memory: $clean."
         chatRepository.addTurn(clean, response)
         return response
     }
@@ -123,12 +136,12 @@ class MemoryManager(
             .trim()
 
         if (clean.isBlank()) {
-            return "Please tell me what you would like me to forget, My King."
+            return "Tell me what you'd like me to forget, ${ownerLabel()}."
         }
 
         val deletedCount = repository.deleteMemoriesByKeyword(clean)
         val response = if (deletedCount > 0) {
-            "My King, I have erased $clean from my persistent memory."
+            "Done, ${ownerLabel()} — I removed $clean from memory."
         } else {
             "I couldn't find any memory matching '$clean'."
         }
@@ -139,12 +152,12 @@ class MemoryManager(
     suspend fun getWhatDoYouRemember(): String {
         val all = repository.getAllMemories()
         if (all.isEmpty()) {
-            return "My memory core is currently clear, My King. Tell me anything about your life, habits, or preferences and I will never forget it."
+            return "My memory core is clear right now, ${ownerLabel()}. Share any preferences, plans, or details and I'll keep them."
         }
 
         val count = all.size
         val topFacts = all.take(6).joinToString(". ") { it.rawText }
-        val response = "My King, I remember $count key facts about you in my Memory Core, including: $topFacts."
+        val response = "${ownerLabel()}, I have $count saved items in memory, including: $topFacts."
         chatRepository.addTurn("What do you remember about me?", response)
         return response
     }
@@ -154,7 +167,7 @@ class MemoryManager(
     suspend fun getBirthdayResponse(): String {
         val bday = preferences.userBirthday
         if (bday.isNotBlank()) {
-            val reply = "My King, your birthday is $bday."
+            val reply = "Your birthday is $bday."
             chatRepository.addTurn("When is my birthday?", reply)
             return reply
         }
@@ -162,19 +175,19 @@ class MemoryManager(
         val mem = memories.firstOrNull()
         if (mem != null) {
             preferences.userBirthday = mem.value
-            val reply = "My King, your birthday is ${mem.value}."
+            val reply = "Your birthday is ${mem.value}."
             chatRepository.addTurn("When is my birthday?", reply)
             return reply
         }
-        val notSet = "My King, you haven't told me your birthday yet. You can tell me 'My birthday is 15th August' and I will save it."
+        val notSet = "You haven't told me your birthday yet, ${ownerLabel()}. Just tell me the date and I'll remember it."
         chatRepository.addTurn("When is my birthday?", notSet)
         return notSet
     }
 
     fun getFavoriteSongResponse(): String {
         val song = resolveSongQuery("my favorite song")
-        val reply = if (song.isBlank()) "My King, I don't know your favorite song yet. Tell me 'my favorite song is ...' or just play songs and I will learn it."
-        else "My King, your favorite song is $song."
+        val reply = if (song.isBlank()) "I don't know your favorite song yet, ${ownerLabel()}. Tell me or play a few songs and I'll learn it."
+        else "Your favorite song is $song."
         chatRepository.addTurn("What is my favorite song?", reply)
         return reply
     }
@@ -184,16 +197,16 @@ class MemoryManager(
         val routines = allMemories.filter { it.category == MemoryEntity.CATEGORY_ROUTINES }
         if (routines.isNotEmpty()) {
             val summary = routines.joinToString("; ") { it.rawText }
-            val reply = "My King, here is your recorded daily routine: $summary."
+            val reply = "${ownerLabel()}, here is your recorded daily routine: $summary."
             chatRepository.addTurn("What is my routine?", reply)
             return reply
         }
         if (preferences.dailyRoutine.isNotBlank()) {
-            val reply = "My King, your daily routine is: ${preferences.dailyRoutine}."
+            val reply = "${ownerLabel()}, your daily routine is: ${preferences.dailyRoutine}."
             chatRepository.addTurn("What is my routine?", reply)
             return reply
         }
-        val notSet = "My King, you haven't recorded your routine yet. Tell me 'I wake up at 7 am' or 'I go to the gym at 6 pm' and I will save it."
+        val notSet = "You haven't recorded your routine yet, ${ownerLabel()}. Share your schedule anytime and I'll keep track of it."
         chatRepository.addTurn("What is my routine?", notSet)
         return notSet
     }
@@ -267,6 +280,12 @@ class MemoryManager(
         if (clean.isBlank() || clean.length < 3) return
 
         scope.launch(Dispatchers.IO) {
+            try {
+                com.jarvis.assistant.data.preferences.CommanderProfile.applyCommanderInstruction(
+                    com.jarvis.assistant.JarvisApp.instance.applicationContext, clean
+                )
+            } catch (_: Exception) {
+            }
             val lower = clean.lowercase(Locale.ROOT)
 
             // 1. EXPLICIT "REMEMBER THAT" / "YAAD RAKHNA" STATEMENTS
@@ -433,7 +452,7 @@ class MemoryManager(
         val all = repository.getAllMemories()
         val favSong = resolveSongQuery("my favorite song")
         val sb = StringBuilder("\n[USER PERSONAL PROFILE & MEMORY CORE - PERMANENT STORAGE]:\n")
-        sb.append("- User's Preferred Name: ${preferences.userName.ifBlank { "My King" }}\n")
+        sb.append("- Commander Preferred Title: ${ownerLabel()}\n")
         sb.append("- User's Birthday: ${preferences.userBirthday.ifBlank { "Not specified yet" }}\n")
         sb.append("- User's Known Favorite Song: $favSong\n")
         sb.append("- User's Favorite App: ${preferences.favoriteApp.ifBlank { "YouTube" }}\n")
@@ -454,16 +473,20 @@ class MemoryManager(
             }
         }
 
+        if (shortTermSummary.isNotEmpty()) {
+            sb.append("\n[EARLIER SESSION SUMMARY]:\n${shortTermSummary}\n")
+        }
+
         // Persistent Dialogue History across App Restarts
         val recentTurns = chatRepository.turns.value.takeLast(15)
         if (recentTurns.isNotEmpty()) {
             sb.append("\n[PERSISTENT DIALOGUE HISTORY ACROSS APP RESTARTS]:\n")
-            sb.append("You remember what was discussed in previous conversations with the user:\n")
+            sb.append("You remember what was discussed in previous conversations with the Commander:\n")
             recentTurns.forEach { turn ->
                 val u = turn.userTranscript.trim()
                 val j = turn.jarvisResponse.trim()
                 if (u.isNotBlank() && j.isNotBlank() && u != "(Audio query)" && j != "(Audio response)") {
-                    sb.append("User: \"$u\"\n")
+                    sb.append("Commander: \"$u\"\n")
                     sb.append("ARKITAK: \"$j\"\n")
                 }
             }

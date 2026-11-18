@@ -566,18 +566,20 @@ object PhoneAccess {
 
     private fun listApps(ctx: Context, args: JSONObject): JSONObject {
         val q = args.optString("query").trim()
-        val pm = ctx.packageManager
+        val matches = com.jarvis.assistant.data.memory.DeviceKnowledgeStore.searchApps(
+            ctx, query = q, includeSystem = q.isNotEmpty(), limit = 40
+        )
         val arr = JSONArray()
-        pm.getInstalledApplications(0).map { it to pm.getApplicationLabel(it).toString() }
-            .filter { (ai, label) ->
-                if (q.isEmpty()) (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0
-                else label.contains(q, true) || ai.packageName.contains(q, true)
-            }
-            .sortedBy { it.second.lowercase() }.take(40)
-            .forEach { (ai, label) ->
-                arr.put(JSONObject().put("app", label).put("package", ai.packageName)
-                    .put("system", (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0))
-            }
+        matches.forEach { entry ->
+            arr.put(
+                JSONObject()
+                    .put("app", entry.appName)
+                    .put("package", entry.packageName)
+                    .put("version", entry.versionName)
+                    .put("category", entry.category)
+                    .put("system", entry.isSystem)
+            )
+        }
         return ok("${arr.length()} app(s)${if (q.isEmpty()) " installed by the user" else " matching '$q'"}.").put("apps", arr)
     }
 

@@ -7,6 +7,7 @@ import com.jarvis.assistant.background.KeepAlive
 import com.jarvis.assistant.longmem.ChatProxy
 import com.jarvis.assistant.offline.OfflineMode
 import com.jarvis.assistant.remote.MessageIntent
+import com.jarvis.assistant.remote.TelegramAgent
 import com.jarvis.assistant.remote.TelegramBridge
 import com.jarvis.assistant.remote.TelegramMessageClassifier
 import com.jarvis.assistant.remote.TelegramRemote
@@ -185,12 +186,31 @@ class TwoLlmSeparationRobolectricTest {
         assertEquals("main-llm-dispatched:turn on flashlight", reply)
         assertEquals("turn on flashlight", delegatedTask)
 
-        // And when Main LLM itself lacks a key, Main LLM tasks refuse cleanly without falling back to Chat LLM.
-        val missingMainKeyReply = TelegramBridge.answer(ctx, botToken, chatId, "agent open YouTube")
+        // When Accessibility is off, TelegramBridge sends A11Y_PROMPT_TEXT via transport and returns DEFERRED.
+        val sentReplies = mutableListOf<String>()
+        TelegramBridge.testTransport = object : TelegramBridge.TestTransport {
+            override fun send(chatId: String, text: String, hasYesNoMarkup: Boolean): Long {
+                sentReplies += text
+                return 1L
+            }
+            override fun edit(chatId: String, messageId: Long, text: String, hasYesNoMarkup: Boolean) {
+                sentReplies += text
+            }
+        }
+        val deferredReply = TelegramBridge.answer(ctx, botToken, chatId, "agent open YouTube")
         assertTrue(
-            "Expected Accessibility preflight or Main LLM missing-key error, got: $missingMainKeyReply",
-            missingMainKeyReply == TelegramBridge.A11Y_PROMPT_TEXT ||
-                missingMainKeyReply.contains("Main LLM", ignoreCase = true)
+            "Expected DEFERRED with A11Y prompt sent, got reply='$deferredReply' sent=$sentReplies",
+            (deferredReply == TelegramAgent.DEFERRED && sentReplies.any { it == TelegramBridge.A11Y_PROMPT_TEXT }) ||
+                deferredReply == TelegramBridge.A11Y_PROMPT_TEXT ||
+                deferredReply.contains("Main LLM", ignoreCase = true)
+        )
+
+        // And when Main LLM itself lacks a key, Main LLM tasks refuse cleanly without falling back to Chat LLM.
+        val missingMainKeyReply = TelegramAgent.enqueueSilentTask(ctx, "open YouTube", chatId, null)
+        assertTrue(
+            "Expected Main LLM refusal without Chat LLM fallback, got: $missingMainKeyReply",
+            missingMainKeyReply.contains("Main LLM", ignoreCase = true) &&
+                missingMainKeyReply.contains("Chat LLM cannot take over", ignoreCase = true)
         )
     }
 

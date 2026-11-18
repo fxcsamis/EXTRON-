@@ -165,10 +165,15 @@ class JarvisConversationService : Service() {
 
         fun interruptPlayback() {
             activeInstance?.let { service ->
-                if (_conversationState.value == ConversationState.SPEAKING) {
+                if (_conversationState.value == ConversationState.SPEAKING ||
+                    service.audioPlayer?.isPlaying() == true ||
+                    service.tts?.isSpeaking == true
+                ) {
                     Log.i("JarvisService", "Manual interruption: stopping audio playback")
-                    service.audioPlayer?.flush()
-                    _conversationState.value = ConversationState.LISTENING
+                    service.priorityController.preemptByOwnerVoice("manual_interrupt")
+                    service.suppressAudioUntilTurnComplete = true
+                    service.stopAllAudioImmediately(interrupted = true)
+                    service.setConversationState(ConversationState.LISTENING)
                 }
             }
         }
@@ -314,11 +319,38 @@ class JarvisConversationService : Service() {
         }
 
         fun sendTextMessage(text: String) {
+            val clean = text.trim()
+            if (clean.isEmpty()) return
             val instance = activeInstance ?: return
             instance.lastUserSpeechDetectedTime = System.currentTimeMillis() // typing counts as activity too
-            com.jarvis.assistant.util.DebugLog.add("prompt", text)
-            instance.liveWebSocket?.sendClientContent(text)
-            JarvisApp.instance.chatRepository.addTurn(text, "")
+            com.jarvis.assistant.util.DebugLog.add("prompt", clean)
+
+            // Priority 2: Owner latest typed command immediately preempts any ongoing output
+            instance.priorityController.preemptByOwnerCommand("typed_command")
+            instance.suppressAudioUntilTurnComplete = false
+            instance.stopAllAudioImmediately(interrupted = true)
+            instance.currentTurnUserText.clear()
+            instance.currentTurnUserText.append(clean)
+            instance.pendingTypedUserText = clean
+            _liveUserTranscript.value = clean
+
+            val adaptation = try {
+                com.jarvis.assistant.data.preferences.CommanderProfile.applyCommanderInstruction(
+                    instance.applicationContext,
+                    clean
+                )
+            } catch (_: Exception) { null }
+            if (adaptation != null) {
+                instance.refreshCachedSystemPromptAsync()
+            }
+            val payload = if (adaptation != null) {
+                "$clean\n\n${adaptation.calibrationNote}"
+            } else {
+                clean
+            }
+            instance.priorityController.markContextProcessing()
+            instance.setConversationState(ConversationState.THINKING)
+            instance.liveWebSocket?.sendClientContent(payload)
         }
 
         fun cancelActiveTaskFromOverlay() {
@@ -387,6 +419,11 @@ class JarvisConversationService : Service() {
     private var suppressAudioUntilTurnComplete = false
     @Volatile
     private var isExecutingTool = false
+    private val priorityController = ConversationPriorityController()
+    @Volatile
+    private var cachedSystemPrompt: String = ""
+    @Volatile
+    private var pendingTypedUserText: String = ""
     private val currentUtteranceAudioStream = java.io.ByteArrayOutputStream()
     @Volatile
     private var isCurrentTurnOwnerVoiceVerified = false
@@ -1011,7 +1048,7 @@ class JarvisConversationService : Service() {
             val memoryContext = app.memoryManager.getSystemPromptContext() +
                 try { com.jarvis.assistant.longmem.LongMemory.promptContext(app) } catch (_: Exception) { "" }
             val favSong = app.memoryManager.resolveSongQuery("my favorite song")
-            com.jarvis.assistant.util.PromptGenerator.generateSystemPrompt(
+            val prompt = com.jarvis.assistant.util.PromptGenerator.generateSystemPrompt(
                 personality = preferences.personality,
                 userName = preferences.userName,
                 memoryContext = memoryContext,
@@ -1020,9 +1057,56 @@ class JarvisConversationService : Service() {
                 userLocation = preferences.userLocation,
                 isTorchOn = app.phoneControlManager.isTorchOn,
                 language = preferences.language,
-                isSilentExecutionMode = preferences.isSilentExecutionMode
+                isSilentExecutionMode = preferences.isSilentExecutionMode,
+                commanderSection = com.jarvis.assistant.data.preferences.CommanderProfile.promptBlock(
+                    applicationContext,
+                    preferences.userName
+                )
             ) + "\n\n" + com.jarvis.assistant.util.PromptGenerator.voiceStyle(preferences.voice)
+            cachedSystemPrompt = prompt
+            prompt
         }
+    }
+
+    private fun refreshCachedSystemPromptAsync() {
+        serviceScope.launch(Dispatchers.IO) {
+            try {
+                generateCurrentSystemPrompt()
+            } catch (e: Exception) {
+                com.jarvis.assistant.util.Swallow.log("JarvisConversationService", e)
+            }
+        }
+    }
+
+    private fun stopAllAudioImmediately(interrupted: Boolean = true) {
+        try { tts?.stop() } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("JarvisConversationService", e) }
+        try { audioPlayer?.flush(interrupted = interrupted) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("JarvisConversationService", e) }
+    }
+
+    private fun archiveInterruptedAssistantTurn() {
+        val partialReply = synchronized(currentTurnAssistantText) {
+            currentTurnAssistantText.toString().trim().replace(Regex("\\s+"), " ")
+        }
+        val priorQuery = synchronized(currentTurnUserText) {
+            currentTurnUserText.toString().trim().replace(Regex("\\s+"), " ")
+        }.ifBlank { pendingTypedUserText.trim() }
+        val app = application as? JarvisApp
+        if (partialReply.isNotEmpty() && app != null && priorQuery.isNotEmpty()) {
+            val isOwnerCheckPassed = !preferences.isOwnerVoiceEnabled || !preferences.hasOwnerVoiceProfile() || isCurrentTurnOwnerVoiceVerified
+            if (isOwnerCheckPassed) {
+                app.chatRepository.addTurn(
+                    userText = priorQuery,
+                    jarvisText = "$partialReply [interrupted]"
+                )
+                app.memoryManager.addShortTermTurn(
+                    userText = priorQuery,
+                    jarvisText = partialReply
+                )
+            }
+        }
+        synchronized(currentTurnAssistantText) { currentTurnAssistantText.clear() }
+        _liveAssistantResponse.value = ""
+        if (pendingTypedUserText == priorQuery) pendingTypedUserText = ""
     }
 
     private fun beginActiveConversation(
@@ -1100,19 +1184,32 @@ class JarvisConversationService : Service() {
         setConversationState(ConversationState.IDLE)
         updateNotification()
 
+        priorityController.reset()
+        suppressAudioUntilTurnComplete = false
+        pendingTypedUserText = ""
+
         audioPlayer = if (silentTask || SilentTaskPolicy.isAudioSuppressed()) {
             null
         } else {
             AudioPlayer(
-                onPlaybackStateChanged = { isPlaying ->
+                onPlaybackStateChanged = { isPlaying, wasInterrupted ->
                     if (isPlaying) {
+                        priorityController.beginPlayback(ConversationPriorityController.PlaybackKind.PCM_STREAM)
                         setConversationState(ConversationState.SPEAKING)
                         if (isMediaPlaying(System.currentTimeMillis()) && currentFocusRequest == null) requestAudioDuckFocus()
                     } else {
-                        lastPlaybackEndTime = System.currentTimeMillis()
-                        finalizeTurn()
-                        if (_isSessionOn.value) {
-                            setConversationState(ConversationState.IDLE)
+                        priorityController.finishPlayback()
+                        if (wasInterrupted) {
+                            // Barge-in or typed preemption interrupted this playback:
+                            // preserve active user speech buffers & skip echo delay or confirmation prompts.
+                            lastPlaybackEndTime = 0L
+                            archiveInterruptedAssistantTurn()
+                        } else {
+                            lastPlaybackEndTime = System.currentTimeMillis()
+                            finalizeTurn()
+                            if (_isSessionOn.value) {
+                                setConversationState(ConversationState.IDLE)
+                            }
                         }
                         maybeReleaseDuckFocus() // ARKITAK finished talking: bring the video/music back to normal if the user isn't talking either
                     }
@@ -1190,21 +1287,22 @@ class JarvisConversationService : Service() {
                             thinkingTimeoutJob?.cancel()
                             thinkingTimeoutJob = null
                             lastResponseTimedOut = false
+                            val receiveGen = priorityController.currentGeneration()
                             if (SilentTaskPolicy.isAudioSuppressed() || _isSilentTask.value) {
-                                audioPlayer?.flush()
+                                stopAllAudioImmediately(interrupted = false)
                                 return
                             }
                             if (strangerTurnActive) {
                                 // The model heard another person and started to answer: that answer is never played.
-                                audioPlayer?.flush()
+                                stopAllAudioImmediately(interrupted = true)
                                 return
                             }
                             if (System.currentTimeMillis() < remoteSilentUntil) {
-                                audioPlayer?.flush() // remote (Telegram) task: the phone stays silent
+                                stopAllAudioImmediately(interrupted = false) // remote (Telegram) task: the phone stays silent
                                 return
                             }
-                            if (suppressAudioUntilTurnComplete) {
-                                Log.w("JarvisService", "onAudioDataReceived: Audio suppressed (suppressAudioUntilTurnComplete=true)")
+                            if (suppressAudioUntilTurnComplete || !priorityController.shouldAcceptResponseOutput(receiveGen)) {
+                                Log.w("JarvisService", "onAudioDataReceived: Stale/suppressed chunk discarded (gen=$receiveGen, suppressed=$suppressAudioUntilTurnComplete)")
                                 return
                             }
                             // Silent execution applies to task narration, while leaving ordinary
@@ -1213,7 +1311,7 @@ class JarvisConversationService : Service() {
                             if (preferences.isSilentExecutionMode &&
                                 (isAutonomousTaskRunning || hasExecutedCommandInCurrentTurn || !lastCompletedTaskSummary.isNullOrBlank())
                             ) {
-                                audioPlayer?.flush()
+                                stopAllAudioImmediately(interrupted = false)
                                 return
                             }
                             if (isAutonomousContinuationTurn) {
@@ -1225,16 +1323,26 @@ class JarvisConversationService : Service() {
                                 }
                                 return
                             }
+                            priorityController.markResponseGeneration(receiveGen)
+                            val player = audioPlayer
+                            if (player == null || !priorityController.shouldAcceptResponseOutput(receiveGen)) return
+                            if (!priorityController.beginPlayback(ConversationPriorityController.PlaybackKind.PCM_STREAM, receiveGen)) return
+                            try { tts?.stop() } catch (_: Exception) {}
+                            val playerGen = player.currentGeneration()
                             audioChunksReceivedInTurn++
                             if (audioChunksReceivedInTurn % 25 == 1) {
                                 Log.d("JarvisService", "Streaming audio chunk #$audioChunksReceivedInTurn (${pcmData.size} bytes) to AudioPlayer")
                             }
                             setConversationState(ConversationState.SPEAKING)
-                            audioPlayer?.enqueueAudio(pcmData)
+                            player.enqueueAudio(pcmData, playerGen)
                         }
 
                         override fun onAssistantTextReceived(textChunk: String) {
                             if (textChunk.isEmpty()) return
+                            if (suppressAudioUntilTurnComplete || !priorityController.shouldAcceptResponseForActiveTurn()) {
+                                return
+                            }
+                            priorityController.markResponseGeneration()
                             thinkingTimeoutJob?.cancel()
                             thinkingTimeoutJob = null
                             lastResponseTimedOut = false
@@ -1266,6 +1374,13 @@ class JarvisConversationService : Service() {
                             lastUserSpeechDetectedTime = System.currentTimeMillis()
                             val trimmed = textChunk.trim()
                             if (trimmed.isNotEmpty()) {
+                                if ((audioPlayer?.isPlaying() == true || tts?.isSpeaking == true || _conversationState.value == ConversationState.SPEAKING) &&
+                                    priorityController.activeLevel() != ConversationPriorityController.PriorityLevel.OWNER_LIVE_VOICE
+                                ) {
+                                    priorityController.preemptByOwnerVoice("server_transcript_barge_in")
+                                    suppressAudioUntilTurnComplete = true
+                                    stopAllAudioImmediately(interrupted = true)
+                                }
                                 val startsNewUserTurn = currentTurnUserText.isEmpty()
                                 val answeringTaskBlocker = startsNewUserTurn && isAutonomousTaskRunning && autonomousWaitingForUser
                                 if (answeringTaskBlocker) {
@@ -1354,24 +1469,25 @@ class JarvisConversationService : Service() {
                             }
                             thinkingTimeoutJob?.cancel()
                             thinkingTimeoutJob = null
+                            priorityController.onServerInterrupted()
                             suppressAudioUntilTurnComplete = false
                             // If the user is talking, the old answer must stop NOW; otherwise the already-queued audio of the old
                             // answer plays first and the new answer comes after it (looks like the same answer twice).
                             val userJustSpoke = System.currentTimeMillis() - lastUserSpeechDetectedTime < 1500L
                             if (hasHeadset || userTurnInProgress || userJustSpoke || _conversationState.value != ConversationState.SPEAKING) {
-                                audioPlayer?.flush()
-                                currentTurnAssistantText.clear()
+                                stopAllAudioImmediately(interrupted = true)
+                                synchronized(currentTurnAssistantText) { currentTurnAssistantText.clear() }
                                 _liveAssistantResponse.value = ""
                             }
                             if (!userTurnInProgress) {
                                 currentTurnUserText.clear()
                                 _liveUserTranscript.value = ""
+                                hasSpeechInCurrentUtterance = false
+                                totalVoicedFramesInCurrentUtterance = 0
+                                synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.reset() }
                             }
-                            hasSpeechInCurrentUtterance = false
                             hasSignalledUtteranceEnd = false
                             consecutiveVoicedFrames = 0
-                            totalVoicedFramesInCurrentUtterance = 0
-                            synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.reset() }
                             isCurrentTurnOwnerVoiceVerified = !preferences.isOwnerVoiceEnabled || !preferences.hasOwnerVoiceProfile()
                             if (_conversationState.value != ConversationState.SPEAKING) {
                                 setConversationState(if (userTurnInProgress) ConversationState.LISTENING else ConversationState.IDLE)
@@ -1429,7 +1545,9 @@ class JarvisConversationService : Service() {
                             }
                             audioPlayer?.notifyTurnComplete()
                             audioChunksReceivedInTurn = 0
-                            suppressAudioUntilTurnComplete = false
+                            if (!priorityController.isOutputSuppressed()) {
+                                suppressAudioUntilTurnComplete = false
+                            }
                             hasSpeechInCurrentUtterance = false
                             hasSignalledUtteranceEnd = false
                             consecutiveVoicedFrames = 0
@@ -1523,9 +1641,14 @@ class JarvisConversationService : Service() {
                                 val summaryToSpeak = lastCompletedTaskSummary
                                 lastCompletedTaskSummary = null
                                 val isLive = liveWebSocket?.isSessionReady() == true
-                                if (!SilentTaskPolicy.isAudioSuppressed() && !preferences.isSilentExecutionMode && !isLive) {
+                                if (!SilentTaskPolicy.isAudioSuppressed() && !preferences.isSilentExecutionMode && !isLive &&
+                                    priorityController.shouldAcceptResponseForActiveTurn()
+                                ) {
                                     Log.i("JarvisService", "Offline fallback: Speaking confirmation via TTS: '$summaryToSpeak'")
-                                    tts?.speak(summaryToSpeak, TextToSpeech.QUEUE_FLUSH, null, "task_done")
+                                    audioPlayer?.flush(interrupted = false)
+                                    if (priorityController.beginPlayback(ConversationPriorityController.PlaybackKind.TTS)) {
+                                        tts?.speak(summaryToSpeak, TextToSpeech.QUEUE_FLUSH, null, "task_done")
+                                    }
                                 }
                             }
 
@@ -1747,8 +1870,7 @@ class JarvisConversationService : Service() {
                         }
                     }
                 ).apply {
-                    // System prompt is already baked into the constructor; no need to regenerate on reconnect.
-                    // promptProvider removed to eliminate double-generation latency.
+                    promptProvider = { cachedSystemPrompt.ifBlank { systemPrompt } }
                     connect(serviceScope)
                 }
             }
@@ -1762,9 +1884,9 @@ class JarvisConversationService : Service() {
                 val now = System.currentTimeMillis()
 
                 // Acoustic Echo Decay Protection (AEDP):
-                // For 150ms after speaker audio stops, discard mic chunks so room reverberation
-                // does not bounce into Gemini Live and cause false self-interruption.
-                if (now - lastPlaybackEndTime < 150L) {
+                // Only after natural turn completion (not after active owner interruption),
+                // briefly discard trailing room reverberation for 150ms.
+                if (lastPlaybackEndTime > 0L && now - lastPlaybackEndTime < 150L) {
                     consecutiveVoicedFrames = 0
                     return@AudioRecorder
                 }
@@ -1775,37 +1897,44 @@ class JarvisConversationService : Service() {
 
                 if (isSpeakerActive) {
                     val hasHeadset = headsetAudioRouter?.isHeadsetConnected() == true
-                    // Only allow voice barge-in if headphones/headset are connected AND assistant is already speaking!
-                    // Over the phone loudspeaker, acoustic leakage from speaker into microphone
-                    // hits amplitudes of 0.8-1.0, which causes false self-interruption ("talks in middle and cuts off").
-                    // Over loudspeaker, users tap mic/orb to interrupt, as prompted on screen.
-                    // The microphone uses hardware echo cancellation, so on the loudspeaker the user can interrupt by
-                    // speaking clearly louder than the echo level that is measured while the assistant talks.
                     synchronized(bargeRing) {
-                        if (bargeRing.size >= 12) bargeRing.pollFirst()
+                        if (bargeRing.size >= 14) bargeRing.pollFirst()
                         bargeRing.addLast(chunk.copyOf())
                     }
                     run {
-                        val bargeThreshold = if (hasHeadset) 0.25f else maxOf(0.40f, speakerEchoLevel * 1.8f)
-                        val bargeFrames = if (hasHeadset) 4 else 8
+                        // With hardware AcousticEchoCanceler enabled on VOICE_COMMUNICATION:
+                        // - Headset barge-in is ultra-responsive (~60ms).
+                        // - Loudspeaker barge-in triggers reliably above measured AEC residual echo (~80ms).
+                        val bargeThreshold = if (hasHeadset) {
+                            0.15f
+                        } else {
+                            maxOf(0.20f, minOf(speakerEchoLevel.coerceAtMost(0.28f) * 1.40f, 0.38f))
+                        }
+                        val bargeFrames = if (hasHeadset) 3 else 4
                         if (amplitude > bargeThreshold) {
                             consecutiveVoicedFrames++
                             if (consecutiveVoicedFrames >= bargeFrames) {
-                                Log.i("JarvisService", "Voice barge-in: user spoke over assistant (amp=$amplitude, headset=$hasHeadset)")
-                                audioPlayer?.flush()
-                                try { tts?.stop() } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("JarvisConversationService", e) }
+                                Log.i("JarvisService", "Voice barge-in: owner spoke over assistant (amp=$amplitude, thr=$bargeThreshold, headset=$hasHeadset)")
+                                // Priority 1: Immediately preempt response/playback & suppress stale in-flight audio
+                                priorityController.preemptByOwnerVoice("voice_barge_in")
+                                suppressAudioUntilTurnComplete = true
+                                thinkingTimeoutJob?.cancel()
+                                thinkingTimeoutJob = null
+                                stopAllAudioImmediately(interrupted = true)
+
                                 val bargeAudio = synchronized(bargeRing) { bargeRing.toList().also { bargeRing.clear() } }
                                 for (b in bargeAudio) liveWebSocket?.sendAudioChunk(b)
                                 setConversationState(ConversationState.LISTENING)
                                 lastUserSpeechDetectedTime = now
                                 hasSpeechInCurrentUtterance = true
                                 hasSignalledUtteranceEnd = false
+                                pendingTypedUserText = ""
                                 currentTurnUserText.clear()
-                                currentTurnAssistantText.clear()
+                                synchronized(currentTurnAssistantText) { currentTurnAssistantText.clear() }
                                 _liveUserTranscript.value = ""
                                 _liveAssistantResponse.value = ""
                                 hasExecutedCommandInCurrentTurn = false
-                                totalVoicedFramesInCurrentUtterance = 4
+                                totalVoicedFramesInCurrentUtterance = bargeFrames
                                 synchronized(currentUtteranceAudioStream) {
                                     currentUtteranceAudioStream.reset()
                                     if (bargeAudio.isEmpty()) currentUtteranceAudioStream.write(chunk)
@@ -1816,10 +1945,10 @@ class JarvisConversationService : Service() {
                             }
                         } else {
                             consecutiveVoicedFrames = 0
-                            speakerEchoLevel = speakerEchoLevel * 0.95f + amplitude * 0.05f
+                            speakerEchoLevel = speakerEchoLevel * 0.94f + amplitude * 0.06f
                         }
                     }
-                    // Suppress mic audio from streaming to Gemini ONLY while assistant is physically speaking over loudspeaker.
+                    // Suppress mic audio from streaming to Gemini until barge-in confirms genuine user speech.
                     return@AudioRecorder
                 }
 
@@ -1999,6 +2128,21 @@ class JarvisConversationService : Service() {
                                 } else {
                                     if (!hasSignalledUtteranceEnd) {
                                         hasSignalledUtteranceEnd = true
+                                        pendingTypedUserText = ""
+                                        priorityController.onVoiceUtteranceCompleteForResponse()
+                                        suppressAudioUntilTurnComplete = false
+                                        val spokenSoFar = currentTurnUserText.toString().trim()
+                                        if (spokenSoFar.isNotEmpty()) {
+                                            val adaptation = try {
+                                                com.jarvis.assistant.data.preferences.CommanderProfile.applyCommanderInstruction(
+                                                    applicationContext,
+                                                    spokenSoFar
+                                                )
+                                            } catch (_: Exception) { null }
+                                            if (adaptation != null) {
+                                                refreshCachedSystemPromptAsync()
+                                            }
+                                        }
                                         maybeReleaseDuckFocus() // the user stopped talking: bring the video/music back to normal right away
                                         // If screen capture is active, send one fresh snapshot right with the question
                                         if (com.jarvis.assistant.vision.ScreenCaptureManager.getInstance().isSharing.value) {
@@ -3231,10 +3375,15 @@ class JarvisConversationService : Service() {
                                 } else {
                                     result.put("system_directive", "TASK COMPLETED: Speak ONE short confirmation sentence to the user in your natural voice: '$summary'. Do NOT repeat if already spoken.")
                                 }
-                                if (!SilentTaskPolicy.isAudioSuppressed() && !alreadySpoke && liveWebSocket?.isSessionReady() != true) {
+                                if (!SilentTaskPolicy.isAudioSuppressed() && !alreadySpoke && liveWebSocket?.isSessionReady() != true &&
+                                    priorityController.shouldAcceptResponseForActiveTurn()
+                                ) {
                                     // Offline fallback: speak via TTS only when Gemini Live is offline
                                     lastCompletedTaskSummary = null
-                                    tts?.speak(summary, TextToSpeech.QUEUE_FLUSH, null, "task_done")
+                                    audioPlayer?.flush(interrupted = false)
+                                    if (priorityController.beginPlayback(ConversationPriorityController.PlaybackKind.TTS)) {
+                                        tts?.speak(summary, TextToSpeech.QUEUE_FLUSH, null, "task_done")
+                                    }
                                 }
                             }
                         }
@@ -4014,8 +4163,9 @@ class JarvisConversationService : Service() {
     private fun finalizeTurn() {
         val rawReply = currentTurnAssistantText.toString().trim()
         val reply = rawReply.replace(Regex("\\s+"), " ")
-        val rawQuery = currentTurnUserText.toString().trim()
+        val rawQuery = currentTurnUserText.toString().trim().ifEmpty { pendingTypedUserText.trim() }
         val query = rawQuery.replace(Regex("\\s+"), " ")
+        pendingTypedUserText = ""
         val app = application as? JarvisApp
 
         if (query.isNotEmpty()) {
@@ -4033,6 +4183,7 @@ class JarvisConversationService : Service() {
                     userText = query.ifEmpty { "Spoken user query" },
                     jarvisText = reply
                 )
+                refreshCachedSystemPromptAsync()
             }
         }
         currentTurnAssistantText.clear()
@@ -4064,7 +4215,9 @@ class JarvisConversationService : Service() {
         _isSessionOn.value = false
         releaseWifiLock()
         finalizeTurn()
-
+        priorityController.reset()
+        suppressAudioUntilTurnComplete = false
+        pendingTypedUserText = ""
 
         currentTurnAssistantText.clear()
         currentTurnUserText.clear()
@@ -4075,7 +4228,7 @@ class JarvisConversationService : Service() {
         audioRecorder?.stop()
         audioRecorder = null
 
-        audioPlayer?.flush()
+        stopAllAudioImmediately(interrupted = false)
         audioPlayer?.release()
         audioPlayer = null
 
@@ -4791,9 +4944,13 @@ class JarvisConversationService : Service() {
                     liveWebSocket?.isSessionReady() == true
                 if (canPrompt) {
                     promptedVoiceRequestId = head.id
+                    val ownerTitle = com.jarvis.assistant.data.preferences.CommanderProfile.effectiveTitle(
+                        this@JarvisConversationService,
+                        preferences.userName
+                    )
                     liveWebSocket?.sendClientContent(
                         "Notice for the owner: A Telegram request just arrived: \"${head.summary}\". " +
-                            "Politely ask the owner (addressing them naturally, e.g., My King) if they want you to run this right now, " +
+                            "Politely ask the owner (addressing them naturally as $ownerTitle) if they want you to run this right now, " +
                             "then wait for YES or NO. Do NOT execute any tool for this Telegram request until the owner says yes."
                     )
                 }

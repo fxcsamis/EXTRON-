@@ -7,9 +7,10 @@ import android.util.Log
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class AudioPlayer(
-    private val onPlaybackStateChanged: (isPlaying: Boolean) -> Unit,
+    private val onPlaybackStateChanged: (isPlaying: Boolean, wasInterrupted: Boolean) -> Unit,
     private val onPlaybackAmplitude: (amplitude: Float) -> Unit
 ) {
     companion object {
@@ -19,9 +20,15 @@ class AudioPlayer(
         const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
     }
 
+    private data class Chunk(
+        val data: ByteArray,
+        val generation: Long
+    )
+
     private var audioTrack: AudioTrack? = null
     private val trackLock = Any()
-    private val audioQueue = LinkedBlockingQueue<ByteArray>()
+    private val audioQueue = LinkedBlockingQueue<Chunk>()
+    private val generationCounter = AtomicLong(1L)
     private val isRunning = AtomicBoolean(false)
     private val isPlayingState = AtomicBoolean(false)
     private var playbackThread: Thread? = null
@@ -62,6 +69,8 @@ class AudioPlayer(
 
     private val isTurnComplete = AtomicBoolean(false)
 
+    fun currentGeneration(): Long = generationCounter.get()
+
     fun notifyTurnComplete() {
         isTurnComplete.set(true)
     }
@@ -80,11 +89,11 @@ class AudioPlayer(
                     // If not currently playing, wait for chunks and start AudioTrack before writing
                     if (!isPlayingState.get()) {
                         val firstChunk = audioQueue.poll(30, TimeUnit.MILLISECONDS)
-                        if (firstChunk != null && firstChunk.isNotEmpty()) {
+                        if (firstChunk != null && firstChunk.data.isNotEmpty() && firstChunk.generation == generationCounter.get()) {
                             isTurnComplete.set(false)
                             isPlayingState.set(true)
                             silenceCounter = 0
-                            onPlaybackStateChanged(true)
+                            onPlaybackStateChanged(true, false)
 
                             // Start hardware track immediately so write() streams smoothly without blocking
                             synchronized(trackLock) {
@@ -99,21 +108,28 @@ class AudioPlayer(
                                 }
                             }
 
-                            writeToTrack(firstChunk)
-                            val amplitude = AudioUtils.calculateRmsNormalized(firstChunk, firstChunk.size)
-                            onPlaybackAmplitude(amplitude)
+                            if (firstChunk.generation == generationCounter.get()) {
+                                writeToTrack(firstChunk.data)
+                                val amplitude = AudioUtils.calculateRmsNormalized(firstChunk.data, firstChunk.data.size)
+                                onPlaybackAmplitude(amplitude)
+                            }
                         }
                         continue
                     }
 
                     // Currently playing: stream incoming chunks to the hardware AudioTrack
                     val chunk = audioQueue.poll(20, TimeUnit.MILLISECONDS)
-                    if (chunk != null && chunk.isNotEmpty()) {
+                    if (chunk != null && chunk.data.isNotEmpty()) {
+                        if (chunk.generation != generationCounter.get()) {
+                            continue
+                        }
                         silenceCounter = 0
-                        val amplitude = AudioUtils.calculateRmsNormalized(chunk, chunk.size)
+                        val amplitude = AudioUtils.calculateRmsNormalized(chunk.data, chunk.data.size)
                         onPlaybackAmplitude(amplitude)
 
-                        writeToTrack(chunk)
+                        if (chunk.generation == generationCounter.get()) {
+                            writeToTrack(chunk.data)
+                        }
                     } else {
                         silenceCounter++
                         // Clean turn completion:
@@ -124,9 +140,8 @@ class AudioPlayer(
                         //    coming, and the answer stopped and restarted in pieces.
                         val shouldFinish = (isTurnComplete.get() && silenceCounter >= 8) || (silenceCounter >= 90)
 
-                        if (shouldFinish && isPlayingState.get()) {
-                            isPlayingState.set(false)
-                            onPlaybackStateChanged(false)
+                        if (shouldFinish && isPlayingState.getAndSet(false)) {
+                            onPlaybackStateChanged(false, false)
                             onPlaybackAmplitude(0f)
                         }
                     }
@@ -142,18 +157,22 @@ class AudioPlayer(
         }
     }
 
-    fun enqueueAudio(pcmData: ByteArray) {
+    fun enqueueAudio(pcmData: ByteArray, generation: Long = generationCounter.get()) {
+        if (generation != generationCounter.get()) return
         if (pcmData.size >= 16) {
             val validLen = pcmData.size and 1.inv()
             val aligned = if (validLen == pcmData.size) pcmData else pcmData.copyOf(validLen)
-            audioQueue.offer(aligned)
+            if (generation == generationCounter.get()) {
+                audioQueue.offer(Chunk(aligned, generation))
+            }
         }
     }
 
     /**
-     * Instantly flushes audio playback upon interruption.
+     * Instantly flushes audio playback upon interruption or session stop.
      */
-    fun flush() {
+    fun flush(interrupted: Boolean = true) {
+        generationCounter.incrementAndGet()
         audioQueue.clear()
         isTurnComplete.set(true)
         synchronized(trackLock) {
@@ -170,7 +189,7 @@ class AudioPlayer(
             }
         }
         if (isPlayingState.getAndSet(false)) {
-            onPlaybackStateChanged(false)
+            onPlaybackStateChanged(false, interrupted)
             onPlaybackAmplitude(0f)
         }
     }
@@ -178,6 +197,7 @@ class AudioPlayer(
     fun isPlaying(): Boolean = isPlayingState.get() || !audioQueue.isEmpty()
 
     fun release() {
+        generationCounter.incrementAndGet()
         isRunning.set(false)
         playbackThread?.interrupt()
         playbackThread = null

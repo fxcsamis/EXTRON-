@@ -23,7 +23,7 @@ object StateBackup {
 
     /** Plain (unencrypted) preference files that hold learned or chosen settings. */
     private val PREF_FILES = listOf(
-        "jarvis_prefs", "arkitak_call_assistant", "arkitak_chat_proxy", "arkitak_app_profiles", "music_prefs",
+        "jarvis_prefs", "arkitak_commander_profile", "arkitak_call_assistant", "arkitak_chat_proxy", "arkitak_app_profiles", "music_prefs",
         "arkitak_power", "arkitak_offline", "arkitak_longmem_state", "arkitak_nickname_prefs", "terminal", "thermal_guard"
     )
     /** Files in the app's private folder that are worth keeping (name -> restore rule). */
