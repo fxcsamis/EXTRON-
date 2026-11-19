@@ -35,8 +35,30 @@ data class AcousticFeatures(
     val energyCoeffVar: Float,
     val highFreqRatio: Float,
     val isLikelyPlayback: Boolean,
-    val isLikelySynthetic: Boolean
-)
+    val isLikelySynthetic: Boolean,
+    val midBandRatio: Float = 0f,
+    val envelope16: FloatArray? = null
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AcousticFeatures) return false
+        return durationMs == other.durationMs &&
+            rmsEnergy == other.rmsEnergy &&
+            peakAmplitude == other.peakAmplitude &&
+            crestFactor == other.crestFactor &&
+            clippingRatio == other.clippingRatio &&
+            zcrMean == other.zcrMean &&
+            zcrVariance == other.zcrVariance &&
+            energyCoeffVar == other.energyCoeffVar &&
+            highFreqRatio == other.highFreqRatio &&
+            isLikelyPlayback == other.isLikelyPlayback &&
+            isLikelySynthetic == other.isLikelySynthetic &&
+            midBandRatio == other.midBandRatio &&
+            (envelope16?.contentEquals(other.envelope16) ?: (other.envelope16 == null))
+    }
+
+    override fun hashCode(): Int = durationMs.hashCode()
+}
 
 data class SpoofCheckResult(
     val passed: Boolean,
@@ -61,13 +83,16 @@ data class ActiveChallenge(
 /**
  * Multi-layer anti-spoofing engine combining:
  * 1. Fresh single-use random challenge-response (4-digit PINs or challenge words, never reused).
- * 2. Playback/replay detection (byte hash deduplication, near-zero cosine vector clones, crest/high-freq filtering).
- * 3. Synthetic / TTS / deepfake heuristics (unnaturally uniform frame cadence, robotic zero-variance modulation).
+ * 2. Playback/replay detection (byte hash deduplication, near-zero cosine vector clones,
+ *    shift/gain-invariant normalized acoustic envelope matching, loudspeaker band/clipping checks).
+ * 3. Synthetic / TTS / deepfake heuristics (unnaturally uniform frame cadence and robotic zero-variance modulation).
  */
 object VoiceAntiSpoofingEngine {
 
     private const val CHALLENGE_TTL_MS = 45_000L
     private const val IDENTICAL_VECTOR_DIST_THRESHOLD = 0.032f
+    private const val SCALED_REPLAY_ENV_CORR_THRESHOLD = 0.975f
+    private const val SCALED_REPLAY_VEC_DIST_THRESHOLD = 0.12f
     private const val RECENT_VECTOR_WINDOW_MS = 120_000L
     private const val MAX_RECENT_VECTORS = 12
     private const val MAX_USED_CHALLENGES = 128
@@ -83,6 +108,7 @@ object VoiceAntiSpoofingEngine {
     private data class RecentUtterance(
         val pcmSha256: String,
         val vector: FloatArray?,
+        val envelope16: FloatArray?,
         val timestampMs: Long
     )
 
@@ -301,7 +327,6 @@ object VoiceAntiSpoofingEngine {
         val pcmHash = sha256Hex(pcmAudio)
 
         synchronized(recentLock) {
-            // Prune expired entries
             while (recentUtterances.isNotEmpty() && nowMs - recentUtterances.first().timestampMs > RECENT_VECTOR_WINDOW_MS) {
                 recentUtterances.removeFirst()
             }
@@ -326,11 +351,25 @@ object VoiceAntiSpoofingEngine {
                             features = features
                         )
                     }
+                    // Shift/gain-invariant acoustic envelope correlation catches gain-scaled or trimmed replays
+                    val envA = features.envelope16
+                    val envB = prev.envelope16
+                    if (dist < SCALED_REPLAY_VEC_DIST_THRESHOLD && envA != null && envB != null &&
+                        maxShiftCorrelation(envA, envB) >= SCALED_REPLAY_ENV_CORR_THRESHOLD
+                    ) {
+                        return SpoofCheckResult(
+                            passed = false,
+                            reason = SpoofFailureReason.REPLAY_IDENTICAL_VECTOR,
+                            message = "Gain-scaled or cropped recorded playback detected.",
+                            requiresNativeFallback = true,
+                            features = features
+                        )
+                    }
                 }
             }
             if (recordHistory) {
                 if (recentUtterances.size >= MAX_RECENT_VECTORS) recentUtterances.removeFirst()
-                recentUtterances.addLast(RecentUtterance(pcmHash, vector?.copyOf(), nowMs))
+                recentUtterances.addLast(RecentUtterance(pcmHash, vector?.copyOf(), features.envelope16?.copyOf(), nowMs))
             }
         }
 
@@ -363,8 +402,9 @@ object VoiceAntiSpoofingEngine {
     }
 
     /**
-     * Lightweight on-device DSP telemetry over 16kHz 16-bit signed PCM frames.
-     * Detects loudspeaker cutoff / heavy clipping (replay) and zero-variance synthetic tones/TTS cadences.
+     * On-device DSP telemetry over 16kHz 16-bit signed PCM frames.
+     * Detects loudspeaker cutoff / boxy speaker overload + heavy clipping (replay),
+     * zero-variance synthetic tones/TTS cadences, and extracts a normalized 16-bin energy envelope.
      */
     fun extractAcousticFeatures(pcmAudio: ByteArray): AcousticFeatures {
         val sampleCount = pcmAudio.size / 2
@@ -394,6 +434,7 @@ object VoiceAntiSpoofingEngine {
         // 20ms windows (320 samples at 16kHz)
         val frameSize = 320
         val frameEnergies = ArrayList<Float>()
+        val allFrameEnergies = ArrayList<Float>()
         val frameZcrs = ArrayList<Float>()
         var idx = 0
         while (idx + frameSize <= sampleCount) {
@@ -406,6 +447,7 @@ object VoiceAntiSpoofingEngine {
                 if ((cur >= 0f && prev < 0f) || (cur < 0f && prev >= 0f)) crossings++
             }
             val frameRms = sqrt(e / frameSize).toFloat()
+            allFrameEnergies.add(frameRms)
             if (frameRms > 0.005f) {
                 frameEnergies.add(frameRms)
                 frameZcrs.add(crossings.toFloat() / frameSize)
@@ -424,15 +466,48 @@ object VoiceAntiSpoofingEngine {
             sd / m
         }
 
-        // Band energy ratio using two-point DFT magnitude estimates (4.8kHz & 6.2kHz vs 500Hz & 1.2kHz)
-        val lowEnergy = goertzelPower(samples, 500f) + goertzelPower(samples, 1200f)
-        val highEnergy = goertzelPower(samples, 4800f) + goertzelPower(samples, 6200f)
+        // Multi-band spectral check via Goertzel DFT estimates
+        val lowEnergy = goertzelPower(samples, 450f) + goertzelPower(samples, 950f)
+        val midEnergy = goertzelPower(samples, 1900f) + goertzelPower(samples, 2800f)
+        val highEnergy = goertzelPower(samples, 5200f) + goertzelPower(samples, 6400f)
+        val totalBand = lowEnergy + midEnergy + highEnergy + 1e-9
         val highFreqRatio = (highEnergy / (lowEnergy + highEnergy + 1e-9)).toFloat()
+        val midBandRatio = (midEnergy / totalBand).toFloat()
 
-        // Heavy digital clipping (> 8%) paired with squashed dynamic range indicates hot speaker-to-mic overload
-        val playbackSignal = clippingRatio > 0.08f && crestFactor < 2.2f
-        // Synthetic pure oscillators or unnaturally flat TTS envelopes with >= 6 active frames have near-zero cadence variance
-        val syntheticSignal = frameEnergies.size >= 6 && energyCoeffVar < 0.04f && zcrVariance < 0.0001f
+        // Envelope quantization into 16 L2-normalized bins for gain/shift-invariant replay matching
+        val env16 = if (allFrameEnergies.size >= 8) {
+            val bins = FloatArray(16)
+            val step = allFrameEnergies.size.toFloat() / 16f
+            var normSq = 0.0
+            for (b in 0 until 16) {
+                val start = (b * step).toInt().coerceIn(0, allFrameEnergies.size - 1)
+                val end = (((b + 1) * step).toInt()).coerceIn(start + 1, allFrameEnergies.size)
+                var sum = 0f
+                for (j in start until end) sum += allFrameEnergies[j]
+                val avg = sum / (end - start)
+                bins[b] = avg
+                normSq += avg * avg
+            }
+            val norm = sqrt(normSq).toFloat()
+            if (norm > 1e-6f) {
+                for (b in 0 until 16) bins[b] /= norm
+                bins
+            } else null
+        } else null
+
+        // Heavy digital clipping paired with squashed dynamic range indicates loudspeaker-to-mic overload,
+        // OR severe small-speaker boxy mid concentration (>82%) with dead HF (<0.2%) + low dynamic crest + clipping.
+        val heavyClippingReplay = clippingRatio > 0.08f && crestFactor < 2.2f
+        val boxySpeakerReplay = frameEnergies.size >= 8 &&
+            midBandRatio > 0.82f &&
+            highFreqRatio < 0.002f &&
+            crestFactor < 2.6f &&
+            clippingRatio > 0.02f
+        val playbackSignal = heavyClippingReplay || boxySpeakerReplay
+
+        // Synthetic pure oscillators or unnaturally flat TTS envelopes with zero cadence jitter
+        val syntheticSignal = (frameEnergies.size >= 6 && energyCoeffVar < 0.04f && zcrVariance < 0.0001f) ||
+            (frameEnergies.size >= 10 && energyCoeffVar < 0.055f && zcrVariance < 0.00004f)
 
         return AcousticFeatures(
             durationMs = (sampleCount * 1000L) / 16000L,
@@ -445,8 +520,33 @@ object VoiceAntiSpoofingEngine {
             energyCoeffVar = energyCoeffVar,
             highFreqRatio = highFreqRatio,
             isLikelyPlayback = playbackSignal,
-            isLikelySynthetic = syntheticSignal
+            isLikelySynthetic = syntheticSignal,
+            midBandRatio = midBandRatio,
+            envelope16 = env16
         )
+    }
+
+    private fun maxShiftCorrelation(a: FloatArray, b: FloatArray): Float {
+        if (a.size != 16 || b.size != 16) return 0f
+        var best = 0f
+        for (shift in -2..2) {
+            var dot = 0f
+            var na = 0f
+            var nb = 0f
+            for (i in 0 until 16) {
+                val j = i + shift
+                if (j in 0 until 16) {
+                    dot += a[i] * b[j]
+                    na += a[i] * a[i]
+                    nb += b[j] * b[j]
+                }
+            }
+            val denom = sqrt(na * nb)
+            if (denom > 1e-6f) {
+                best = maxOf(best, dot / denom)
+            }
+        }
+        return best
     }
 
     private fun goertzelPower(samples: FloatArray, targetFreqHz: Float): Double {

@@ -166,4 +166,20 @@ class DeviceKnowledgeStoreRobolectricTest {
         assertTrue(restoredSnap.apps.containsKey("com.example.notes"))
         assertTrue(DeviceKnowledgeStore.searchApps(ctx, "Notes").any { it.packageName == "com.example.notes" })
     }
+
+    @Test
+    fun deviceProfileScanWithReport_runsFullScanOnceAndReconcilesDeltasAfterward() {
+        val firstReport = DeviceProfile.scanWithReport(ctx, forceRescan = false)
+        assertTrue(firstReport.isNotEmpty())
+        assertEquals(1, DeviceKnowledgeStore.getSnapshot(ctx)!!.fullScanCount)
+
+        // Second call (e.g. reopening SetupActivity) must NOT re-run full scan
+        installFakePackage("com.example.reader", "Reader", versionName = "1.0", versionCode = 1L, isSystem = false)
+        val secondReport = DeviceProfile.scanWithReport(ctx, forceRescan = false)
+        assertTrue(secondReport.any { it.ok && it.detail.contains("Cached deep scan verified") })
+        val snap = DeviceKnowledgeStore.getSnapshot(ctx)!!
+        assertEquals(1, snap.fullScanCount)
+        assertTrue(snap.apps.containsKey("com.example.reader"))
+    }
 }
+

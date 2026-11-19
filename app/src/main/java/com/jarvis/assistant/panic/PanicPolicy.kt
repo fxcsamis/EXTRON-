@@ -107,8 +107,12 @@ object PanicPolicy {
         "imei", "imsi", "iccid", "sim", "phone_number", "phonenumber", "msisdn", "serial", "android_id"
     )
 
-    private val ARM_COMMANDS = setOf("panic", "panic on", "arm panic", "panic arm")
-    private val DISARM_COMMANDS = setOf("disarm", "panic off", "unpanic", "panic disarm")
+    private val ARM_COMMANDS = setOf(
+        "panic", "panic on", "panic mode", "panic mode on", "arm panic", "panic arm"
+    )
+    private val DISARM_COMMANDS = setOf(
+        "disarm", "panic off", "panic mode off", "unpanic", "panic disarm"
+    )
     private val YES_TOKENS = setOf("yes", "y", "yeah", "yep", "ok", "okay", "sure", "haan", "ha", "hya", "hae")
     private val NO_TOKENS = setOf("no", "n", "nah", "nope", "na")
     private val CANCEL_TOKENS = setOf("cancel", "abort", "stop")
@@ -156,6 +160,16 @@ object PanicPolicy {
     }
 
     fun isCancelCommand(raw: String): Boolean = normalizeCmd(raw) in CANCEL_TOKENS
+
+    /**
+     * Matches standalone `"set pin <value>"` or `"panic set pin <value>"` outside an interactive session.
+     * Returns candidate pin string (unvalidated so caller can report format errors) or null if not a set-pin attempt.
+     */
+    fun extractStandaloneSetPinCandidate(raw: String): String? {
+        val trimmed = raw.trim().removePrefix("/")
+        val m = Regex("^(?:panic\\s+)?set\\s+pin\\s+(.+)$", RegexOption.IGNORE_CASE).find(trimmed)
+        return m?.groupValues?.getOrNull(1)?.trim()
+    }
 
     /**
      * Extracts PIN digits from `"set pin 4821"`, `"pin 4821"`, or bare digits when in prompt mode.

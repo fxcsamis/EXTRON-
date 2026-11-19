@@ -358,4 +358,58 @@ class TelegramLiveDemoRobolectricTest {
             )
         )
     }
+
+    @Test
+    fun deferredOfflineTaskKeepsOfflineModeOffUntilSilentTaskOutcomeThenRearms() = runSuspendPumpingMainLooper {
+        ChatLlm.saveMode(ctx, "auto", "", "", "")
+        OfflineMode.start(ctx, 30 * 60_000L)
+        assertTrue(OfflineMode.isOffline(ctx))
+
+        val sent = Collections.synchronizedList(mutableListOf<RecordedReply>())
+        var completionLatch = CountDownLatch(1)
+        TelegramBridge.testTransport = object : TelegramBridge.TestTransport {
+            override fun send(chatId: String, text: String, hasYesNoMarkup: Boolean): Long {
+                if (text != "Thinking 💭") {
+                    sent += RecordedReply(chatId, text, hasYesNoMarkup, isEdit = false)
+                    completionLatch.countDown()
+                }
+                return 700L + sent.size
+            }
+            override fun edit(chatId: String, messageId: Long, text: String, hasYesNoMarkup: Boolean) {
+                sent += RecordedReply(chatId, text, hasYesNoMarkup, isEdit = true)
+                completionLatch.countDown()
+            }
+        }
+        TelegramAgent.attach(ctx)
+        TelegramAgent.mainApiKeyProvider = { "test-main-key" }
+        TelegramBridge.agentRunnerOnResume = { app, task ->
+            TelegramAgent.enqueueSilentTask(app, task, chatId, thinking = null)
+        }
+
+        try {
+            // Step 1: Task arrives while offline -> prompts owner
+            val prompt = TelegramBridge.answer(ctx, botToken, chatId, "open youtube")
+            assertTrue(prompt.contains("Offline mode is ON until"))
+
+            // Step 2: Owner replies Yes -> returns DEFERRED and OfflineMode MUST remain OFF while silent task executes
+            val yesRes = TelegramBridge.answer(ctx, botToken, chatId, "Yes")
+            assertEquals(TelegramAgent.DEFERRED, yesRes)
+            assertFalse("OfflineMode must stay OFF while deferred silent task is running", OfflineMode.isOffline(ctx))
+
+            // Step 3: Silent task finishes -> OfflineMode is automatically re-armed and final reply contains resume notice
+            completionLatch = CountDownLatch(1)
+            com.jarvis.assistant.background.JarvisConversationService.silentTaskOutcomeListener?.invoke(
+                RemoteTaskOutcome(success = true, steps = 1, whatChanged = "Opened YouTube", errors = "", rawText = "Opened YouTube.")
+            )
+            assertTrue("Timed out waiting for final Telegram reply", completionLatch.await(5, TimeUnit.SECONDS))
+            assertTrue("OfflineMode must re-arm automatically after silent task outcome", OfflineMode.isOffline(ctx))
+            assertTrue("Expected final Telegram reply after outcome", sent.isNotEmpty())
+            val finalReply = sent.last().text
+            assertTrue("Final reply should mention Offline mode back on: $finalReply", finalReply.contains("Offline mode is back on until"))
+        } finally {
+            TelegramAgent.detach()
+        }
+    }
 }
+
+

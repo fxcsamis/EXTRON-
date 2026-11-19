@@ -21,7 +21,9 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 interface VoiceCryptoProvider {
@@ -69,6 +71,8 @@ object VoiceCryptoStore {
     private const val K_BOUND_DEVICE_HASH = "voice_bound_device_hash"
     private const val K_PRIMARY_CARD_ID = "voice_primary_card_id"
     private const val K_REGISTERED_CARDS_JSON = "voice_registered_cards"
+    private const val K_LAST_HEALTH = "voice_last_health"
+    private const val PBKDF2_ITERATIONS = 20_000
 
     @Volatile var cryptoProviderForTesting: VoiceCryptoProvider? = null
     @Volatile var deviceFingerprintProviderForTesting: ((Context) -> String)? = null
@@ -82,20 +86,35 @@ object VoiceCryptoStore {
     @Volatile private var runtimeHealth: VoiceStorageHealth = VoiceStorageHealth.INACTIVE_NOT_ENROLLED
     @Volatile private var runtimeStatusNote: String = ""
 
+    private fun setRuntimeHealth(ctx: Context, health: VoiceStorageHealth, note: String) {
+        runtimeHealth = health
+        runtimeStatusNote = note
+        metaPrefs(ctx).edit().putString(K_LAST_HEALTH, health.name).apply()
+    }
+
     fun currentHealth(ctx: Context): VoiceStorageHealth {
-        if (!isVoiceLockExpected(ctx)) return VoiceStorageHealth.INACTIVE_NOT_ENROLLED
-        return runtimeHealth
+        val app = ctx.applicationContext
+        com.jarvis.assistant.audio.OwnerVoiceManager.recordAppContext(app)
+        if (!isVoiceLockExpected(app)) return VoiceStorageHealth.INACTIVE_NOT_ENROLLED
+        val current = runtimeHealth
+        if (current != VoiceStorageHealth.INACTIVE_NOT_ENROLLED) return current
+        // Cold process restart while locked: re-verify immediately fail-closed instead of reporting stale INACTIVE
+        return SdCardStateMonitor.checkStorageHealth(app, AppPreferences(app), triggeredByRemovalEvent = false)
     }
 
     fun currentStatusNote(): String = runtimeStatusNote
 
     fun isVoiceAuthUsable(ctx: Context, prefs: AppPreferences): Boolean {
-        if (!isVoiceLockExpected(ctx) || !prefs.isOwnerVoiceEnabled || !prefs.hasOwnerVoiceProfile()) return false
-        return runtimeHealth == VoiceStorageHealth.ACTIVE_VERIFIED
+        val app = ctx.applicationContext
+        com.jarvis.assistant.audio.OwnerVoiceManager.recordAppContext(app)
+        if (!isVoiceLockExpected(app) || !prefs.isOwnerVoiceEnabled || !prefs.hasOwnerVoiceProfile()) return false
+        return currentHealth(app) == VoiceStorageHealth.ACTIVE_VERIFIED
     }
 
-    fun isVoiceLockExpected(ctx: Context): Boolean =
-        metaPrefs(ctx).getBoolean(K_EXPECTED_LOCKED, false)
+    fun isVoiceLockExpected(ctx: Context): Boolean {
+        com.jarvis.assistant.audio.OwnerVoiceManager.recordAppContext(ctx.applicationContext)
+        return metaPrefs(ctx).getBoolean(K_EXPECTED_LOCKED, false)
+    }
 
     fun activeEpoch(ctx: Context): Long =
         metaPrefs(ctx).getLong(K_ACTIVE_EPOCH, 0L)
@@ -179,15 +198,47 @@ object VoiceCryptoStore {
         return sha256Hex(hw.toByteArray(Charsets.UTF_8))
     }
 
-    /** Derives distinct 256-bit AES and HMAC keys bound to device + cardId. */
-    private fun deriveCardKeys(deviceHash: String, cardId: String): Pair<SecretKey, ByteArray> {
+    private fun generateCardSalt(): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+
+    /** Salted device binding tag written to SD instead of plaintext [deviceHash]. */
+    internal fun computeDeviceTag(deviceHash: String, cardId: String, cardSalt: String): String =
+        sha256Hex("TAG-v3|$deviceHash|$cardId|$cardSalt".toByteArray(Charsets.UTF_8))
+
+    /** Schema v3 PBKDF2-HMAC-SHA256 512-bit key derivation split into AES-256 + HMAC-SHA256 keys. */
+    private fun deriveCardKeysV3(deviceHash: String, cardId: String, cardSalt: String): Pair<SecretKey, ByteArray> {
+        val salt = sha256Raw("ARKITAK-VOICE-v3|$cardId|$cardSalt".toByteArray(Charsets.UTF_8))
+        val spec = PBEKeySpec(deviceHash.toCharArray(), salt, PBKDF2_ITERATIONS, 512)
+        val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        val aesMaterial = raw.copyOfRange(0, 32)
+        val macMaterial = raw.copyOfRange(32, 64)
+        return SecretKeySpec(aesMaterial, "AES") to macMaterial
+    }
+
+    /** Legacy v2 key derivation kept solely for backward-compatible vault migration/reading. */
+    private fun deriveCardKeysV2(deviceHash: String, cardId: String): Pair<SecretKey, ByteArray> {
         val encMaterial = sha256Raw("ARKITAK-VOICE-ENC-v2|$deviceHash|$cardId".toByteArray(Charsets.UTF_8))
         val macMaterial = sha256Raw("ARKITAK-VOICE-MAC-v2|$deviceHash|$cardId".toByteArray(Charsets.UTF_8))
         return SecretKeySpec(encMaterial, "AES") to macMaterial
     }
 
-    private fun computeCardManifestHmac(deviceHash: String, cardId: String, epoch: Long): String {
-        val (_, macKey) = deriveCardKeys(deviceHash, cardId)
+    private fun computeCardManifestHmacV3(
+        deviceHash: String,
+        cardId: String,
+        cardSalt: String,
+        deviceTag: String,
+        epoch: Long
+    ): String {
+        val (_, macKey) = deriveCardKeysV3(deviceHash, cardId, cardSalt)
+        val payload = "MANIFEST-v3|$cardId|$deviceTag|$epoch".toByteArray(Charsets.UTF_8)
+        return Base64.encodeToString(hmacSha256(macKey, payload), Base64.NO_WRAP)
+    }
+
+    private fun computeCardManifestHmacV2(deviceHash: String, cardId: String, epoch: Long): String {
+        val (_, macKey) = deriveCardKeysV2(deviceHash, cardId)
         val payload = "MANIFEST|$cardId|$deviceHash|$epoch".toByteArray(Charsets.UTF_8)
         return Base64.encodeToString(hmacSha256(macKey, payload), Base64.NO_WRAP)
     }
@@ -195,31 +246,37 @@ object VoiceCryptoStore {
     // ------------------------------------------------------------------ storage / SD card discovery
 
     /**
-     * Discovers removable SD card ARKITAK voice directories first.
+     * Discovers removable SD card ARKITAK voice directories, deduplicated per physical SD volume
+     * so a single physical SD card never double-counts or splits across two roots.
      * In tests, [removableSdDirsProviderForTesting] can point directly at Robolectric shadow mounts.
      */
     fun discoverRemovableSdVoiceDirs(ctx: Context): List<File> {
         val injected = removableSdDirsProviderForTesting?.invoke(ctx)
         if (injected != null) {
-            return injected.map { File(File(it, SdCardMemory.FOLDER), VOICE_FOLDER) }
+            return injected.distinctBy { it.absolutePath }.map { File(File(it, SdCardMemory.FOLDER), VOICE_FOLDER) }
         }
         val app = ctx.applicationContext
         val granted = SdCardMemory.allFilesGranted(app)
-        val out = LinkedHashSet<File>()
+        val byVolume = LinkedHashMap<String, File>()
         val dirs = try { app.getExternalFilesDirs(null) } catch (_: Exception) { emptyArray<File?>() }
         for (d in dirs) {
             if (d == null) continue
             val removable = try { Environment.isExternalStorageRemovable(d) } catch (_: Exception) { false }
             val mounted = try { Environment.getExternalStorageState(d) == Environment.MEDIA_MOUNTED } catch (_: Exception) { false }
             if (removable && mounted) {
-                if (granted) {
-                    val sdRoot = File(d.absolutePath.substringBefore("/Android/"), SdCardMemory.FOLDER)
-                    out.add(File(sdRoot, VOICE_FOLDER))
+                val volRoot = d.absolutePath.substringBefore("/Android/").ifBlank { d.absolutePath }
+                val primaryDir = if (granted) {
+                    File(File(volRoot, SdCardMemory.FOLDER), VOICE_FOLDER)
+                } else {
+                    File(File(d, SdCardMemory.FOLDER), VOICE_FOLDER)
                 }
-                out.add(File(File(d, SdCardMemory.FOLDER), VOICE_FOLDER))
+                // Pick the canonical persistent directory per removable physical SD volume
+                if (!byVolume.containsKey(volRoot)) {
+                    byVolume[volRoot] = primaryDir
+                }
             }
         }
-        return out.toList()
+        return byVolume.values.toList()
     }
 
     /** All storage voice dirs (removable SD cards first, then fallback app-local vault mirror when no SD present). */
@@ -272,9 +329,14 @@ object VoiceCryptoStore {
             }
         }
 
+        val normalizedCards = cards.distinctBy { it.cardId }.take(MAX_BACKUP_CARDS).map { card ->
+            if (card.cardSalt.isBlank()) card.copy(cardSalt = generateCardSalt()) else card
+        }
+
         val finalVault = vault.copy(
+            schemaVersion = 3,
             primaryOwner = updatedOwner,
-            authorizedCards = cards.distinctBy { it.cardId }.take(MAX_BACKUP_CARDS),
+            authorizedCards = normalizedCards,
             epoch = existingEpoch,
             updatedAt = System.currentTimeMillis()
         )
@@ -318,16 +380,17 @@ object VoiceCryptoStore {
             .putString(K_REGISTERED_CARDS_JSON, cardsToJsonString(finalVault.authorizedCards))
             .apply()
 
-        runtimeHealth = if (!requiresSd || sdWrittenCount > 0) {
+        val targetHealth = if (!requiresSd || sdWrittenCount > 0) {
             VoiceStorageHealth.ACTIVE_VERIFIED
         } else {
             VoiceStorageHealth.UNAVAILABLE_SD_REMOVED
         }
-        runtimeStatusNote = if (runtimeHealth == VoiceStorageHealth.ACTIVE_VERIFIED) {
+        val targetNote = if (targetHealth == VoiceStorageHealth.ACTIVE_VERIFIED) {
             "Encrypted profile verified ($sdWrittenCount SD card(s) synced)."
         } else {
             VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
         }
+        setRuntimeHealth(app, targetHealth, targetNote)
         return localOk || sdWrittenCount > 0
     }
 
@@ -343,13 +406,19 @@ object VoiceCryptoStore {
             val existingManifest = readCardManifest(dir)
             val cardId = existingManifest?.optString("cardId")?.takeIf { it.isNotBlank() }
                 ?: UUID.randomUUID().toString()
-            val hmac = computeCardManifestHmac(deviceHash, cardId, epoch)
+            val cardSalt = existingManifest?.optString("cardSalt")?.takeIf { it.isNotBlank() }
+                ?: generateCardSalt()
+            val deviceTag = computeDeviceTag(deviceHash, cardId, cardSalt)
+            val hmac = computeCardManifestHmacV3(deviceHash, cardId, cardSalt, deviceTag, epoch)
+            val registeredAt = System.currentTimeMillis()
             val manifest = JSONObject()
+                .put("schema", 3)
                 .put("cardId", cardId)
                 .put("label", label)
-                .put("deviceIdHash", deviceHash)
+                .put("cardSalt", cardSalt)
+                .put("deviceTag", deviceTag)
                 .put("epoch", epoch)
-                .put("registeredAt", System.currentTimeMillis())
+                .put("registeredAt", registeredAt)
                 .put("revoked", false)
                 .put("cardAuthHmac", hmac)
             writeTextAtomic(File(dir, CARD_MANIFEST_FILE), manifest.toString(2))
@@ -359,8 +428,9 @@ object VoiceCryptoStore {
                 pathHint = dir.absolutePath,
                 deviceIdHash = deviceHash,
                 epoch = epoch,
-                registeredAt = manifest.getLong("registeredAt"),
-                cardHmac = hmac
+                registeredAt = registeredAt,
+                cardHmac = hmac,
+                cardSalt = cardSalt
             )
         } catch (e: Exception) {
             Log.e(TAG, "Card registration failed at ${dir.path}: ${e.message}", e)
@@ -377,20 +447,24 @@ object VoiceCryptoStore {
     ): Boolean {
         return try {
             if (!dir.exists() && !dir.mkdirs()) return false
-            val hmacManifest = computeCardManifestHmac(deviceHash, card.cardId, epoch)
+            val salt = card.cardSalt.ifBlank { generateCardSalt() }
+            val deviceTag = computeDeviceTag(deviceHash, card.cardId, salt)
+            val hmacManifest = computeCardManifestHmacV3(deviceHash, card.cardId, salt, deviceTag, epoch)
             val manifest = JSONObject()
+                .put("schema", 3)
                 .put("cardId", card.cardId)
                 .put("label", card.label)
-                .put("deviceIdHash", deviceHash)
+                .put("cardSalt", salt)
+                .put("deviceTag", deviceTag)
                 .put("epoch", epoch)
                 .put("registeredAt", card.registeredAt)
                 .put("revoked", false)
                 .put("cardAuthHmac", hmacManifest)
             writeTextAtomic(File(dir, CARD_MANIFEST_FILE), manifest.toString(2))
 
-            val (aesKey, macKey) = deriveCardKeys(deviceHash, card.cardId)
+            val (aesKey, macKey) = deriveCardKeysV3(deviceHash, card.cardId, salt)
             val iv = ByteArray(GCM_IV_LEN).apply { SecureRandom().nextBytes(this) }
-            val aad = "SD_CARD|${card.cardId}|$deviceHash|$epoch".toByteArray(Charsets.UTF_8)
+            val aad = "SD_CARD_v3|${card.cardId}|$deviceTag|$epoch".toByteArray(Charsets.UTF_8)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
             cipher.updateAAD(aad)
@@ -400,9 +474,10 @@ object VoiceCryptoStore {
             val envelopeHmac = hmacSha256(macKey, macInput)
 
             val env = JSONObject()
-                .put("schema", 2)
+                .put("schema", 3)
                 .put("cardId", card.cardId)
-                .put("deviceIdHash", deviceHash)
+                .put("cardSalt", salt)
+                .put("deviceTag", deviceTag)
                 .put("epoch", epoch)
                 .put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
                 .put("ct", Base64.encodeToString(ct, Base64.NO_WRAP))
@@ -428,8 +503,7 @@ object VoiceCryptoStore {
         if (metaPrefs(app).getBoolean(K_SD_REQUIRED, false) && registeredCards.isNotEmpty()) {
             val verifiedFromSd = loadFromRegisteredSdDirs(app, deviceHash, minEpoch, registeredCards, mountedSdDirs)
             if (verifiedFromSd != null) {
-                runtimeHealth = VoiceStorageHealth.ACTIVE_VERIFIED
-                runtimeStatusNote = "SD card verified."
+                setRuntimeHealth(app, VoiceStorageHealth.ACTIVE_VERIFIED, "SD card verified.")
                 return verifiedFromSd
             }
             // If SD card dirs are mounted yet none verified -> determine corruption vs foreign vs missing
@@ -437,8 +511,7 @@ object VoiceCryptoStore {
             if (anyCandidateFiles) {
                 return null
             }
-            runtimeHealth = VoiceStorageHealth.UNAVAILABLE_SD_REMOVED
-            runtimeStatusNote = VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+            setRuntimeHealth(app, VoiceStorageHealth.UNAVAILABLE_SD_REMOVED, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
             return null
         }
 
@@ -451,17 +524,15 @@ object VoiceCryptoStore {
             val plain = getProvider().decryptLocal(aad, localFile.readBytes())
             val vault = VoiceIdentityVault.fromJson(JSONObject(String(plain, Charsets.UTF_8)))
             if (vault.epoch <= minEpoch || vault.primaryOwner?.deviceIdHash != deviceHash) {
-                runtimeHealth = VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED
-                runtimeStatusNote = VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+                setRuntimeHealth(app, VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
                 null
             } else {
-                runtimeHealth = VoiceStorageHealth.ACTIVE_VERIFIED
+                setRuntimeHealth(app, VoiceStorageHealth.ACTIVE_VERIFIED, "Local Keystore vault verified.")
                 vault
             }
         } catch (e: Exception) {
             Log.w(TAG, "Local voice vault verification failed: ${e.message}")
-            runtimeHealth = VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED
-            runtimeStatusNote = VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+            setRuntimeHealth(app, VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
             null
         }
     }
@@ -481,8 +552,7 @@ object VoiceCryptoStore {
 
         if (mountedSdDirs.isEmpty()) {
             if (isVoiceLockExpected(app) && metaPrefs(app).getBoolean(K_SD_REQUIRED, false)) {
-                runtimeHealth = VoiceStorageHealth.UNAVAILABLE_SD_REMOVED
-                runtimeStatusNote = VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+                setRuntimeHealth(app, VoiceStorageHealth.UNAVAILABLE_SD_REMOVED, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
                 return SdRestoreOutcome(false, VoiceStorageHealth.UNAVAILABLE_SD_REMOVED, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
             }
             return SdRestoreOutcome(false, VoiceStorageHealth.INACTIVE_NOT_ENROLLED, "No SD card mounted.")
@@ -498,20 +568,38 @@ object VoiceCryptoStore {
 
             if (manifest.optBoolean("revoked", false)) continue
             val cardId = manifest.optString("cardId", "")
-            val manifestDeviceHash = manifest.optString("deviceIdHash", "")
             val manifestEpoch = manifest.optLong("epoch", 0L)
             val manifestHmac = manifest.optString("cardAuthHmac", "")
+            val schema = manifest.optInt("schema", if (manifest.has("deviceTag")) 3 else 2)
 
-            if (manifestDeviceHash != deviceHash) {
-                sawForeignDevice = true
-                continue
-            }
             if (manifestEpoch <= minEpoch) continue
-            val expectedManifestHmac = computeCardManifestHmac(deviceHash, cardId, manifestEpoch)
-            if (!constantTimeEquals(manifestHmac, expectedManifestHmac)) {
-                sawTamperOrCorrupt = true
-                continue
+
+            if (schema >= 3 || manifest.has("deviceTag")) {
+                val cardSalt = manifest.optString("cardSalt", "")
+                val manifestTag = manifest.optString("deviceTag", "")
+                val expectedTag = computeDeviceTag(deviceHash, cardId, cardSalt)
+                if (!constantTimeEquals(manifestTag, expectedTag)) {
+                    sawForeignDevice = true
+                    continue
+                }
+                val expectedHmac = computeCardManifestHmacV3(deviceHash, cardId, cardSalt, expectedTag, manifestEpoch)
+                if (!constantTimeEquals(manifestHmac, expectedHmac)) {
+                    sawTamperOrCorrupt = true
+                    continue
+                }
+            } else {
+                val manifestDeviceHash = manifest.optString("deviceIdHash", "")
+                if (manifestDeviceHash != deviceHash) {
+                    sawForeignDevice = true
+                    continue
+                }
+                val expectedManifestHmac = computeCardManifestHmacV2(deviceHash, cardId, manifestEpoch)
+                if (!constantTimeEquals(manifestHmac, expectedManifestHmac)) {
+                    sawTamperOrCorrupt = true
+                    continue
+                }
             }
+
             // If we already have a registered card list locally, enforce membership
             if (registeredCards.isNotEmpty() && registeredCards.none { it.cardId == cardId }) {
                 sawTamperOrCorrupt = true
@@ -551,9 +639,9 @@ object VoiceCryptoStore {
                 writeBytesAtomic(localVaultFile(app), blob)
             } catch (_: Exception) {}
 
-            runtimeHealth = VoiceStorageHealth.ACTIVE_VERIFIED
-            runtimeStatusNote = "Voice profile restored securely from card $cardId."
-            return SdRestoreOutcome(true, VoiceStorageHealth.ACTIVE_VERIFIED, runtimeStatusNote, cardId)
+            val restoredNote = "Voice profile restored securely from card $cardId."
+            setRuntimeHealth(app, VoiceStorageHealth.ACTIVE_VERIFIED, restoredNote)
+            return SdRestoreOutcome(true, VoiceStorageHealth.ACTIVE_VERIFIED, restoredNote, cardId)
         }
 
         val health = when {
@@ -561,8 +649,7 @@ object VoiceCryptoStore {
             sawTamperOrCorrupt -> VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED
             else -> VoiceStorageHealth.UNAVAILABLE_SD_REMOVED
         }
-        runtimeHealth = health
-        runtimeStatusNote = VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+        setRuntimeHealth(app, health, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
         return SdRestoreOutcome(false, health, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
     }
 
@@ -580,21 +667,40 @@ object VoiceCryptoStore {
             val reg = registeredCards.firstOrNull { it.cardId == cardId } ?: continue
             val manifestEpoch = manifest.optLong("epoch", 0L)
             if (manifestEpoch <= minEpoch) continue
-            if (manifest.optString("deviceIdHash", "") != deviceHash || reg.deviceIdHash != deviceHash) {
-                runtimeHealth = VoiceStorageHealth.UNAVAILABLE_FOREIGN_DEVICE
-                runtimeStatusNote = VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+            if (reg.deviceIdHash.isNotEmpty() && reg.deviceIdHash != deviceHash) {
+                setRuntimeHealth(ctx, VoiceStorageHealth.UNAVAILABLE_FOREIGN_DEVICE, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
                 return null
             }
-            val expectedHmac = computeCardManifestHmac(deviceHash, cardId, manifestEpoch)
-            if (!constantTimeEquals(manifest.optString("cardAuthHmac", ""), expectedHmac)) {
-                runtimeHealth = VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED
-                runtimeStatusNote = VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
-                return null
+
+            val schema = manifest.optInt("schema", if (manifest.has("deviceTag")) 3 else 2)
+            if (schema >= 3 || manifest.has("deviceTag")) {
+                val cardSalt = manifest.optString("cardSalt", "")
+                val deviceTag = manifest.optString("deviceTag", "")
+                val expectedTag = computeDeviceTag(deviceHash, cardId, cardSalt)
+                if (!constantTimeEquals(deviceTag, expectedTag)) {
+                    setRuntimeHealth(ctx, VoiceStorageHealth.UNAVAILABLE_FOREIGN_DEVICE, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
+                    return null
+                }
+                val expectedHmac = computeCardManifestHmacV3(deviceHash, cardId, cardSalt, expectedTag, manifestEpoch)
+                if (!constantTimeEquals(manifest.optString("cardAuthHmac", ""), expectedHmac)) {
+                    setRuntimeHealth(ctx, VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
+                    return null
+                }
+            } else {
+                if (manifest.optString("deviceIdHash", "") != deviceHash) {
+                    setRuntimeHealth(ctx, VoiceStorageHealth.UNAVAILABLE_FOREIGN_DEVICE, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
+                    return null
+                }
+                val expectedHmac = computeCardManifestHmacV2(deviceHash, cardId, manifestEpoch)
+                if (!constantTimeEquals(manifest.optString("cardAuthHmac", ""), expectedHmac)) {
+                    setRuntimeHealth(ctx, VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
+                    return null
+                }
             }
+
             val vault = decryptCardEnvelope(File(dir, PROFILE_ENC_FILE), cardId, deviceHash, minEpoch)
             if (vault != null) return vault
-            runtimeHealth = VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED
-            runtimeStatusNote = VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+            setRuntimeHealth(ctx, VoiceStorageHealth.UNAVAILABLE_CORRUPTED_OR_TAMPERED, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
         }
         return null
     }
@@ -608,17 +714,37 @@ object VoiceCryptoStore {
         if (!file.exists()) return null
         return try {
             val env = JSONObject(file.readText(Charsets.UTF_8))
+            val schema = env.optInt("schema", if (env.has("deviceTag")) 3 else 2)
             val cardId = env.optString("cardId", "")
-            val deviceHash = env.optString("deviceIdHash", "")
             val epoch = env.optLong("epoch", 0L)
-            if (cardId != expectedCardId || deviceHash != expectedDeviceHash || epoch <= minEpoch) return null
+            if (cardId != expectedCardId || epoch <= minEpoch) return null
 
             val iv = Base64.decode(env.getString("iv"), Base64.NO_WRAP)
             val ct = Base64.decode(env.getString("ct"), Base64.NO_WRAP)
             val hmac = Base64.decode(env.getString("hmac"), Base64.NO_WRAP)
 
-            val (aesKey, macKey) = deriveCardKeys(deviceHash, cardId)
-            val aad = "SD_CARD|$cardId|$deviceHash|$epoch".toByteArray(Charsets.UTF_8)
+            val aesKey: SecretKey
+            val macKey: ByteArray
+            val aad: ByteArray
+
+            if (schema >= 3 || env.has("deviceTag")) {
+                val cardSalt = env.optString("cardSalt", "")
+                val deviceTag = env.optString("deviceTag", "")
+                val expectedTag = computeDeviceTag(expectedDeviceHash, cardId, cardSalt)
+                if (!constantTimeEquals(deviceTag, expectedTag)) return null
+                val keys = deriveCardKeysV3(expectedDeviceHash, cardId, cardSalt)
+                aesKey = keys.first
+                macKey = keys.second
+                aad = "SD_CARD_v3|$cardId|$deviceTag|$epoch".toByteArray(Charsets.UTF_8)
+            } else {
+                val deviceHash = env.optString("deviceIdHash", "")
+                if (deviceHash != expectedDeviceHash) return null
+                val keys = deriveCardKeysV2(deviceHash, cardId)
+                aesKey = keys.first
+                macKey = keys.second
+                aad = "SD_CARD|$cardId|$deviceHash|$epoch".toByteArray(Charsets.UTF_8)
+            }
+
             val expectedMac = hmacSha256(macKey, aad + iv + ct)
             if (!MessageDigest.isEqual(hmac, expectedMac)) {
                 Log.e(TAG, "HMAC tampering detected on $cardId!")
@@ -745,11 +871,11 @@ object VoiceCryptoStore {
             .putLong(K_REVOKED_EPOCH, nextRevoked)
             .remove(K_PRIMARY_CARD_ID)
             .remove(K_REGISTERED_CARDS_JSON)
+            .remove(K_LAST_HEALTH)
             .apply()
 
         VoiceAntiSpoofingEngine.resetStateForTest()
-        runtimeHealth = VoiceStorageHealth.INACTIVE_NOT_ENROLLED
-        runtimeStatusNote = "Voice Lock reset by owner."
+        setRuntimeHealth(app, VoiceStorageHealth.INACTIVE_NOT_ENROLLED, "Voice Lock reset by owner.")
         VoiceSecurityNotifier.notify(app, VoiceSecurityEvent.VOICE_LOCK_RESET)
         return true to "Voice Lock has been reset. Voice Authentication is now inactive until new training completes."
     }
@@ -761,8 +887,7 @@ object VoiceCryptoStore {
         val app = ctx.applicationContext
         if (!isVoiceLockExpected(app)) return
         val wasVerified = runtimeHealth == VoiceStorageHealth.ACTIVE_VERIFIED
-        runtimeHealth = VoiceStorageHealth.UNAVAILABLE_SD_REMOVED
-        runtimeStatusNote = VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+        setRuntimeHealth(app, VoiceStorageHealth.UNAVAILABLE_SD_REMOVED, VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE)
         if (wasVerified) {
             VoiceSecurityNotifier.notify(app, VoiceSecurityEvent.SD_CARD_REMOVED, useChatLlmPolish = false)
         }
@@ -835,6 +960,7 @@ object VoiceCryptoStore {
         cryptoProviderForTesting = null
         deviceFingerprintProviderForTesting = null
         removableSdDirsProviderForTesting = null
+        com.jarvis.assistant.audio.OwnerVoiceManager.clearAppContextForTest()
     }
 
     // ------------------------------------------------------------------ utilities

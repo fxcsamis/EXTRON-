@@ -169,4 +169,36 @@ class VoiceTrainingAndIsolationTest {
         assertFalse(VoiceTrainingSessionManager.isForbiddenResetCommand("Voice training on"))
         assertFalse(VoiceTrainingSessionManager.isForbiddenResetCommand("What is the weather"))
     }
+
+    @Test
+    fun trainingIgnoresQuietAmbientNoiseAndShortBumpsBeforeSeedingOwnerAnchor() {
+        VoiceTrainingSessionManager.startTraining(ctx)
+        val noiseVec = makeVec(floatArrayOf(-0.6f, 0.7f, -0.3f, 0.2f))
+        val ownerVec = makeVec(floatArrayOf(0.95f, 0.15f, -0.1f, 0.3f))
+
+        // Quiet low-RMS ambient noise (rms ~ 0.002 < 0.012) must be rejected without seeding samples[0]
+        val quietPcm = ByteArray(16_000) { i -> (if (i % 2 == 0) 40 else 0).toByte() }
+        val quietOutcome = VoiceTrainingSessionManager.recordTrainingUtterance(ctx, noiseVec, quietPcm)
+        assertFalse(quietOutcome.acceptedForOwner)
+        assertEquals(0, VoiceTrainingSessionManager.ownerSampleCount(ctx))
+
+        // Very short bump (< 250ms = 8000 bytes at 16kHz 16-bit) must also be rejected
+        val shortBumpPcm = ByteArray(3200) { 0x20 }
+        val shortOutcome = VoiceTrainingSessionManager.recordTrainingUtterance(ctx, noiseVec, shortBumpPcm)
+        assertFalse(shortOutcome.acceptedForOwner)
+        assertEquals(0, VoiceTrainingSessionManager.ownerSampleCount(ctx))
+
+        // Clear owner speech seeds sample #1 cleanly
+        val buf = java.nio.ByteBuffer.allocate(16_000 * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until 16_000) {
+            val t = i / 16000.0
+            val mod = 0.35 + 0.65 * kotlin.math.abs(kotlin.math.sin(2.0 * kotlin.math.PI * 3.8 * t))
+            val s = (11000.0 * mod * kotlin.math.sin(2.0 * kotlin.math.PI * 215.0 * t)).toInt().coerceIn(-32767, 32767)
+            buf.putShort(s.toShort())
+        }
+        val accepted = VoiceTrainingSessionManager.recordTrainingUtterance(ctx, ownerVec, buf.array())
+        assertTrue(accepted.acceptedForOwner)
+        assertEquals(1, VoiceTrainingSessionManager.ownerSampleCount(ctx))
+    }
 }
+

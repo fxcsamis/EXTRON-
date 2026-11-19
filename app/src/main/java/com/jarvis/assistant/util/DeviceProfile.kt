@@ -111,11 +111,32 @@ object DeviceProfile {
         private set
 
     /**
-     * Runs a deep scan when not yet completed (or explicit repair scan) and returns step diagnostics.
+     * Runs a deep scan ONLY when not yet completed (or [forceRescan] is explicitly requested);
+     * subsequent calls reconcile incremental package/storage deltas without re-scanning the full device.
      */
-    fun scanWithReport(context: Context): List<ScanStep> {
-        rescan(context)
-        return lastReport
+    fun scanWithReport(context: Context, forceRescan: Boolean = false): List<ScanStep> {
+        val app = context.applicationContext
+        if (forceRescan || !DeviceKnowledgeStore.hasCompletedInitialScan(app)) {
+            rescan(app)
+            return lastReport
+        }
+        val start = System.currentTimeMillis()
+        val deltaReport = try {
+            val res = DeviceKnowledgeStore.reconcileDeltas(app)
+            val count = DeviceKnowledgeStore.installedAppCount(app)
+            listOf(
+                ScanStep(
+                    "Device knowledge memory",
+                    true,
+                    "Cached deep scan verified ($count apps; +${res.added} added, -${res.removed} removed, ${res.updated} updated)",
+                    (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                )
+            )
+        } catch (e: Exception) {
+            listOf(ScanStep("Device knowledge memory", false, "${e.javaClass.simpleName}: ${e.message}", 0L))
+        }
+        lastReport = deltaReport
+        return deltaReport
     }
 
     /** True ONLY when no initial deep scan (local or SD backup) has completed yet. */

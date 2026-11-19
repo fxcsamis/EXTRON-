@@ -191,4 +191,31 @@ class VoiceSecurityGateAndResetTest {
         assertFalse(armBlocked.optBoolean("success", true))
         assertEquals(VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE, armBlocked.optString("message"))
     }
+
+    @Test
+    fun challengeResponseUtteranceRequiresPrimaryOwnerBiometricsAndLiveAudio() {
+        val ownerVec = enrollLockedOwner()
+        val strangerVec = unitVec(-0.7f, 0.7f, 0f)
+
+        val missingVec = VoiceSecurityGate.authorizeChallengeResponseUtterance(ctx, prefs, null, null)
+        assertFalse(missingVec.allowed)
+
+        val strangerAttempt = VoiceSecurityGate.authorizeChallengeResponseUtterance(ctx, prefs, strangerVec, null)
+        assertFalse(strangerAttempt.allowed)
+
+        // Generate varied live natural PCM so acoustic liveness passes
+        val sampleCount = 16_000
+        val buf = java.nio.ByteBuffer.allocate(sampleCount * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until sampleCount) {
+            val t = i / 16000.0
+            val mod = 0.35 + 0.65 * kotlin.math.abs(kotlin.math.sin(2.0 * kotlin.math.PI * 3.5 * t))
+            val carrier = kotlin.math.sin(2.0 * kotlin.math.PI * 200.0 * t) + 0.3 * kotlin.math.sin(2.0 * kotlin.math.PI * 410.0 * t)
+            val s = (12000.0 * mod * (carrier / 1.3)).toInt().coerceIn(-32767, 32767)
+            buf.putShort(s.toShort())
+        }
+        val ownerLive = VoiceSecurityGate.authorizeChallengeResponseUtterance(ctx, prefs, ownerVec, buf.array())
+        assertTrue(ownerLive.allowed)
+        assertEquals(VoiceRole.PRIMARY_OWNER, ownerLive.matchedRole)
+    }
 }
+

@@ -66,7 +66,7 @@ object VoicePermissionPolicy {
     fun permissionForTool(toolName: String): VoicePermission = when (toolName.trim().lowercase(Locale.ROOT)) {
         "send_sms", "read_sms" -> VoicePermission.SENSITIVE_SMS
         "read_call_log", "call_control", "call_assistant" -> VoicePermission.SENSITIVE_CALLS
-        "file_manager" -> VoicePermission.SENSITIVE_FILES
+        "file_manager", "send_file_to_telegram" -> VoicePermission.SENSITIVE_FILES
         "unlock_phone", "unlock_app", "vault_list", "open_vault" -> VoicePermission.SENSITIVE_UNLOCK
         "telegram_remote", "chat_proxy" -> VoicePermission.SENSITIVE_REMOTE_BOT
         "panic_mode" -> VoicePermission.PANIC_CONTROL
@@ -84,6 +84,7 @@ object VoicePermissionPolicy {
         "read_call_log",
         "call_control",
         "file_manager",
+        "send_file_to_telegram",
         "panic_mode",
         "telegram_remote"
     )
@@ -198,7 +199,8 @@ data class AuthorizedBackupCard(
     val deviceIdHash: String,
     val epoch: Long,
     val registeredAt: Long,
-    val cardHmac: String
+    val cardHmac: String,
+    val cardSalt: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("cardId", cardId)
@@ -208,6 +210,7 @@ data class AuthorizedBackupCard(
         .put("epoch", epoch)
         .put("registeredAt", registeredAt)
         .put("cardHmac", cardHmac)
+        .put("cardSalt", cardSalt)
 
     companion object {
         fun fromJson(obj: JSONObject): AuthorizedBackupCard? {
@@ -220,7 +223,8 @@ data class AuthorizedBackupCard(
                 deviceIdHash = obj.optString("deviceIdHash", ""),
                 epoch = obj.optLong("epoch", 1L),
                 registeredAt = obj.optLong("registeredAt", 0L),
-                cardHmac = obj.optString("cardHmac", "")
+                cardHmac = obj.optString("cardHmac", ""),
+                cardSalt = obj.optString("cardSalt", "")
             )
         }
     }
@@ -230,7 +234,7 @@ data class AuthorizedBackupCard(
  * Container persisted securely for primary owner plus extensible secondary voices.
  */
 data class VoiceIdentityVault(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val primaryOwner: VoiceIdentityProfile?,
     val secondaryIdentities: List<VoiceIdentityProfile> = emptyList(),
     val authorizedCards: List<AuthorizedBackupCard> = emptyList(),

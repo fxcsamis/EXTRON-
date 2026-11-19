@@ -165,6 +165,15 @@ object VoiceTrainingSessionManager {
         }
 
         if (pcmAudio != null) {
+            val features = VoiceAntiSpoofingEngine.extractAcousticFeatures(pcmAudio)
+            if (features.rmsEnergy < 0.012f || features.durationMs < 250L) {
+                return TrainingSampleOutcome(
+                    acceptedForOwner = false,
+                    ownerSampleCount = ownerSampleCount(app),
+                    separatedOtherSpeakerCount = separatedOtherSpeakerCount(app),
+                    statusMessage = "Ignored quiet ambient noise during training; speak clearly near the microphone."
+                )
+            }
             val spoof = VoiceAntiSpoofingEngine.analyzeLiveAudio(pcmAudio, vector, recordHistory = false)
             if (!spoof.passed) {
                 return TrainingSampleOutcome(

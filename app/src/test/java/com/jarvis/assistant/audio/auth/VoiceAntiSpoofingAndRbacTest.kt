@@ -189,4 +189,54 @@ class VoiceAntiSpoofingAndRbacTest {
         assertFalse(VoicePermissionPolicy.isAllowed(VoiceRole.TRUSTED_SECONDARY, attemptedSecondaryPerms, VoicePermission.SENSITIVE_UNLOCK))
         assertFalse(VoicePermissionPolicy.isAllowed(VoiceRole.UNTRUSTED, VoicePermissionPolicy.PRIMARY_OWNER_PERMISSIONS, VoicePermission.CONVERSATION))
     }
+
+    @Test
+    fun gainScaledEnvelopeReplayAndBoxySpeakerPlaybackAreDetected() {
+        // Live modulated utterance with varying envelope across 16 bins
+        val n = 16_000 // 1000ms at 16kHz
+        fun makeShapedPcm(gain: Float, shiftSamples: Int): ByteArray {
+            val buf = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until n) {
+                val t = ((i + shiftSamples).coerceAtLeast(0)) / 16000.0
+                val shape = kotlin.math.abs(sin(2.0 * PI * 1.4 * t)) * kotlin.math.exp(-1.5 * ((t % 0.5) - 0.25) * ((t % 0.5) - 0.25))
+                val carrier = sin(2.0 * PI * 220.0 * t) + 0.4 * sin(2.0 * PI * 510.0 * t)
+                val v = (18000.0 * gain * shape * (carrier / 1.4)).toInt().coerceIn(-32767, 32767)
+                buf.putShort(v.toShort())
+            }
+            return buf.array()
+        }
+
+        val liveAudio = makeShapedPcm(gain = 1.0f, shiftSamples = 0)
+        val liveVec = unitVec(1f, 0.2f, 0.1f)
+        val liveRes = VoiceAntiSpoofingEngine.analyzeLiveAudio(liveAudio, liveVec, recordHistory = true)
+        assertTrue(liveRes.passed)
+
+        // Gain-scaled + slightly shifted replay where vector distance is ~0.062 (above 0.032 identical threshold, below 0.12)
+        val scaledReplayAudio = makeShapedPcm(gain = 0.55f, shiftSamples = 160)
+        val vecDelta = FloatArray(128).apply {
+            this[0] = 0.96f; this[1] = 0.25f; this[2] = 0.14f; this[3] = 0.36f
+        }.let { OwnerVoiceManager.averageVectors(listOf(it))!! }
+        val dist = OwnerVoiceManager.calculateCosineDistance(liveVec, vecDelta)
+        assertTrue("Expected distance in (0.032, 0.12), was $dist", dist in 0.032f..0.119f)
+
+        val replayRes = VoiceAntiSpoofingEngine.analyzeLiveAudio(scaledReplayAudio, vecDelta, recordHistory = false)
+        assertFalse(replayRes.passed)
+        assertEquals(SpoofFailureReason.REPLAY_IDENTICAL_VECTOR, replayRes.reason)
+        assertTrue(replayRes.requiresNativeFallback)
+
+        // Boxy mid-band dominated clipped playback (~2200 Hz resonant tiny speaker overdriving mic)
+        val boxySamples = 16_000
+        val boxyBuf = ByteBuffer.allocate(boxySamples * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until boxySamples) {
+            val t = i / 16000.0
+            val mod = 0.55 + 0.45 * sin(2.0 * PI * 3.1 * t)
+            val s = (42000.0 * mod * sin(2.0 * PI * 2100.0 * t)).toInt().coerceIn(-32767, 32767)
+            boxyBuf.putShort(s.toShort())
+        }
+        val boxyRes = VoiceAntiSpoofingEngine.analyzeLiveAudio(boxyBuf.array(), unitVec(0f, 0f, 1f), recordHistory = false)
+        assertFalse(boxyRes.passed)
+        assertEquals(SpoofFailureReason.REPLAY_PLAYBACK_ARTIFACTS, boxyRes.reason)
+        assertTrue(boxyRes.requiresNativeFallback)
+    }
 }
+

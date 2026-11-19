@@ -297,6 +297,11 @@ class JarvisConversationService : Service() {
             androidx.core.content.ContextCompat.startForegroundService(ctx.applicationContext, i)
         }
 
+        internal fun clearSilentTaskState() {
+            SilentTaskPolicy.isSilentTaskActive = false
+            _isSilentTask.value = false
+        }
+
         /**
          * Hands a task to the live agent from outside the UI (Telegram). If a live voice session is active,
          * queues it for spoken owner confirmation instead of injecting straight into WebSocket.
@@ -841,7 +846,10 @@ class JarvisConversationService : Service() {
     }
 
     private fun handleTtsDone(utteranceId: String?) {
-        // Robotic system announcements disabled; all speech is handled via natural Gemini Live neural audio.
+        priorityController.finishPlayback()
+        if (_isSessionOn.value && _conversationState.value == ConversationState.SPEAKING && audioPlayer?.isPlaying() != true) {
+            setConversationState(ConversationState.IDLE)
+        }
     }
 
     /** FOREGROUND_SERVICE_TYPE_LOCATION lets "where am I" work while the app is in the background (Android 14+). */
@@ -1818,7 +1826,7 @@ class JarvisConversationService : Service() {
                                 activeToolJobs.isEmpty() && pendingToolCalls.isEmpty() && !silentTaskFinished
                             ) {
                                 val resultText = assistantTurnText.ifBlank { lastCompletedTaskSummary.orEmpty() }
-                                val ok = silentTaskErrors.isEmpty() || resultText.isNotBlank()
+                                val ok = silentTaskErrors.isEmpty()
                                 finishSilentRemoteTask(ok, resultText)
                             }
                         }
@@ -1882,7 +1890,21 @@ class JarvisConversationService : Service() {
                             val isLeaseActive = false // a tool call that arrives while a voice is speaking waits for THAT voice to be verified
                             val hasNoIncomingSpeech = !hasSpeechInCurrentUtterance && currentTurnUserText.isEmpty()
                             val trainingOn = com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingActive(applicationContext)
-                            val isOwnerVerifiedOrAutonomous = isCurrentTurnOwnerVoiceVerified || isLeaseActive || hasNoIncomingSpeech || isAutonomousTaskRunning || trainingOn
+                            // Security invariant: active training NEVER unlocks protected/device tools for bystanders.
+                            if (trainingOn && name != "voice_auth_status" &&
+                                (name in com.jarvis.assistant.audio.auth.VoicePermissionPolicy.SENSITIVE_TOOLS ||
+                                    name in setOf("open_app", "open_website", "search_in_chrome", "click_ui_element", "type_text", "scroll_screen", "press_key"))
+                            ) {
+                                liveWebSocket?.sendToolResponse(
+                                    callId,
+                                    name,
+                                    JSONObject()
+                                        .put("success", false)
+                                        .put("message", "Voice Training Mode is active. Say \"Voice training done\" or \"Cancel voice training\" before running device or sensitive actions.")
+                                )
+                                return
+                            }
+                            val isOwnerVerifiedOrAutonomous = isCurrentTurnOwnerVoiceVerified || isLeaseActive || hasNoIncomingSpeech || isAutonomousTaskRunning
 
                             if (isEffectiveVoiceLockActive() && !isOwnerVerifiedOrAutonomous) {
                                 Log.w("JarvisService", "QUEUED tool call '$name' (callId=$callId): Owner verification pending, will execute after silence detection confirms speaker.")
@@ -2106,12 +2128,14 @@ class JarvisConversationService : Service() {
                             val trainingMode = com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingActive(applicationContext)
                             if (trainingMode) {
                                 val audioSize = synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.size() }
-                                if (lastOwnerCheckBytes == 0 && audioSize >= 9600) {
+                                // Wait for full conversational utterance (>= ~400ms after pause) rather than locking onto a 300ms stub
+                                if (lastOwnerCheckBytes == 0 && audioSize >= 12_800) {
                                     lastOwnerCheckBytes = audioSize
                                     val audioBytes = synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.toByteArray() }
                                     val spokenNow = currentTurnUserText.toString().trim()
                                     if (!com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingCompleteCommand(spokenNow) &&
-                                        !com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingCancelCommand(spokenNow)
+                                        !com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingCancelCommand(spokenNow) &&
+                                        !com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isForbiddenResetCommand(spokenNow)
                                     ) {
                                         val vec = com.jarvis.assistant.audio.OwnerVoiceManager.extractSpeakerVector(audioBytes)
                                         if (vec != null) {
@@ -2126,7 +2150,7 @@ class JarvisConversationService : Service() {
                                         }
                                     }
                                 }
-                                isCurrentTurnOwnerVoiceVerified = true
+                                isCurrentTurnOwnerVoiceVerified = false
                             } else if (isEffectiveVoiceLockActive()) {
                                 val audioSize = synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.size() }
                                 if (!isCurrentTurnOwnerVoiceVerified && (lastOwnerCheckBytes == 0 || audioSize >= lastOwnerCheckBytes + 16000)) {
@@ -2201,6 +2225,7 @@ class JarvisConversationService : Service() {
                                             when {
                                                 com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isForbiddenResetCommand(spokenSoFar) -> {
                                                     lastTrainingHandledText = spokenSoFar
+                                                    suppressAudioUntilTurnComplete = true
                                                     audioPlayer?.flush()
                                                     speakLocalLine(
                                                         "ভয়েস লক শুধু সেটিংস থেকে পিন বা বায়োমেট্রিক দিয়ে রিসেট করা যায়।",
@@ -2217,6 +2242,8 @@ class JarvisConversationService : Service() {
                                                     val comp = com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.completeTraining(applicationContext, preferences)
                                                     serviceScope.launch { _events.emit(comp.announcement) }
                                                     if (comp.completed) {
+                                                        suppressAudioUntilTurnComplete = true
+                                                        audioPlayer?.flush()
                                                         speakLocalLine(comp.announcement, comp.announcement)
                                                     }
                                                 }
@@ -2226,19 +2253,31 @@ class JarvisConversationService : Service() {
                                                     serviceScope.launch { _events.emit(msg) }
                                                 }
                                                 com.jarvis.assistant.audio.auth.VoiceAntiSpoofingEngine.currentChallenge != null -> {
-                                                    val chRes = com.jarvis.assistant.audio.auth.VoiceAntiSpoofingEngine.verifyAndConsumeChallenge(spokenSoFar)
-                                                    val retry = pendingChallengeTool
-                                                    if (chRes.passed && retry != null) {
-                                                        pendingChallengeTool = null
-                                                        lastTrainingHandledText = spokenSoFar
-                                                        handleToolCallExecution(retry.callId, retry.name, retry.args)
-                                                    } else if (!chRes.passed) {
-                                                        com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.notify(
-                                                            applicationContext,
-                                                            com.jarvis.assistant.audio.auth.VoiceSecurityEvent.SUSPICIOUS_OR_REPLAY_DETECTED,
-                                                            chRes.message
-                                                        )
-                                                        speakLocalLine(chRes.message, chRes.message)
+                                                    val speakerGate = com.jarvis.assistant.audio.auth.VoiceSecurityGate.authorizeChallengeResponseUtterance(
+                                                        ctx = applicationContext,
+                                                        prefs = preferences,
+                                                        speakerVector = lastTurnSpeakerVector,
+                                                        pcmAudio = lastTurnPcmAudio
+                                                    )
+                                                    if (!speakerGate.allowed) {
+                                                        suppressAudioUntilTurnComplete = true
+                                                        audioPlayer?.flush()
+                                                        speakLocalLine(speakerGate.message, speakerGate.message)
+                                                    } else {
+                                                        val chRes = com.jarvis.assistant.audio.auth.VoiceAntiSpoofingEngine.verifyAndConsumeChallenge(spokenSoFar)
+                                                        val retry = pendingChallengeTool
+                                                        if (chRes.passed && retry != null) {
+                                                            pendingChallengeTool = null
+                                                            lastTrainingHandledText = spokenSoFar
+                                                            handleToolCallExecution(retry.callId, retry.name, retry.args)
+                                                        } else if (!chRes.passed) {
+                                                            com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.notify(
+                                                                applicationContext,
+                                                                com.jarvis.assistant.audio.auth.VoiceSecurityEvent.SUSPICIOUS_OR_REPLAY_DETECTED,
+                                                                chRes.message
+                                                            )
+                                                            speakLocalLine(chRes.message, chRes.message)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2344,38 +2383,54 @@ class JarvisConversationService : Service() {
                 lastCommandExecutionTime = System.currentTimeMillis()
                 suppressAudioUntilTurnComplete = false
 
-                // Unified sensitive-operation & SD vault gate (dual security level, RBAC, anchor cap, anti-spoofing challenge)
+                // Unified sensitive-operation & SD vault gate:
+                // - Silent Telegram tasks verify vault availability fail-closed and rely on Telegram YES/NO confirmation below (no mic exists).
+                // - Interactive / voice-confirmed turns verify strict speaker identity + immutable anchor + liveness + challenge-response.
                 val isSensitiveTool = name in com.jarvis.assistant.audio.auth.VoicePermissionPolicy.SENSITIVE_TOOLS ||
                     (name == "panic_mode" && args.optString("action", "").lowercase(Locale.ROOT) in setOf("arm", "disarm"))
                 if (isSensitiveTool) {
-                    val ageMs = if (lastOwnerMatchTimestamp > 0L) System.currentTimeMillis() - lastOwnerMatchTimestamp else 999_999L
-                    val gate = com.jarvis.assistant.audio.auth.VoiceSecurityGate.authorizeSensitiveOperation(
-                        ctx = applicationContext,
-                        prefs = preferences,
-                        toolName = name,
-                        toolArgs = args,
-                        speakerVector = lastTurnSpeakerVector,
-                        pcmAudio = lastTurnPcmAudio,
-                        isTurnOwnerVerified = isCurrentTurnOwnerVoiceVerified,
-                        lastMatchDistance = lastOwnerMatchDistance,
-                        lastThreshold = lastOwnerMatchThreshold,
-                        lastMatchAgeMs = ageMs
-                    )
-                    if (!gate.allowed) {
-                        val denied = JSONObject().apply {
-                            put("success", false)
-                            put("message", gate.message)
-                            put("profile_unavailable", gate.profileUnavailable)
-                            put("requires_native_fallback", gate.requiresNativeFallback)
-                            if (gate.requiresChallenge && !gate.challengePrompt.isNullOrBlank()) {
-                                pendingChallengeTool = PendingToolCall(callId, name, args)
-                                put("requires_challenge", true)
-                                put("challenge_prompt", gate.challengePrompt)
-                                put("system_directive", "ANTI-SPOOFING CHALLENGE REQUIRED: Ask the owner verbatim: '${gate.challengePrompt}' and wait for their reply.")
-                            }
+                    if (_isSilentTask.value) {
+                        val avail = com.jarvis.assistant.audio.auth.VoiceSecurityGate.checkAvailability(applicationContext, preferences)
+                        if (!avail.allowed) {
+                            silentTaskErrors.add(avail.message)
+                            val denied = JSONObject()
+                                .put("success", false)
+                                .put("message", avail.message)
+                                .put("profile_unavailable", avail.profileUnavailable)
+                                .put("requires_native_fallback", avail.requiresNativeFallback)
+                            liveWebSocket?.sendToolResponse(callId, name, denied)
+                            return@withTimeout
                         }
-                        liveWebSocket?.sendToolResponse(callId, name, denied)
-                        return@withTimeout
+                    } else {
+                        val ageMs = if (lastOwnerMatchTimestamp > 0L) System.currentTimeMillis() - lastOwnerMatchTimestamp else 999_999L
+                        val gate = com.jarvis.assistant.audio.auth.VoiceSecurityGate.authorizeSensitiveOperation(
+                            ctx = applicationContext,
+                            prefs = preferences,
+                            toolName = name,
+                            toolArgs = args,
+                            speakerVector = lastTurnSpeakerVector,
+                            pcmAudio = lastTurnPcmAudio,
+                            isTurnOwnerVerified = isCurrentTurnOwnerVoiceVerified,
+                            lastMatchDistance = lastOwnerMatchDistance,
+                            lastThreshold = lastOwnerMatchThreshold,
+                            lastMatchAgeMs = ageMs
+                        )
+                        if (!gate.allowed) {
+                            val denied = JSONObject().apply {
+                                put("success", false)
+                                put("message", gate.message)
+                                put("profile_unavailable", gate.profileUnavailable)
+                                put("requires_native_fallback", gate.requiresNativeFallback)
+                                if (gate.requiresChallenge && !gate.challengePrompt.isNullOrBlank()) {
+                                    pendingChallengeTool = PendingToolCall(callId, name, args)
+                                    put("requires_challenge", true)
+                                    put("challenge_prompt", gate.challengePrompt)
+                                    put("system_directive", "ANTI-SPOOFING CHALLENGE REQUIRED: Ask the owner verbatim: '${gate.challengePrompt}' and wait for their reply.")
+                                }
+                            }
+                            liveWebSocket?.sendToolResponse(callId, name, denied)
+                            return@withTimeout
+                        }
                     }
                 }
 
@@ -3550,7 +3605,7 @@ class JarvisConversationService : Service() {
                     }
 
                     "permission_center", "send_sms", "read_sms", "read_call_log", "add_contact", "call_control",
-                    "file_manager", "calendar_event", "app_usage", "list_installed_apps" -> {
+                    "file_manager", "send_file_to_telegram", "calendar_event", "app_usage", "list_installed_apps" -> {
                         val r = com.jarvis.assistant.util.PhoneAccess.handle(name, applicationContext, args)
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
@@ -3558,7 +3613,7 @@ class JarvisConversationService : Service() {
                     "unlock_phone", "unlock_app", "vault_list", "open_vault" -> {
                         val ownerGateOn = preferences.isOwnerVoiceEnabled && preferences.hasOwnerVoiceProfile()
                         val ownerOk = isCurrentTurnOwnerVoiceVerified || (System.currentTimeMillis() - lastOwnerVerifiedTimestamp) < com.jarvis.assistant.audio.OwnerVoiceManager.LEASE_MS
-                        if ((name == "unlock_phone" || name == "unlock_app") && ownerGateOn && !ownerOk) {
+                        if (!_isSilentTask.value && (name == "unlock_phone" || name == "unlock_app") && ownerGateOn && !ownerOk) {
                             result.put("success", false)
                             result.put("message", "Unlocking needs the owner's voice to be verified first. Nothing was done. Ask the owner to say it again.")
                         } else if (name == "vault_list") {
@@ -3969,7 +4024,7 @@ class JarvisConversationService : Service() {
 
     private val strictOwnerTools = setOf(
         "send_sms", "read_sms", "read_call_log", "add_contact", "call_control",
-        "file_manager", "permission_center", "unlock_phone", "unlock_app",
+        "file_manager", "send_file_to_telegram", "permission_center", "unlock_phone", "unlock_app",
         "vault_list", "open_vault"
     )
     private val strictVoiceOnlyTools = setOf("unlock_phone", "unlock_app", "vault_list", "open_vault")
@@ -4042,6 +4097,8 @@ class JarvisConversationService : Service() {
         val t = tts ?: return
         if (preferences.isSilentExecutionMode) return
         try {
+            audioPlayer?.flush(interrupted = false)
+            priorityController.beginPlayback(ConversationPriorityController.PlaybackKind.TTS)
             val bn = Locale("bn", "BD")
             val banglaOk = t.isLanguageAvailable(bn) >= TextToSpeech.LANG_AVAILABLE
             t.language = if (banglaOk) bn else Locale.US
@@ -5071,6 +5128,8 @@ class JarvisConversationService : Service() {
 
         val note = "[SILENT REMOTE TASK] The owner sent this via Telegram while the phone is asleep/away. " +
             "Execute this task silently using your tools without talking aloud or making UI distractions. " +
+            "PREFER background-capable tools FIRST without unlocking the screen (for example `send_file_to_telegram` to search shared storage and send a file to Telegram, `file_manager`, `panic_mode`, `lock_screen`, `device_status`). " +
+            "Only if a background search cannot locate/complete the target and UI interaction is required while the phone is locked, call `unlock_phone()` first and then use screen UI tools. " +
             "When finished (or blocked), reply in 1-3 short text sentences stating honestly what was completed and any errors. " +
             "Task: $text"
         silentTaskWatchdogJob?.cancel()
@@ -5090,6 +5149,7 @@ class JarvisConversationService : Service() {
         silentTaskFinished = true
         silentTaskWatchdogJob?.cancel()
         silentTaskWatchdogJob = null
+        val finishedId = activeSilentTaskId
         val outcome = com.jarvis.assistant.remote.RemoteTaskOutcome(
             success = success,
             steps = silentTaskSteps,
@@ -5102,6 +5162,11 @@ class JarvisConversationService : Service() {
         _isSilentTask.value = false
         SilentTaskPolicy.isSilentTaskActive = false
         activeSilentTaskId = ""
+        if (finishedId.isNotBlank()) {
+            synchronized(approvedTelegramSensitiveTools) {
+                approvedTelegramSensitiveTools.removeAll { it.startsWith("$finishedId:") }
+            }
+        }
         try {
             silentTaskOutcomeListener?.invoke(outcome)
         } catch (e: Exception) {

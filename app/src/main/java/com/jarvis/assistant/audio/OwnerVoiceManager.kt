@@ -46,6 +46,15 @@ object OwnerVoiceManager {
     private const val MAX_SAMPLES = 16
     @Volatile private var lastAdaptAt = 0L
     private var adaptCursor = 0
+    @Volatile private var cachedAppContext: android.content.Context? = null
+
+    fun recordAppContext(ctx: android.content.Context?) {
+        if (ctx != null) cachedAppContext = ctx.applicationContext
+    }
+
+    internal fun clearAppContextForTest() {
+        cachedAppContext = null
+    }
 
     /**
      * Calculates the cosine distance between two speaker embedding vectors:
@@ -267,8 +276,9 @@ object OwnerVoiceManager {
         wake: Boolean = false,
         ctx: android.content.Context? = null
     ): VoiceMatchResult {
-        if (ctx != null && com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(ctx)) {
-            val health = com.jarvis.assistant.audio.auth.SdCardStateMonitor.checkStorageHealth(ctx, prefs, triggeredByRemovalEvent = false)
+        val effectiveCtx = ctx ?: cachedAppContext
+        if (effectiveCtx != null && com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(effectiveCtx)) {
+            val health = com.jarvis.assistant.audio.auth.SdCardStateMonitor.checkStorageHealth(effectiveCtx, prefs, triggeredByRemovalEvent = false)
             if (health != com.jarvis.assistant.audio.auth.VoiceStorageHealth.ACTIVE_VERIFIED) {
                 return VoiceMatchResult(
                     isMatch = false,
@@ -289,9 +299,9 @@ object OwnerVoiceManager {
         if (!wake && pcmAudio.size >= 6400) {
             val spoof = com.jarvis.assistant.audio.auth.VoiceAntiSpoofingEngine.analyzeLiveAudio(pcmAudio, whole, recordHistory = true)
             if (!spoof.passed) {
-                if (ctx != null) {
+                if (effectiveCtx != null) {
                     com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.notify(
-                        ctx,
+                        effectiveCtx,
                         com.jarvis.assistant.audio.auth.VoiceSecurityEvent.SUSPICIOUS_OR_REPLAY_DETECTED,
                         spoof.message
                     )

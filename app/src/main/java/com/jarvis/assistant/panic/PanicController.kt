@@ -184,6 +184,25 @@ object PanicController {
         return handleTelegramPanicInput(app, key, rawText)
     }
 
+    /**
+     * Handles standalone `"set pin <4-12 digits>"` from the allowlisted owner chat (for example after Chat LLM
+     * instructed the owner to configure a Panic PIN) without passing PIN digits to any LLM or echoing/logging them.
+     */
+    fun handleStandaloneSetPinFromTelegram(ctx: Context, senderChatId: String, rawText: String): String? {
+        val app = ctx.applicationContext
+        val key = senderChatId.trim()
+        if (!PanicPolicy.isSenderAllowed(key, TelegramRemote.chatId(app))) return null
+        val candidate = PanicPolicy.extractStandaloneSetPinCandidate(rawText) ?: return null
+        return when (PanicPinStore.savePinCheckingCollision(app, candidate)) {
+            SecretSaveResult.COLLIDES_WITH_OTHER_SECRET ->
+                "That PIN cannot match your Offline SMS Panic password. Choose a different 4-12 digit PIN using: set pin <digits>"
+            SecretSaveResult.INVALID_FORMAT ->
+                "Invalid PIN format. Send 4-12 digits, e.g.: set pin <digits>"
+            SecretSaveResult.SAVED ->
+                "Panic PIN saved securely (never logged or echoed). Tell me how long to activate Panic Mode (e.g., 'panic 30 minutes' or 'panic' until disarmed)."
+        }
+    }
+
     private fun handleTelegramPanicInput(app: Context, senderChatId: String, rawInput: String): String {
         val key = senderChatId.trim()
         val now = System.currentTimeMillis()
@@ -263,7 +282,8 @@ object PanicController {
                     }
                 }
             }
-            TelegramPanicDecision.PassThrough -> ""
+            TelegramPanicDecision.PassThrough ->
+                "To activate Panic Mode, specify a duration (e.g., 'panic 10' for 10 minutes or 'panic' until disarmed), or send 'disarm' to turn it off."
         }
     }
 
@@ -294,15 +314,15 @@ object PanicController {
         }
     }
 
-    fun armLocally(ctx: Context, durationMs: Long = 0L): Pair<Boolean, String> {
+    fun armLocally(ctx: Context, durationMs: Long = 0L, source: ArmSource = ArmSource.LOCAL_OWNER): Pair<Boolean, String> {
         val app = ctx.applicationContext
         if (!PanicPinStore.hasPin(app)) {
-            return false to "Set an owner Panic PIN first before arming locally."
+            return false to "No owner Panic PIN is set yet. Ask the owner to set a PIN in ARKITAK Settings or reply 'set pin <4-12 digits>' in Telegram first."
         }
         val now = System.currentTimeMillis()
-        stateMachine.arm(ArmSource.LOCAL_OWNER, authorized = true, nowMs = now, durationMs = durationMs)
+        stateMachine.arm(source, authorized = true, nowMs = now, durationMs = durationMs)
         onArmedTransition(app, now, durationMs, tempPinSession = false)
-        val suffix = if (durationMs > 0L) " for ${PanicPolicy.formatDurationLabel(durationMs)}" else ""
+        val suffix = if (durationMs > 0L) " for ${PanicPolicy.formatDurationLabel(durationMs)}" else " (until disarmed)"
         return true to "Panic Mode activated$suffix."
     }
 
@@ -439,7 +459,12 @@ object PanicController {
                 } else {
                     0L
                 }
-                val (ok, msg) = armLocally(app, durMs)
+                val src = if (com.jarvis.assistant.background.SilentTaskPolicy.isSilentTaskActive) {
+                    ArmSource.TELEGRAM_OWNER
+                } else {
+                    ArmSource.LOCAL_OWNER
+                }
+                val (ok, msg) = armLocally(app, durMs, source = src)
                 JSONObject().put("success", ok).put("message", msg)
             }
             "status" -> {

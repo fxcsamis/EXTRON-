@@ -55,6 +55,24 @@ object TelegramAgent {
 
     @Volatile private var lastTurnAt = 0L
     @Volatile private var lastTaskAt = 0L
+    @Volatile private var deferredOfflineRemainingMs = 0L
+    @Volatile internal var mainApiKeyProvider: (Context) -> String = {
+        try { AppPreferences(it).apiKey.trim() } catch (_: Exception) { "" }
+    }
+
+    internal fun deferOfflineModeResume(remainingMs: Long) {
+        if (remainingMs > 0L) {
+            deferredOfflineRemainingMs = remainingMs
+        }
+    }
+
+    internal fun applyDeferredOfflineResumeIfAny(app: Context): String {
+        val rem = deferredOfflineRemainingMs
+        if (rem <= 0L) return ""
+        deferredOfflineRemainingMs = 0L
+        OfflineMode.start(app, rem)
+        return " Offline mode is back on until ${OfflineMode.untilText(app)}."
+    }
 
     data class Cmd(val name: String, val arg: String)
 
@@ -91,10 +109,16 @@ object TelegramAgent {
     /** Commands that must be answered immediately, even while a long task is being handled. */
     internal fun isInstant(command: String): Boolean {
         if (com.jarvis.assistant.panic.PanicPolicy.isPanicArmCommand(command) ||
-            com.jarvis.assistant.panic.PanicPolicy.isPanicDisarmCommand(command)) {
+            com.jarvis.assistant.panic.PanicPolicy.isPanicDisarmCommand(command)
+        ) {
             return true
         }
         val parsed = parse(command)
+        if (parsed.name == "panic") {
+            val argNorm = parsed.arg.trim().lowercase(Locale.ROOT)
+            return argNorm in setOf("", "off", "disarm", "mode off") ||
+                com.jarvis.assistant.panic.PanicPolicy.parsePanicDurationResult(command) is com.jarvis.assistant.panic.DurationParseResult.Invalid
+        }
         if (parsed.name == "offline" &&
             parsed.arg.lowercase(Locale.ROOT) in setOf("off", "end", "disable", "status", "")
         ) {
@@ -103,7 +127,7 @@ object TelegramAgent {
         return parsed.name in setOf(
             "start", "stop", "cancel", "status", "help", "chats", "speak", "mute", "llm",
             "unread", "shot", "screenshot", "mirror", "chatstop", "voice", "callassist",
-            "callbrief", "callowner", "callback", "calls", "panic", "disarm"
+            "callbrief", "callowner", "callback", "calls", "disarm"
         )
     }
 
@@ -125,6 +149,15 @@ object TelegramAgent {
         JarvisConversationService.remoteTurnListener = null
         JarvisConversationService.silentTaskOutcomeListener = null
         JarvisConversationService.voiceConfirmResultListener = null
+        JarvisConversationService.clearSilentTaskState()
+        synchronized(silentLock) {
+            activeSilentTask = null
+            silentQueue.clear()
+        }
+        deferredOfflineRemainingMs = 0L
+        mainApiKeyProvider = {
+            try { AppPreferences(it).apiKey.trim() } catch (_: Exception) { "" }
+        }
     }
 
     private fun onAgentTurn(app: Context, text: String) {
@@ -154,11 +187,15 @@ object TelegramAgent {
                 activeSilentTask = nextTask
             }
         }
+        if (nextTask == null) {
+            JarvisConversationService.clearSilentTaskState()
+        }
+        val offlineNote = if (nextTask == null) applyDeferredOfflineResumeIfAny(app) else ""
         val t = TelegramRemote.token(app)
         val c = finished?.chatId?.ifBlank { null } ?: TelegramRemote.chatId(app)
         if (finished != null && t.isNotBlank() && c.isNotBlank()) {
             scope.launch {
-                val replyText = formatOutcomeWithChatLlm(app, finished.task, outcome)
+                val replyText = formatOutcomeWithChatLlm(app, finished.task, outcome) + offlineNote
                 val th = finished.thinking
                 if (th != null && th.messageId != 0L) {
                     th.animation?.cancel()
@@ -277,11 +314,17 @@ object TelegramAgent {
             "calls" -> callTool(app, "recent", null)
             "mirror" -> ChatProxy.handleTool(app, JSONObject().put("action", "mirror").put("value", if (c.arg.lowercase(Locale.ROOT) == "off") "off" else "on")).optString("message")
             "panic" -> {
-                if (c.arg.equals("off", ignoreCase = true) || c.arg.equals("disarm", ignoreCase = true)) {
-                    com.jarvis.assistant.panic.PanicController.disarmByTelegram(app, chatId)
-                } else {
-                    val fullCmd = if (c.arg.isBlank()) "panic" else "panic ${c.arg}"
-                    com.jarvis.assistant.panic.PanicController.armFromTelegram(app, chatId, fullCmd)
+                val argNorm = c.arg.trim().lowercase(Locale.ROOT)
+                when {
+                    argNorm == "off" || argNorm == "disarm" || argNorm == "mode off" ->
+                        com.jarvis.assistant.panic.PanicController.disarmByTelegram(app, chatId)
+                    com.jarvis.assistant.panic.PanicPolicy.isPanicArmCommand(command) ||
+                        com.jarvis.assistant.panic.PanicPolicy.parsePanicDurationResult(command) is com.jarvis.assistant.panic.DurationParseResult.Invalid -> {
+                        val fullCmd = if (c.arg.isBlank()) "panic" else "panic ${c.arg}"
+                        com.jarvis.assistant.panic.PanicController.armFromTelegram(app, chatId, fullCmd)
+                            .ifBlank { "Please specify Panic Mode details (for example, 'panic 10' for 10 minutes or 'panic' until disarmed)." }
+                    }
+                    else -> null
                 }
             }
             "disarm", "unpanic" -> com.jarvis.assistant.panic.PanicController.disarmByTelegram(app, chatId)
@@ -297,14 +340,35 @@ object TelegramAgent {
         }
     }
 
+    internal fun isBackgroundCapableTask(app: Context, taskDescription: String): Boolean {
+        val norm = taskDescription.lowercase(Locale.ROOT)
+        val isFileToTelegram = norm.contains("send_file_to_telegram") ||
+            Regex("\\.[a-z0-9]{2,5}\\b").containsMatchIn(norm) &&
+            (norm.contains("file") || norm.contains("storage") || norm.contains("telegram") || norm.contains("send") || norm.contains("find") || norm.contains("dao"))
+        if (isFileToTelegram) return true
+        if ((norm.contains("lock_screen") || norm.contains("lock the phone") || norm.contains("lock phone") || norm.contains("lock screen")) &&
+            com.jarvis.assistant.util.ScreenPowerController.isDeviceAdminActive(app)
+        ) {
+            return true
+        }
+        if ((norm.contains("panic_mode") || norm.contains("arm panic")) &&
+            com.jarvis.assistant.panic.PanicPinStore.hasPin(app)
+        ) {
+            return true
+        }
+        return false
+    }
+
     internal suspend fun routeDelegatedTask(
         app: Context,
         token: String,
         chatId: String,
-        taskDescription: String
+        taskDescription: String,
+        allowBackgroundWithoutA11y: Boolean = false
     ): String {
         val state = JarvisConversationService.currentVoiceAppState()
-        val a11yOk = JarvisAccessibilityService.instance != null
+        val a11yOk = JarvisAccessibilityService.instance != null ||
+            (allowBackgroundWithoutA11y && isBackgroundCapableTask(app, taskDescription))
         return when (TelegramRouter.routeTelegramRequest(
             state = state,
             senderAllowed = true,
@@ -334,7 +398,7 @@ object TelegramAgent {
         thinking: TelegramBridge.Thinking? = TelegramBridge.currentThinking
     ): String {
         if (OfflineMode.isOffline(app)) return noAgent()
-        val key = try { AppPreferences(app).apiKey.trim() } catch (_: Exception) { "" }
+        val key = mainApiKeyProvider(app)
         if (key.isEmpty()) return noAgent()
 
         val id = "tg-${System.currentTimeMillis()}-${taskSeq.getAndIncrement()}"
@@ -416,7 +480,7 @@ object TelegramAgent {
     /** Sends [text] to the agent (silently by default; kept for callers like OfflineMode retry). */
     suspend fun runAgent(app: Context, text: String): String? {
         if (OfflineMode.isOffline(app)) return null
-        val key = try { AppPreferences(app).apiKey.trim() } catch (_: Exception) { "" }
+        val key = mainApiKeyProvider(app)
         if (key.isEmpty()) return null
         return routeDelegatedTask(app, TelegramRemote.token(app), TelegramRemote.chatId(app), text)
     }

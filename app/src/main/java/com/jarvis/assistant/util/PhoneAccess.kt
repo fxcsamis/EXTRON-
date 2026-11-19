@@ -17,13 +17,17 @@ import android.os.Process
 import android.provider.CalendarContract
 import android.provider.CallLog
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.provider.Telephony
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
+import android.webkit.MimeTypeMap
 import androidx.core.app.NotificationManagerCompat
 import com.jarvis.assistant.admin.ArkitakDeviceAdminReceiver
 import com.jarvis.assistant.chat.ChatLlm
+import com.jarvis.assistant.remote.TelegramBridge
+import com.jarvis.assistant.remote.TelegramRemote
 import com.jarvis.assistant.ui.permission.PermissionRequestActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,8 +53,11 @@ object PhoneAccess {
 
     val TOOL_NAMES = setOf(
         "permission_center", "send_sms", "read_sms", "read_call_log", "add_contact", "call_control",
-        "file_manager", "calendar_event", "app_usage", "list_installed_apps"
+        "file_manager", "send_file_to_telegram", "calendar_event", "app_usage", "list_installed_apps"
     )
+
+    @Volatile internal var storageRootProvider: () -> File = { Environment.getExternalStorageDirectory().canonicalFile }
+    @Volatile internal var allFilesGrantOverride: ((Context) -> Boolean)? = null
 
     // ------------------------------------------------------------------ helpers
 
@@ -133,9 +140,10 @@ object PhoneAccess {
         false
     }
 
-    private fun allFilesGranted(ctx: Context): Boolean =
+    internal fun allFilesGranted(ctx: Context): Boolean = allFilesGrantOverride?.invoke(ctx) ?: (
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
         else has(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) && has(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        )
 
     /** Name -> granted, for every runtime group and every special access ARKITAK can use. */
     fun statusMap(ctx: Context): LinkedHashMap<String, Boolean> {
@@ -394,7 +402,7 @@ object PhoneAccess {
 
     // ------------------------------------------------------------------ files
 
-    private fun root(): File = Environment.getExternalStorageDirectory().canonicalFile
+    private fun root(): File = storageRootProvider().canonicalFile
 
     private fun resolvePath(path: String): File {
         val p = path.trim()
@@ -418,6 +426,228 @@ object PhoneAccess {
 
     private fun describe(f: File) = JSONObject().put("name", f.name).put("type", if (f.isDirectory) "folder" else "file")
         .put("bytes", if (f.isFile) f.length() else JSONObject.NULL).put("modified", fmt(f.lastModified()))
+
+    private fun guessMimeType(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext.isNotEmpty()) {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+        }
+        return when (ext) {
+            "html", "htm" -> "text/html"
+            "txt", "log", "md", "csv" -> "text/plain"
+            "json" -> "application/json"
+            "pdf" -> "application/pdf"
+            "zip" -> "application/zip"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun searchStorageFiles(baseDir: File, query: String, limit: Int = 50): List<File> {
+        if (!baseDir.exists()) return emptyList()
+        val exact = ArrayList<File>()
+        val partial = ArrayList<File>()
+        val seenPaths = HashSet<String>()
+        val qLower = query.lowercase(Locale.ROOT)
+        val qStem = qLower.substringBeforeLast('.', qLower)
+
+        fun visit(dir: File) {
+            if (!dir.exists() || !dir.canRead()) return
+            dir.walkTopDown().maxDepth(10).onEnter { child ->
+                val p = child.path.lowercase(Locale.ROOT)
+                !(child.name == "data" && child.parentFile?.name == "Android") &&
+                    !p.endsWith("/android/obb") &&
+                    !child.name.startsWith(".trash", ignoreCase = true)
+            }.forEach { f ->
+                if (!f.isFile) return@forEach
+                val cPath = f.canonicalPath
+                if (!seenPaths.add(cPath)) return@forEach
+                val nLower = f.name.lowercase(Locale.ROOT)
+                when {
+                    nLower == qLower -> exact.add(f)
+                    nLower.contains(qLower) || (qStem.length >= 2 && nLower.contains(qStem)) -> {
+                        if (partial.size < limit) partial.add(f)
+                    }
+                }
+            }
+        }
+
+        val rootDir = root()
+        if (baseDir == rootDir) {
+            val priorityNames = listOf("Download", "Documents", "Desktop", "ARKITAK", "ARKITAK-Memory", "WhatsApp", "Telegram", "Pictures", "DCIM")
+            for (name in priorityNames) {
+                val sub = File(rootDir, name)
+                if (sub.exists() && sub.isDirectory) visit(sub)
+            }
+        }
+        visit(baseDir)
+
+        exact.sortByDescending { it.lastModified() }
+        partial.sortByDescending { it.lastModified() }
+        return (exact + partial).distinctBy { it.canonicalPath }.take(limit)
+    }
+
+    private data class MediaMatch(val uri: Uri, val displayName: String, val size: Long, val mimeType: String, val pathHint: String)
+
+    private fun searchMediaStore(ctx: Context, query: String): List<MediaMatch> {
+        val uris = ArrayList<Uri>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            uris.add(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+        }
+        uris.add(MediaStore.Files.getContentUri("external"))
+        val out = ArrayList<MediaMatch>()
+        val qTrim = query.trim()
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.RELATIVE_PATH
+        )
+        for (collection in uris) {
+            try {
+                ctx.contentResolver.query(
+                    collection,
+                    projection,
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                    arrayOf("%$qTrim%"),
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
+                    val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val mimeIdx = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                    val relIdx = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    while (c.moveToNext() && out.size < 20) {
+                        val id = if (idIdx >= 0) c.getLong(idIdx) else continue
+                        val name = if (nameIdx >= 0) c.getString(nameIdx).orEmpty() else continue
+                        val size = if (sizeIdx >= 0) c.getLong(sizeIdx) else 0L
+                        val mime = if (mimeIdx >= 0) c.getString(mimeIdx).orEmpty() else ""
+                        val rel = if (relIdx >= 0) c.getString(relIdx).orEmpty() else ""
+                        if (name.isBlank()) continue
+                        out.add(
+                            MediaMatch(
+                                uri = android.content.ContentUris.withAppendedId(collection, id),
+                                displayName = name,
+                                size = size,
+                                mimeType = mime.ifBlank { guessMimeType(name) },
+                                pathHint = if (rel.isNotBlank()) "$rel$name" else name
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return out.sortedByDescending { it.displayName.equals(qTrim, ignoreCase = true) }
+    }
+
+    private suspend fun sendFileToTelegram(ctx: Context, args: JSONObject): JSONObject {
+        val token = TelegramRemote.token(ctx)
+        val chatId = TelegramRemote.chatId(ctx).trim()
+        if (token.isBlank() || chatId.isBlank() || !TelegramRemote.isEnabled(ctx)) {
+            return fail("Telegram remote is not linked or enabled on this device.")
+        }
+
+        val rawPath = args.optString("path").trim()
+        val rawQuery = args.optString("query").trim()
+        val caption = args.optString("caption").trim()
+        val allFiles = allFilesGranted(ctx)
+
+        if (rawPath.isEmpty() && rawQuery.isEmpty()) {
+            return fail("Provide 'query' (file name like FRS.html) or 'path' to send.")
+        }
+
+        // 1. Direct path if specified
+        if (rawPath.isNotEmpty()) {
+            val f = resolvePath(rawPath)
+            if (!inside(ctx, f)) {
+                return fail("Only shared storage (${root().path}) and ARKITAK's own folder are reachable. '${f.path}' is outside.")
+            }
+            if (f.exists() && f.isFile && f.canRead()) {
+                val res = TelegramBridge.sendDocument(token, chatId, f, caption.ifBlank { f.name }, guessMimeType(f.name))
+                return if (res.ok) {
+                    ok("Sent '${f.name}' (${f.length()} bytes) from ${f.path} to Telegram.")
+                        .put("file_name", f.name)
+                        .put("file_path", f.path)
+                        .put("size_bytes", f.length())
+                        .put("background_without_unlock", true)
+                } else {
+                    fail("Found '${f.name}' at ${f.path}, but Telegram upload failed: ${res.error}")
+                }
+            }
+        }
+
+        val searchQuery = rawQuery.ifEmpty { File(rawPath).name }
+
+        // 2. Shared storage + ARKITAK memory background filesystem search (no screen unlock needed)
+        val fsMatches = ArrayList<File>()
+        if (allFiles) {
+            fsMatches.addAll(searchStorageFiles(root(), searchQuery, limit = 25))
+        }
+        // Also search ARKITAK's own filesDir cleanly
+        fsMatches.addAll(searchStorageFiles(ctx.filesDir, searchQuery, limit = 10))
+
+        val distinctFs = fsMatches.distinctBy { it.canonicalPath }
+        val exactFs = distinctFs.filter { it.name.equals(searchQuery, ignoreCase = true) }
+        val chosenFs = when {
+            exactFs.isNotEmpty() -> exactFs.first()
+            distinctFs.size == 1 -> distinctFs.first()
+            distinctFs.isNotEmpty() -> {
+                // If multiple partial matches exist without an exact filename hit, pick exact stem match if unique, else newest
+                val stem = searchQuery.substringBeforeLast('.', searchQuery)
+                val stemExact = distinctFs.filter { it.nameWithoutExtension.equals(stem, ignoreCase = true) }
+                if (stemExact.size == 1) stemExact.first() else distinctFs.first()
+            }
+            else -> null
+        }
+
+        if (chosenFs != null && chosenFs.isFile && chosenFs.canRead()) {
+            val res = TelegramBridge.sendDocument(token, chatId, chosenFs, caption.ifBlank { chosenFs.name }, guessMimeType(chosenFs.name))
+            return if (res.ok) {
+                ok("Sent '${chosenFs.name}' (${chosenFs.length()} bytes) from ${chosenFs.path} to Telegram.")
+                    .put("file_name", chosenFs.name)
+                    .put("file_path", chosenFs.path)
+                    .put("size_bytes", chosenFs.length())
+                    .put("background_without_unlock", true)
+            } else {
+                fail("Found '${chosenFs.name}' at ${chosenFs.path}, but Telegram upload failed: ${res.error}")
+            }
+        }
+
+        // 3. Fallback: MediaStore Downloads/Files lookup (works even when scoped storage limits root walk)
+        val mediaMatches = searchMediaStore(ctx, searchQuery)
+        for (m in mediaMatches) {
+            val bytes = try {
+                ctx.contentResolver.openInputStream(m.uri)?.use { it.readBytes() }
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (bytes.isEmpty()) continue
+            val res = TelegramBridge.sendDocumentBytes(token, chatId, m.displayName, bytes, caption.ifBlank { m.displayName }, m.mimeType)
+            return if (res.ok) {
+                ok("Sent '${m.displayName}' (${bytes.size} bytes) from ${m.pathHint} to Telegram.")
+                    .put("file_name", m.displayName)
+                    .put("file_path", m.pathHint)
+                    .put("size_bytes", bytes.size.toLong())
+                    .put("background_without_unlock", true)
+            } else {
+                fail("Found '${m.displayName}', but Telegram upload failed: ${res.error}")
+            }
+        }
+
+        // 4. Honest miss / permission guidance for UI fallback if needed
+        return if (!allFiles) {
+            fail("Could not find '$searchQuery' via MediaStore in the background, and 'All files access' is not granted. You can call unlock_phone() and inspect files/apps on screen, or request permission_center(action=\"request\", which=\"all_files\").")
+                .put("all_files_granted", false)
+                .put("not_found_in_background", true)
+        } else {
+            fail("No file matching '$searchQuery' was found in phone shared storage (${root().path}) or MediaStore in the background. If it is stored inside a specific app or cloud app, call unlock_phone() and open that app on screen.")
+                .put("all_files_granted", true)
+                .put("not_found_in_background", true)
+        }
+    }
 
     private fun fileManager(ctx: Context, args: JSONObject): JSONObject {
         if (!allFilesGranted(ctx)) return needs("all_files", "File access")
@@ -483,9 +713,7 @@ object PhoneAccess {
                 val q = args.optString("query").trim()
                 if (q.isEmpty()) return fail("Give a name to search for in 'query'.")
                 val arr = JSONArray()
-                f.walkTopDown().maxDepth(6).onEnter { it.name != "data" || it.parentFile?.name != "Android" }
-                    .filter { it.name.contains(q, ignoreCase = true) }.take(50)
-                    .forEach { arr.put(describe(it).put("path", it.path)) }
+                searchStorageFiles(f, q, limit = 50).forEach { arr.put(describe(it).put("path", it.path)) }
                 ok("${arr.length()} match(es) for '$q' under ${f.path}.").put("matches", arr)
             }
             else -> fail("action must be one of: list, info, read, write, append, mkdir, copy, move, delete, search.")
@@ -596,6 +824,7 @@ object PhoneAccess {
                 "add_contact" -> addContact(ctx, args)
                 "call_control" -> callControl(ctx, args)
                 "file_manager" -> fileManager(ctx, args)
+                "send_file_to_telegram" -> sendFileToTelegram(ctx, args)
                 "calendar_event" -> calendarEvent(ctx, args)
                 "app_usage" -> appUsage(ctx, args)
                 "list_installed_apps" -> listApps(ctx, args)
@@ -674,6 +903,15 @@ object PhoneAccess {
                 Triple("confirmed", "BOOLEAN", "True only after the user clearly said yes to this exact action")
             ),
             listOf("action")
+        ),
+        tool(
+            "send_file_to_telegram",
+            "Searches for a file in the phone's background storage (Download, Documents, shared storage, MediaStore) WITHOUT needing to unlock the screen and sends it directly as a Telegram document to the owner's linked Telegram chat. Always try this FIRST when asked on Telegram for a file from the phone; only call unlock_phone() and inspect app UI if this says not_found_in_background.",
+            listOf(
+                Triple("query", "STRING", "File name or partial name to locate (e.g. 'FRS.html')"),
+                Triple("path", "STRING", "Optional known path relative to shared storage (e.g. 'Download/FRS.html')"),
+                Triple("caption", "STRING", "Optional caption for Telegram")
+            )
         ),
         tool(
             "calendar_event",

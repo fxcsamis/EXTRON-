@@ -146,7 +146,7 @@ class VoiceEnrollmentActivity : AppCompatActivity() {
             "Registered Backup Cards: 0 / ${com.jarvis.assistant.audio.auth.VoiceCryptoStore.MAX_BACKUP_CARDS} (AES-256-GCM + HMAC-SHA256)"
         } else {
             val labels = cards.joinToString(", ") { it.label }
-            "Registered Backup Cards: ${cards.size} / ${com.jarvis.assistant.audio.auth.VoiceCryptoStore.MAX_BACKUP_CARDS} ($labels)"
+            "Registered Backup Cards: ${cards.size} / ${com.jarvis.assistant.audio.auth.VoiceCryptoStore.MAX_BACKUP_CARDS} ($labels) • Tap to manage"
         }
 
         // Sensitivity
@@ -309,6 +309,39 @@ class VoiceEnrollmentActivity : AppCompatActivity() {
             val outcome = com.jarvis.assistant.audio.auth.VoiceCryptoStore.tryRestoreAuthorizedProfile(this, preferences)
             com.jarvis.assistant.ui.popup.HudPopup.toast(this, outcome.message, long = true)
             setupUI()
+        }
+
+        binding.tvBackupCardsSummary.setOnClickListener {
+            val cards = com.jarvis.assistant.audio.auth.VoiceCryptoStore.getRegisteredCards(this)
+            if (cards.isEmpty()) return@setOnClickListener
+            val labels = cards.map { "${it.label} (${it.cardId.take(8)})" }.toTypedArray()
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Manage Registered Backup Cards")
+                .setItems(labels) { _, which ->
+                    val chosen = cards.getOrNull(which) ?: return@setItems
+                    NativeAuthHelper.authenticateOwner(
+                        activity = this,
+                        title = "Remove Backup SD Card",
+                        subtitle = "Confirm device PIN, pattern, or biometric to remove ${chosen.label}",
+                        keyguardLauncher = keyguardLauncher,
+                        pendingCallbackSlot = { cb -> pendingAuthCallback = cb }
+                    ) { ok, msg ->
+                        if (!ok) {
+                            com.jarvis.assistant.ui.popup.HudPopup.toast(this, msg, long = true)
+                            return@authenticateOwner
+                        }
+                        val (remOk, remMsg) = com.jarvis.assistant.audio.auth.VoiceCryptoStore.removeBackupCard(
+                            ctx = this,
+                            cardId = chosen.cardId,
+                            prefs = preferences,
+                            nativeAuthenticated = true
+                        )
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(this, remMsg, long = true)
+                        if (remOk) setupUI()
+                    }
+                }
+                .setNegativeButton("CLOSE", null)
+                .show()
         }
 
         binding.btnClearProfile.setOnClickListener {

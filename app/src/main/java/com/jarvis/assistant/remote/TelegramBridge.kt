@@ -30,9 +30,11 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -104,14 +106,21 @@ object TelegramBridge {
     internal interface TestTransport {
         fun send(chatId: String, text: String, hasYesNoMarkup: Boolean = false): Long
         fun edit(chatId: String, messageId: Long, text: String, hasYesNoMarkup: Boolean = false)
+        fun sendDocument(chatId: String, fileName: String, sizeBytes: Long, caption: String): Long = 0L
     }
+
+    private val DEFAULT_CHAT_RESPONDER: suspend (Context, String, List<Pair<String, String>>) -> ChatLlm.Reply =
+        { app, sys, turns -> ChatLlm.chat(app, sys, turns, json = false) }
+    private val DEFAULT_DELEGATED_ROUTER: suspend (Context, String, String, String) -> String =
+        { app, token, chatId, task -> TelegramAgent.routeDelegatedTask(app, token, chatId, task) }
 
     @Volatile internal var intentClassifier: (String) -> MessageIntent = TelegramMessageClassifier::classify
     @Volatile internal var offlineModeChecker: (Context) -> Boolean = OfflineMode::isOffline
     @Volatile internal var chatLlmResponder: suspend (Context, String, List<Pair<String, String>>) -> ChatLlm.Reply =
-        { app, sys, turns -> ChatLlm.chat(app, sys, turns, json = false) }
+        DEFAULT_CHAT_RESPONDER
+    @Volatile internal var telegramChatResponder: (suspend (Context, String, List<Pair<String, String>>) -> ChatLlm.TelegramChatOutcome)? = null
     @Volatile internal var delegatedTaskRouter: suspend (Context, String, String, String) -> String =
-        { app, token, chatId, task -> TelegramAgent.routeDelegatedTask(app, token, chatId, task) }
+        DEFAULT_DELEGATED_ROUTER
     @Volatile internal var agentRunnerOnResume: suspend (Context, String) -> String? =
         { app, task -> TelegramAgent.runAgent(app, task) }
     @Volatile internal var testTransport: TestTransport? = null
@@ -119,8 +128,9 @@ object TelegramBridge {
     internal fun resetTestHooks() {
         intentClassifier = TelegramMessageClassifier::classify
         offlineModeChecker = OfflineMode::isOffline
-        chatLlmResponder = { app, sys, turns -> ChatLlm.chat(app, sys, turns, json = false) }
-        delegatedTaskRouter = { app, token, chatId, task -> TelegramAgent.routeDelegatedTask(app, token, chatId, task) }
+        chatLlmResponder = DEFAULT_CHAT_RESPONDER
+        telegramChatResponder = null
+        delegatedTaskRouter = DEFAULT_DELEGATED_ROUTER
         agentRunnerOnResume = { app, task -> TelegramAgent.runAgent(app, task) }
         testTransport = null
         deduper.clear()
@@ -334,7 +344,8 @@ object TelegramBridge {
         val text = msg?.optString("text").orEmpty().trim()
         val pendingYesNo = hasPendingConfirmation(chatId) && SensitiveRemoteToolPolicy.parseDecision(text) != null
         val pendingPanic = com.jarvis.assistant.panic.PanicController.hasPendingTelegramPanicPrompt(chatId) ||
-            com.jarvis.assistant.panic.PanicPolicy.isPanicArmCommand(text)
+            com.jarvis.assistant.panic.PanicPolicy.isPanicArmCommand(text) ||
+            com.jarvis.assistant.panic.PanicPolicy.extractStandaloneSetPinCandidate(text) != null
         if (pendingYesNo || pendingPanic || TelegramAgent.isInstant(normalizeCommand(text))) {
             scope.launch { runHandler(app, update) }
         } else {
@@ -397,6 +408,12 @@ object TelegramBridge {
         // Handle pending Panic Mode PIN confirmation / temporary session PIN reply (never logged or echoed).
         com.jarvis.assistant.panic.PanicController.handlePendingTelegramPanicReply(app, chatId, text)?.let { panicReply ->
             reply(app, token, chatId, panicReply)
+            return
+        }
+
+        // Handle standalone "set pin <4-12 digits>" outside LLM history so PINs are never sent to LLMs or logged.
+        com.jarvis.assistant.panic.PanicController.handleStandaloneSetPinFromTelegram(app, chatId, text)?.let { pinReply ->
+            reply(app, token, chatId, pinReply)
             return
         }
 
@@ -588,7 +605,8 @@ object TelegramBridge {
             return "That Accessibility prompt timed out. Please send the task again."
         }
         if (!approved) {
-            return "Cancelled. Accessibility was kept OFF and no phone task was started."
+            val offlineNote = TelegramAgent.applyDeferredOfflineResumeIfAny(app)
+            return "Cancelled. Accessibility was kept OFF and no phone task was started.$offlineNote"
         }
 
         if (JarvisAccessibilityService.instance == null) {
@@ -618,9 +636,15 @@ object TelegramBridge {
         }
 
         if (JarvisAccessibilityService.instance == null) {
-            return "Accessibility permission could not be connected automatically. Please enable ARKITAK under Settings > Accessibility and send your request again."
+            val offlineNote = TelegramAgent.applyDeferredOfflineResumeIfAny(app)
+            return "Accessibility permission could not be connected automatically. Please enable ARKITAK under Settings > Accessibility and send your request again.$offlineNote"
         }
-        return TelegramAgent.routeDelegatedTask(app, token, chatId, pending.task)
+        val routed = TelegramAgent.routeDelegatedTask(app, token, chatId, pending.task)
+        return if (routed == TelegramAgent.DEFERRED) {
+            routed
+        } else {
+            routed + TelegramAgent.applyDeferredOfflineResumeIfAny(app)
+        }
     }
 
     private fun hasWriteSecureSettings(ctx: Context): Boolean = try {
@@ -668,6 +692,9 @@ object TelegramBridge {
             return "Voice Lock cannot be reset or disabled through chat or voice commands. Open ARKITAK Settings on the device and authenticate with your PIN, pattern, password, or biometrics."
         }
 
+        // 0c. Allowlisted standalone Panic PIN setup (never forwarded to Chat LLM or logged).
+        com.jarvis.assistant.panic.PanicController.handleStandaloneSetPinFromTelegram(app, chatId, command)?.let { return it }
+
         // 1. Explicit remote commands (agent, sh, task, stop, status, shot, chat, panic, disarm, offline, chats ...)
         TelegramAgent.handle(app, token, chatId, command)?.let { return it }
 
@@ -680,7 +707,7 @@ object TelegramBridge {
         // 3. Classify FIRST (before any OfflineMode.isOffline check!): plain chat vs phone/device task.
         // Note: Telegram never falls back to OfflineCommands or SMS.
         if (intentClassifier(command) == MessageIntent.CHAT) {
-            // Plain conversation ALWAYS goes directly to ChatLlm; NEVER hits OfflineMode or TelegramAgent.
+            // Conversation & multi-turn clarification go to ChatLlm (with delegate_to_arkitak tool support).
             return chatAnswer(app, token, chatId, command)
         }
 
@@ -723,13 +750,21 @@ object TelegramBridge {
             return delegatedTaskRouter(app, token, chatId, pending.task)
         }
         OfflineMode.end(app)
+        var deferredAsync = false
         val result = try {
-            agentRunnerOnResume(app, pending.task)
+            val r = agentRunnerOnResume(app, pending.task)
                 ?: "The agent could not start (check the Gemini API key in ARKITAK)."
+            if (r == TelegramAgent.DEFERRED && pending.remainingAtPause > 0L) {
+                deferredAsync = true
+                TelegramAgent.deferOfflineModeResume(pending.remainingAtPause)
+            }
+            r
         } catch (e: Exception) {
             "Could not finish the task: ${TelegramRouter.redactBotToken(e.message)}"
         } finally {
-            if (pending.remainingAtPause > 0L) OfflineMode.start(app, pending.remainingAtPause)
+            if (!deferredAsync && pending.remainingAtPause > 0L) {
+                OfflineMode.start(app, pending.remainingAtPause)
+            }
         }
         if (result == TelegramAgent.DEFERRED) {
             return TelegramAgent.DEFERRED
@@ -745,26 +780,103 @@ object TelegramBridge {
         return "Offline mode is ON until ${OfflineMode.untilText(app)}, so I did not do this yet:\n\"${command.take(200)}\"\n\nShould I come online just for this task? Reply yes or no (or send /help for commands, or 'offline off' to end offline mode for good)."
     }
 
-    /** Plain AI chat (never gated by OfflineMode and never delegates to phone agent). Uses [ChatLlm] directly. */
+    /**
+     * Interactive Chat LLM turn on Telegram using `ChatLlm.chatForTelegram(...)` with `delegate_to_arkitak`.
+     * Normal chat stays here with zero OfflineMode interruption. When Chat LLM calls `delegate_to_arkitak`,
+     * ARKITAK handles the task — even waking briefly from Offline Mode and re-arming afterwards when finished.
+     */
     internal suspend fun chatAnswer(app: Context, token: String, chatId: String, command: String): String {
         sendChatAction(token, chatId)
+        val systemPrompt = buildTelegramChatSystemPrompt(app)
         val history = synchronized(histories) { histories.getOrPut(chatId) { mutableListOf() } }
         val turns = synchronized(history) {
             history.add("user" to command)
             while (history.size > 12 || (history.isNotEmpty() && history.first().first != "user")) history.removeAt(0)
             history.toList()
         }
-        val r = chatLlmResponder(app, SYSTEM_CHAT_ONLY, turns)
-        val text = r.text
+
+        val outcome: ChatLlm.TelegramChatOutcome = when {
+            telegramChatResponder != null -> telegramChatResponder!!.invoke(app, systemPrompt, turns)
+            chatLlmResponder !== DEFAULT_CHAT_RESPONDER -> {
+                val r = chatLlmResponder(app, systemPrompt, turns)
+                ChatLlm.TelegramChatOutcome(r.text, null, r.error)
+            }
+            else -> ChatLlm.chatForTelegram(app, systemPrompt, turns)
+        }
+
+        val delegatedTask = outcome.delegatedTask?.trim()?.takeIf { it.isNotEmpty() }
+        if (delegatedTask != null) {
+            val recordedModelTurn = outcome.text?.takeIf { it.isNotBlank() }
+                ?: "Delegated task to ARKITAK: ${delegatedTask.take(140)}"
+            synchronized(history) { history.add("model" to recordedModelTurn) }
+            return executeChatDelegatedTask(app, token, chatId, delegatedTask, outcome.text)
+        }
+
+        val text = outcome.text
         return if (!text.isNullOrBlank()) {
             synchronized(history) { history.add("model" to text) }
             TelegramRouter.redactBotToken(text)
         } else {
             synchronized(history) { if (history.isNotEmpty() && history.last().first == "user") history.removeAt(history.size - 1) }
-            val err = r.error ?: "unknown problem"
+            val err = outcome.error ?: "unknown problem"
             if (err == ChatLlm.UNCONFIGURED_MESSAGE) ChatLlm.UNCONFIGURED_MESSAGE
             else "Could not get an AI answer: ${TelegramRouter.redactBotToken(err)}"
         }
+    }
+
+    private suspend fun executeChatDelegatedTask(
+        app: Context,
+        token: String,
+        chatId: String,
+        taskDescription: String,
+        chatPreface: String?
+    ): String {
+        if (!ChatLlm.isConfigured(app) && TelegramMessageClassifier.isMessagingOrSmsRequest(taskDescription)) {
+            return ChatLlm.UNCONFIGURED_MESSAGE
+        }
+        val wasOffline = offlineModeChecker(app)
+        val remaining = if (wasOffline) (OfflineMode.until(app) - System.currentTimeMillis()).coerceAtLeast(0L) else 0L
+        var deferredAsync = false
+        if (wasOffline) {
+            OfflineMode.end(app)
+            if (remaining > 0L) {
+                TelegramAgent.deferOfflineModeResume(remaining)
+            }
+        }
+        val routeResult = try {
+            if (delegatedTaskRouter === DEFAULT_DELEGATED_ROUTER) {
+                TelegramAgent.routeDelegatedTask(
+                    app = app,
+                    token = token,
+                    chatId = chatId,
+                    taskDescription = taskDescription,
+                    allowBackgroundWithoutA11y = true
+                )
+            } else {
+                delegatedTaskRouter(app, token, chatId, taskDescription)
+            }
+        } catch (e: Exception) {
+            "Could not run delegated task: ${TelegramRouter.redactBotToken(e.message)}"
+        }
+
+        if (routeResult == TelegramAgent.DEFERRED) {
+            deferredAsync = true
+            return TelegramAgent.DEFERRED
+        }
+        val offlineResumeNote = if (wasOffline && !deferredAsync) {
+            TelegramAgent.applyDeferredOfflineResumeIfAny(app).ifBlank {
+                if (remaining > 0L) {
+                    OfflineMode.start(app, remaining)
+                    " Offline mode is back on until ${OfflineMode.untilText(app)}."
+                } else {
+                    ""
+                }
+            }
+        } else {
+            ""
+        }
+        val preface = chatPreface?.trim()?.takeIf { it.isNotBlank() }?.let { "${TelegramRouter.redactBotToken(it)}\n\n" }.orEmpty()
+        return "$preface${TelegramRouter.redactBotToken(routeResult)}$offlineResumeNote".trim()
     }
 
     // ------------------------------------------------------------------ Telegram Bot API calls
@@ -983,6 +1095,88 @@ object TelegramBridge {
         }
     }
 
+    suspend fun sendDocument(
+        token: String,
+        chatId: String,
+        file: File,
+        caption: String = "",
+        mimeType: String = "application/octet-stream"
+    ): SendResult = withContext(Dispatchers.IO) {
+        if (!file.exists() || !file.isFile) {
+            return@withContext SendResult(false, "File not found: ${file.name}")
+        }
+        val size = file.length()
+        if (size <= 0L) {
+            return@withContext SendResult(false, "File '${file.name}' is empty (0 bytes).")
+        }
+        if (size > 50L * 1024L * 1024L) {
+            return@withContext SendResult(false, "File '${file.name}' is too large for Telegram Bot API (${size / (1024 * 1024)} MB > 50 MB limit).")
+        }
+        testTransport?.let { transport ->
+            val msgId = transport.sendDocument(chatId, file.name, size, caption.take(900))
+            return@withContext SendResult(true, null, msgId)
+        }
+        sendDocumentPart(token, chatId, file.name, caption, file.asRequestBody(mimeType.toMediaType()))
+    }
+
+    suspend fun sendDocumentBytes(
+        token: String,
+        chatId: String,
+        fileName: String,
+        bytes: ByteArray,
+        caption: String = "",
+        mimeType: String = "application/octet-stream"
+    ): SendResult = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty()) {
+            return@withContext SendResult(false, "File '$fileName' is empty (0 bytes).")
+        }
+        if (bytes.size.toLong() > 50L * 1024L * 1024L) {
+            return@withContext SendResult(false, "File '$fileName' exceeds Telegram's 50 MB Bot API limit.")
+        }
+        testTransport?.let { transport ->
+            val msgId = transport.sendDocument(chatId, fileName, bytes.size.toLong(), caption.take(900))
+            return@withContext SendResult(true, null, msgId)
+        }
+        sendDocumentPart(token, chatId, fileName, caption, bytes.toRequestBody(mimeType.toMediaType()))
+    }
+
+    private suspend fun sendDocumentPart(
+        token: String,
+        chatId: String,
+        fileName: String,
+        caption: String,
+        partBody: okhttp3.RequestBody
+    ): SendResult {
+        var last = SendResult(false, null)
+        for (attempt in 1..2) {
+            last = try {
+                val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("chat_id", chatId)
+                    .apply { if (caption.isNotBlank()) addFormDataPart("caption", caption.take(900)) }
+                    .addFormDataPart("document", fileName, partBody)
+                    .build()
+                val req = Request.Builder().url("$API/bot$token/sendDocument").post(body).build()
+                sendHttp.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                    if (resp.isSuccessful && json.optBoolean("ok")) {
+                        val msgId = json.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
+                        lastReplyAt = System.currentTimeMillis()
+                        lastSendError = null
+                        SendResult(true, null, msgId)
+                    } else {
+                        SendResult(false, explain(resp.code, json.optString("description")))
+                    }
+                }
+            } catch (e: IOException) {
+                SendResult(false, "No connection to Telegram (${TelegramRouter.redactBotToken(e.message)?.take(80) ?: e.javaClass.simpleName}).")
+            }
+            if (last.ok || !isRetryable(last.error)) break
+            delay(1_500L)
+        }
+        return last
+    }
+
     private fun isRetryable(error: String?): Boolean =
         error != null && (error.startsWith("No connection") || error.contains("HTTP 429") || error.contains("HTTP 5"))
 
@@ -1075,9 +1269,33 @@ object TelegramBridge {
         return out
     }
 
-    private const val SYSTEM_CHAT_ONLY =
-        "You are ARKITAK's Chat LLM on Telegram. Reply with short, clear TEXT only and address the user as King. " +
-            "Reply in the user's language (if the user writes Bangla or Banglish, answer in Bengali script). " +
-            "Never claim to have done anything on the phone (sent a message, opened an app, called someone); you can only chat here. " +
-            "For phone commands tell the user to send /help."
+    internal fun buildTelegramChatSystemPrompt(app: Context): String {
+        val panicArmed = try { com.jarvis.assistant.panic.PanicController.isArmed(app) } catch (_: Exception) { false }
+        val panicPinSet = try { com.jarvis.assistant.panic.PanicPinStore.hasPin(app) } catch (_: Exception) { false }
+        val offlineOn = try { OfflineMode.isOffline(app) } catch (_: Exception) { false }
+        val a11yOn = JarvisAccessibilityService.instance != null
+        val deviceAdminOn = try { com.jarvis.assistant.util.ScreenPowerController.isDeviceAdminActive(app) } catch (_: Exception) { false }
+        val allFilesOn = try { com.jarvis.assistant.util.PhoneAccess.allFilesGranted(app) } catch (_: Exception) { false }
+        val phonePinSaved = try { com.jarvis.assistant.security.SecretVault.hasPhone(app) } catch (_: Exception) { false }
+
+        return "You are ARKITAK's Chat LLM on Telegram, collaborating as a team with ARKITAK (the phone-control agent). " +
+            "Address the owner respectfully as King and reply naturally in the owner's language (if the user writes Bangla or Banglish, reply in natural Bengali script; if English, reply in English). " +
+            "NEVER tell King 'I cannot perform phone tasks, send /help'. For casual chat/greetings/general Q&A, reply directly here without waking the phone. " +
+            "Whenever King wants a real action performed on the phone, call the `delegate_to_arkitak(task_description)` tool so ARKITAK executes it (even waking briefly from Offline Mode and returning to Offline Mode automatically if needed).\n\n" +
+            "LIVE PHONE STATUS (never expose internal secrets):\n" +
+            "- Panic Mode armed: ${if (panicArmed) "YES" else "NO"}\n" +
+            "- Panic PIN configured in app: ${if (panicPinSet) "YES" else "NO"}\n" +
+            "- Offline Mode: ${if (offlineOn) "ON" else "OFF"}\n" +
+            "- Accessibility Service (screen control/unlock): ${if (a11yOn) "ON" else "OFF"}\n" +
+            "- Device Admin (background screen lock): ${if (deviceAdminOn) "ON" else "OFF"}\n" +
+            "- Shared Storage (All Files access): ${if (allFilesOn) "YES" else "NO"}\n" +
+            "- Phone Lock PIN saved in ARKITAK Vault: ${if (phonePinSaved) "YES" else "NO"}\n\n" +
+            "COLLABORATION RULES:\n" +
+            "1. PANIC / EMERGENCY MODE: Before delegating Panic Mode activation, make sure two details are clear: (a) duration (specific minutes/hours OR permanent until manually disarmed), and (b) PIN readiness (check `Panic PIN configured in app` above). " +
+            "If `Panic PIN configured in app` is NO, ask the owner to reply with `set pin <4-12 digits>` (saved securely without logging/echoing) before arming. " +
+            "If duration is missing, ask clearly whether they want timed duration or permanent, plus whether to use the existing PIN. Once details are settled and PIN is YES, call `delegate_to_arkitak` (for example: 'Arm Panic Mode for 30 minutes using panic_mode tool' or 'Arm Panic Mode permanently until disarmed using panic_mode tool'). Never include any PIN digits in task_description.\n" +
+            "2. REMOTE FILE RETRIEVAL (e.g., 'FRS.html', documents, PDFs, photos): Immediately call `delegate_to_arkitak` telling ARKITAK to find the file using `send_file_to_telegram` in the background without unlocking the screen first, and only unlock the phone via `unlock_phone` + screen UI if background search cannot find it.\n" +
+            "3. APPS, SETTINGS, LOCKING, CALLS, MEDIA: Call `delegate_to_arkitak` with a clear self-contained task description.\n" +
+            "4. HONESTY: Never claim an action or file transfer already happened before `delegate_to_arkitak` is invoked."
+    }
 }

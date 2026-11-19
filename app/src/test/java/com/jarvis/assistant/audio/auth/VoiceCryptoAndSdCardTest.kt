@@ -234,4 +234,63 @@ class VoiceCryptoAndSdCardTest {
         assertEquals(VoiceStorageHealth.ACTIVE_VERIFIED, VoiceCryptoStore.currentHealth(ctx))
         assertTrue(VoiceSecurityNotifier.recentHistory().any { it.event == VoiceSecurityEvent.SD_CARD_RESTORED })
     }
+
+    @Test
+    fun schemaV3WritesZeroPlaintextDeviceHashAndReevaluatesFailClosedOnColdRestart() {
+        enrollAndLock()
+
+        val sdVoiceFolder = File(File(sd1, SdCardMemory.FOLDER), "voice_profile")
+        val manifestJson = org.json.JSONObject(File(sdVoiceFolder, "card_manifest.json").readText())
+        val encJson = org.json.JSONObject(File(sdVoiceFolder, "voice_profile.enc").readText())
+        val deviceHash = VoiceCryptoStore.computeDeviceBindingHash(ctx)
+
+        // Schema v3 fields present
+        assertEquals(3, manifestJson.optInt("schema"))
+        assertTrue(manifestJson.optString("deviceTag").isNotBlank())
+        assertTrue(manifestJson.optString("cardSalt").isNotBlank())
+        assertFalse(manifestJson.has("deviceIdHash"))
+        assertFalse(manifestJson.toString().contains(deviceHash))
+
+        assertEquals(3, encJson.optInt("schema"))
+        assertTrue(encJson.optString("deviceTag").isNotBlank())
+        assertTrue(encJson.optString("cardSalt").isNotBlank())
+        assertFalse(encJson.has("deviceIdHash"))
+        assertFalse(encJson.toString().contains(deviceHash))
+
+        // Simulate cold process restart with in-memory runtimeHealth cleared while SD card is missing
+        VoiceCryptoStore.resetRuntimeForTesting()
+        VoiceCryptoStore.deviceFingerprintProviderForTesting = { currentFingerprint }
+        mountedCards.clear()
+        VoiceCryptoStore.removableSdDirsProviderForTesting = { mountedCards.toList() }
+
+        // Fail-closed: must NOT report INACTIVE_NOT_ENROLLED while Voice Lock is expected!
+        val coldRemovedHealth = VoiceCryptoStore.currentHealth(ctx)
+        assertEquals(VoiceStorageHealth.UNAVAILABLE_SD_REMOVED, coldRemovedHealth)
+        assertFalse(VoiceCryptoStore.isVoiceAuthUsable(ctx, prefs))
+
+        // Re-insert card after cold restart -> re-evaluates to ACTIVE_VERIFIED
+        mountedCards.add(sd1)
+        assertEquals(VoiceStorageHealth.ACTIVE_VERIFIED, SdCardStateMonitor.checkStorageHealth(ctx, prefs))
+        assertTrue(VoiceCryptoStore.isVoiceAuthUsable(ctx, prefs))
+    }
+
+    @Test
+    fun removeBackupCardRequiresNativeAuthAndUpdatesRegisteredCards() {
+        enrollAndLock()
+        val d2 = File(File(sd2, SdCardMemory.FOLDER), "voice_profile")
+        val (ok2, _) = VoiceCryptoStore.registerBackupCard(ctx, d2, "Backup #2", prefs, nativeAuthenticated = true)
+        assertTrue(ok2)
+        val cards = VoiceCryptoStore.getRegisteredCards(ctx)
+        assertEquals(2, cards.size)
+        val secondId = cards.last().cardId
+
+        val (denied, _) = VoiceCryptoStore.removeBackupCard(ctx, secondId, prefs, nativeAuthenticated = false)
+        assertFalse(denied)
+        assertEquals(2, VoiceCryptoStore.getRegisteredCards(ctx).size)
+
+        val (removed, _) = VoiceCryptoStore.removeBackupCard(ctx, secondId, prefs, nativeAuthenticated = true)
+        assertTrue(removed)
+        assertEquals(1, VoiceCryptoStore.getRegisteredCards(ctx).size)
+    }
 }
+

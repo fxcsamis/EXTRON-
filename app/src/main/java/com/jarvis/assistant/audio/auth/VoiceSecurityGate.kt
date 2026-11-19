@@ -208,6 +208,86 @@ object VoiceSecurityGate {
         return null
     }
 
+    /**
+     * Strictly verifies that the speaker answering an anti-spoofing challenge is PRIMARY_OWNER
+     * matching both strict vector distance + immutable anchor cap, and passes live acoustic anti-spoof checks.
+     */
+    fun authorizeChallengeResponseUtterance(
+        ctx: Context,
+        prefs: AppPreferences,
+        speakerVector: FloatArray?,
+        pcmAudio: ByteArray?
+    ): VoiceGateDecision {
+        val app = ctx.applicationContext
+        val expected = VoiceCryptoStore.isVoiceLockExpected(app)
+        val legacyEnrolled = prefs.isOwnerVoiceEnabled && prefs.hasOwnerVoiceProfile()
+        if (!expected && !legacyEnrolled) {
+            return VoiceGateDecision(allowed = true, message = "Voice lock not active.", matchedRole = VoiceRole.PRIMARY_OWNER)
+        }
+        val avail = checkAvailability(app, prefs)
+        if (!avail.allowed) return avail
+
+        if (speakerVector == null) {
+            recordFailedAuth(app, "Challenge response missing speaker embedding")
+            return VoiceGateDecision(
+                allowed = false,
+                message = "Could not biometrically verify your voice on the challenge response. Please speak clearly."
+            )
+        }
+
+        val vault = VoiceCryptoStore.loadVerifiedVault(app)
+        if (vault != null) {
+            val identityMatch = resolveIdentityMatch(vault, speakerVector, prefs, VoiceSecurityLevel.SENSITIVE_OPERATION)
+            if (identityMatch == null) {
+                recordFailedAuth(app, "Challenge response failed strict speaker threshold")
+                VoiceSecurityNotifier.notify(app, VoiceSecurityEvent.UNAUTHORIZED_PROTECTED_ACTION, "Non-owner attempted challenge response.")
+                return VoiceGateDecision(
+                    allowed = false,
+                    message = "Challenge speaker did not match the owner's voice."
+                )
+            }
+            val (profile, _, anchorDist) = identityMatch
+            if (profile.role != VoiceRole.PRIMARY_OWNER) {
+                recordFailedAuth(app, "Secondary role attempted challenge response")
+                return VoiceGateDecision(
+                    allowed = false,
+                    message = "Only the Primary Owner can authorize this challenge.",
+                    matchedRole = profile.role
+                )
+            }
+            if (anchorDist > OwnerVoiceManager.SENSITIVE_ANCHOR_MAX_DISTANCE) {
+                recordFailedAuth(app, "Challenge response exceeded anchor cap ($anchorDist)")
+                return VoiceGateDecision(
+                    allowed = false,
+                    requiresNativeFallback = true,
+                    message = "Voice drifted too far from owner anchor during challenge. Use PIN or biometric."
+                )
+            }
+        } else {
+            val m = OwnerVoiceManager.verifySpeakerVector(speakerVector, prefs, wake = false)
+            val strictLimit = minOf(OwnerVoiceManager.effectiveThreshold(prefs), OwnerVoiceManager.STRICT_THRESHOLD)
+            if (!m.hasExtractedVector || m.distance > strictLimit) {
+                recordFailedAuth(app, "Challenge legacy vector mismatch d=${m.distance}")
+                return VoiceGateDecision(allowed = false, message = "Challenge speaker did not match the owner's voice.")
+            }
+        }
+
+        if (pcmAudio != null && pcmAudio.size >= 3200) {
+            val spoof = VoiceAntiSpoofingEngine.analyzeLiveAudio(pcmAudio, speakerVector, recordHistory = true)
+            if (!spoof.passed) {
+                recordFailedAuth(app, "Challenge spoof rejected: ${spoof.message}")
+                VoiceSecurityNotifier.notify(app, VoiceSecurityEvent.SUSPICIOUS_OR_REPLAY_DETECTED, spoof.message)
+                return VoiceGateDecision(
+                    allowed = false,
+                    requiresNativeFallback = spoof.requiresNativeFallback,
+                    message = "Challenge rejected: ${spoof.message}"
+                )
+            }
+        }
+
+        return VoiceGateDecision(allowed = true, message = "Challenge speaker verified.", matchedRole = VoiceRole.PRIMARY_OWNER)
+    }
+
     fun recordAuthResult(ctx: Context, passed: Boolean, detail: String = "") {
         val app = ctx.applicationContext
         if (passed) {
