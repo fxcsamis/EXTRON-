@@ -428,6 +428,22 @@ class SetupActivity : AppCompatActivity() {
             { TermuxBridge.hasPermission(it) }, arrayOf(TermuxBridge.PERM)))
         list.add(Item("termux_link", "Termux: link check", "Runs a real test command. If Termux blocks outside apps, the fix command is copied and Termux opens: paste it and press Enter.",
             { TermuxBridge.verified }, emptyArray(), { a -> a.fixTermuxLink() }, "Termux"))
+        list.add(
+            Item(
+                id = "advanced_access",
+                title = "Advanced Access",
+                desc = "Optional: Advanced Android System Control through Wireless ADB Pairing and Shizuku.",
+                check = { ctx ->
+                    com.jarvis.assistant.shizuku.ShizukuCoordinator.refreshState(ctx)
+                    com.jarvis.assistant.shizuku.ShizukuCoordinator.snapshot.value.state ==
+                        com.jarvis.assistant.shizuku.ShizukuConnectionState.CONNECTED
+                },
+                runtime = emptyArray(),
+                special = { a ->
+                    a.startActivity(Intent(a, com.jarvis.assistant.ui.permission.AdvancedAccessActivity::class.java))
+                }
+            )
+        )
         return list
     }
 
@@ -486,7 +502,7 @@ class SetupActivity : AppCompatActivity() {
             val termuxThere = TermuxBridge.isInstalled(this@SetupActivity)
             // overlay first: once Android lets ARKITAK show windows over other apps it may also start screens from the background
             val todo = items.filter {
-                it.id != "a11y" && it.id != "termux_app" && !it.skipped && !isOk(it) &&
+                it.id != "a11y" && it.id != "termux_app" && it.id != "advanced_access" && !it.skipped && !isOk(it) &&
                     !(it.id.startsWith("termux_") && !termuxThere)
             }.sortedBy { if (it.id == "overlay") 0 else if (it.runtime.isNotEmpty()) 1 else 2 }
             var granted = 0
@@ -717,10 +733,29 @@ class SetupActivity : AppCompatActivity() {
                 false
             }
             if (ok) granted++
-            status.text = if (ok) "GRANTED" else "NEEDED"
-            status.setTextColor(if (ok) okColor else warnColor)
-            button.visibility = if (ok) View.GONE else View.VISIBLE
-            button.text = if (item.permanentlyDenied) "OPEN SETTINGS" else "ALLOW"
+            if (item.id == "advanced_access") {
+                val st = com.jarvis.assistant.shizuku.ShizukuCoordinator.snapshot.value.state
+                status.text = st.label.uppercase()
+                status.setTextColor(
+                    when (st) {
+                        com.jarvis.assistant.shizuku.ShizukuConnectionState.CONNECTED -> okColor
+                        com.jarvis.assistant.shizuku.ShizukuConnectionState.ERROR,
+                        com.jarvis.assistant.shizuku.ShizukuConnectionState.CONNECTION_LOST -> badColor
+                        else -> warnColor
+                    }
+                )
+                button.visibility = View.VISIBLE
+                button.text = when (st) {
+                    com.jarvis.assistant.shizuku.ShizukuConnectionState.CONNECTED -> "MANAGE"
+                    com.jarvis.assistant.shizuku.ShizukuConnectionState.PAIRED -> "OPEN"
+                    else -> "SETUP"
+                }
+            } else {
+                status.text = if (ok) "GRANTED" else "NEEDED"
+                status.setTextColor(if (ok) okColor else warnColor)
+                button.visibility = if (ok) View.GONE else View.VISIBLE
+                button.text = if (item.permanentlyDenied) "OPEN SETTINGS" else "ALLOW"
+            }
         }
         tvPermHint.text = "$granted of ${items.size} granted. Tap ALLOW on an item, or press AUTO-ALLOW EVERYTHING."
     }

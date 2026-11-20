@@ -210,6 +210,41 @@ class PermissionActivity : AppCompatActivity() {
         if (st.containsKey("termux")) updateExtraPermission("termux", st["termux"] == true)
         else extraStatus["termux"]?.apply { text = "Termux is not installed"; setTextColor(Color.parseColor("#F59E0B")) }
 
+        val shizukuSnap = com.jarvis.assistant.shizuku.ShizukuCoordinator.snapshot.value
+        val advStatusTv = extraStatus["advanced_access"]
+        val advButton = extraButtons["advanced_access"]
+        if (advStatusTv != null && advButton != null) {
+            when (shizukuSnap.state) {
+                com.jarvis.assistant.shizuku.ShizukuConnectionState.CONNECTED -> {
+                    advStatusTv.text = "Connected ✓ (${shizukuSnap.serverMode}, UID ${shizukuSnap.serverUid})"
+                    advStatusTv.setTextColor(Color.parseColor("#10B981"))
+                    advButton.text = "Manage"
+                }
+                com.jarvis.assistant.shizuku.ShizukuConnectionState.PAIRED -> {
+                    advStatusTv.text = "Paired • Server not started"
+                    advStatusTv.setTextColor(Color.parseColor("#3B82F6"))
+                    advButton.text = "Open"
+                }
+                com.jarvis.assistant.shizuku.ShizukuConnectionState.PAIRING,
+                com.jarvis.assistant.shizuku.ShizukuConnectionState.STARTING_SERVER -> {
+                    advStatusTv.text = shizukuSnap.state.label + "…"
+                    advStatusTv.setTextColor(Color.parseColor("#F59E0B"))
+                    advButton.text = "View"
+                }
+                com.jarvis.assistant.shizuku.ShizukuConnectionState.CONNECTION_LOST,
+                com.jarvis.assistant.shizuku.ShizukuConnectionState.ERROR -> {
+                    advStatusTv.text = shizukuSnap.state.label
+                    advStatusTv.setTextColor(Color.parseColor("#EF4444"))
+                    advButton.text = "Fix"
+                }
+                com.jarvis.assistant.shizuku.ShizukuConnectionState.NOT_CONNECTED -> {
+                    advStatusTv.text = "Not Connected"
+                    advStatusTv.setTextColor(Color.parseColor("#F59E0B"))
+                    advButton.text = "Setup"
+                }
+            }
+        }
+
         if (hasMic && hasLoc && hasNotif && hasA11y) {
             binding.btnGrantAll.text = "ALL ESSENTIAL PERMISSIONS GRANTED ✓"
             binding.btnGrantAll.alpha = 0.7f
@@ -396,6 +431,14 @@ class PermissionActivity : AppCompatActivity() {
                     PhoneAccess.handle("permission_center", this@PermissionActivity, JSONObject().put("action", "request").put("which", key))
                 }
             }
+        }
+        card(
+            "advanced_access",
+            "Advanced Access",
+            "Optional: Advanced Android System Control through Wireless ADB Pairing and Shizuku.",
+            com.jarvis.assistant.R.drawable.ic_settings_shield
+        ) {
+            startActivity(android.content.Intent(this@PermissionActivity, AdvancedAccessActivity::class.java))
         }
         val note = TextView(this).apply {
             text = "Screen sharing uses Android’s one-time screen-capture confirmation when you start sharing. Internet, network, notifications, and foreground-service access are managed by Android."

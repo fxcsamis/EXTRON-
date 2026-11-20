@@ -199,6 +199,50 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".ui.permission.AdvancedAccessActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".shizuku.ShizukuRequestPermissionActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.arkitak.assistant.shizuku.REQUEST_PERMISSION" />
+                <action android:name="moe.shizuku.privileged.api.intent.action.REQUEST_PERMISSION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".shizuku.adb.AdbPairingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Wireless ADB pairing notification flow for ARKITAK Advanced Access" />
+        </service>
+
+        <receiver
+            android:name=".shizuku.ShizukuReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.arkitak.assistant.shizuku.PERMISSION_EVENT" />
+                <action android:name="rikka.shizuku.intent.action.REQUEST_BINDER" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".shizuku.ShizukuBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
+            </intent-filter>
+        </receiver>
+
+        <activity
             android:name=".ui.settings.OverlayAvatarActivity"
             android:exported="false"
             android:screenOrientation="portrait" />

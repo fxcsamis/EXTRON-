@@ -3778,6 +3778,18 @@ class JarvisConversationService : Service() {
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
 
+                    "grant_shizuku_access" -> {
+                        val appName = args.optString("app_name", "").ifBlank { args.optString("name", "") }.trim()
+                        val r = com.jarvis.assistant.shizuku.ShizukuPermissionManager.grantPendingByVoice(applicationContext, appName)
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
+                    "deny_shizuku_access" -> {
+                        val appName = args.optString("app_name", "").ifBlank { args.optString("name", "") }.trim()
+                        val r = com.jarvis.assistant.shizuku.ShizukuPermissionManager.denyPendingByVoice(applicationContext, appName)
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
                     "nickname_finder" -> {
                         audioPlayer?.flush()
                         val r = com.jarvis.assistant.automation.nickname.NicknameFinder.handle(applicationContext, args)
@@ -4058,7 +4070,7 @@ class JarvisConversationService : Service() {
     private val strictOwnerTools = setOf(
         "send_sms", "read_sms", "read_call_log", "add_contact", "call_control",
         "file_manager", "send_file_to_telegram", "permission_center", "unlock_phone", "unlock_app",
-        "vault_list", "open_vault"
+        "vault_list", "open_vault", "shizuku", "grant_shizuku_access", "deny_shizuku_access"
     )
     private val strictVoiceOnlyTools = setOf("unlock_phone", "unlock_app", "vault_list", "open_vault")
 

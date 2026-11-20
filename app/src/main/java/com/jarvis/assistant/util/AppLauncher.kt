@@ -106,81 +106,17 @@ object AppLauncher {
             .sortedWith(compareBy({ it.label.lowercase() }, { it.isDualOrWorkProfile }))
     }
 
-    private val SPOKEN_ALIASES: Map<String, List<String>> = mapOf(
-        "google pay" to listOf("gpay", "google pay"),
-        "gpay" to listOf("gpay", "google pay"),
-        "phone pay" to listOf("phonepe"),
-        "phonepay" to listOf("phonepe"),
-        "pubg" to listOf("bgmi", "pubg mobile", "pubg"),
-        "pubg mobile" to listOf("bgmi", "pubg mobile", "pubg"),
-        "free fire" to listOf("free fire max", "free fire"),
-        "ff" to listOf("free fire max", "free fire"),
-        "insta" to listOf("instagram"),
-        "whats app" to listOf("whatsapp"),
-        "snap chat" to listOf("snapchat"),
-        "snap" to listOf("snapchat"),
-        "fb" to listOf("facebook"),
-        "yt" to listOf("youtube"),
-        "photos" to listOf("photos", "google photos"),
-        "google photos" to listOf("photos", "google photos"),
-        "google photo" to listOf("photos", "google photos"),
-        "photo" to listOf("photos", "google photos"),
-        "chatgpt" to listOf("chatgpt", "chat gpt"),
-        "chat gpt" to listOf("chatgpt", "chat gpt"),
-        "gemini" to listOf("gemini", "google gemini"),
-        "google gemini" to listOf("gemini", "google gemini"),
-        "bard" to listOf("gemini", "google gemini")
-    )
-
     /**
      * Finds matching launchable apps for a spoken query.
      */
     fun findMatchingApps(context: Context, spokenName: String): List<InstalledApp> {
-        val rawQuery = spokenName.trim().lowercase()
-        if (rawQuery.isEmpty()) return emptyList()
-
-        // Strip ordinal / index keywords like "1", "2", "first", "second", "1st", "2nd", "dual", "clone"
-        val cleanQuery = rawQuery
-            .replace(Regex("\\b(1|2|first|second|1st|2nd|dual|clone)\\b"), "")
-            .trim()
-            .ifEmpty { rawQuery }
-
         val apps = getLaunchableApps(context)
-
-        SPOKEN_ALIASES[cleanQuery]?.let { candidates ->
-            for (candidate in candidates) {
-                val hit = apps.filter { it.label.lowercase() == candidate }
-                if (hit.isNotEmpty()) return hit
-            }
-            for (candidate in candidates) {
-                val hit = apps.filter { it.label.lowercase().contains(candidate) }
-                if (hit.isNotEmpty()) return hit
-            }
-        }
-
-        // Matching strategy
-        val exactMatches = apps.filter { it.label.lowercase() == cleanQuery }
-        if (exactMatches.isNotEmpty()) return exactMatches
-
-        val startsWithMatches = apps.filter { it.label.lowercase().startsWith(cleanQuery) }
-        if (startsWithMatches.isNotEmpty()) return startsWithMatches
-
-        val containsMatches = apps.filter { it.label.lowercase().contains(cleanQuery) }
-        if (containsMatches.isNotEmpty()) return containsMatches
-
-        val pkgMatches = apps.filter { it.packageName.lowercase().contains(cleanQuery.replace(" ", "")) }
-        if (pkgMatches.isNotEmpty()) return pkgMatches
-
-        // Try rawQuery if cleanQuery didn't match
-        if (cleanQuery != rawQuery) {
-            val rawExact = apps.filter { it.label.lowercase() == rawQuery }
-            if (rawExact.isNotEmpty()) return rawExact
-
-            val rawContains = apps.filter { it.label.lowercase().contains(rawQuery) }
-            if (rawContains.isNotEmpty()) return rawContains
-        }
-
-        return emptyList()
+        return AppNameMatcher.match(
+            spokenName = spokenName,
+            items = apps,
+            labelOf = { it.label },
+            packageOf = { it.packageName }
+        )
     }
 
     /**

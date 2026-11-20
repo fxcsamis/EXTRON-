@@ -171,6 +171,19 @@ class SettingsFragment : Fragment() {
         } else {
             "Standard Mode • Local Wi-Fi QR server for test-device reset"
         }
+
+        com.jarvis.assistant.shizuku.ShizukuCoordinator.refreshState(ctx)
+        val advSnap = com.jarvis.assistant.shizuku.ShizukuCoordinator.snapshot.value
+        val pendingShizuku = com.jarvis.assistant.shizuku.ShizukuPermissionManager.getPendingRequests(ctx).size
+        binding.tvAdvancedAccessStatus.text = buildString {
+            append(advSnap.state.label)
+            if (advSnap.state == com.jarvis.assistant.shizuku.ShizukuConnectionState.CONNECTED) {
+                append(" (${advSnap.serverMode}, UID ${advSnap.serverUid})")
+            }
+            if (pendingShizuku > 0) {
+                append(" • $pendingShizuku pending request(s)")
+            }
+        }
     }
 
     private fun setupClickListeners() {
@@ -218,6 +231,10 @@ class SettingsFragment : Fragment() {
 
         binding.rowPermissions.setOnClickListener {
             startActivity(Intent(requireContext(), PermissionActivity::class.java))
+        }
+
+        binding.rowAdvancedAccess.setOnClickListener {
+            startActivity(Intent(requireContext(), com.jarvis.assistant.ui.permission.AdvancedAccessActivity::class.java))
         }
 
         binding.rowOverlayAvatars.setOnClickListener {

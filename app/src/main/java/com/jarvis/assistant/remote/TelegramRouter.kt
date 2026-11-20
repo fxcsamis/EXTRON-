@@ -371,7 +371,10 @@ object SensitiveRemoteToolPolicy {
         "call_control",
         "file_manager",
         "send_file_to_telegram",
-        "permission_center"
+        "permission_center",
+        "shizuku",
+        "grant_shizuku_access",
+        "deny_shizuku_access"
     )
 
     val SENSITIVE_PREFIXES = listOf("unlock_", "vault_")

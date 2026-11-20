@@ -20,7 +20,8 @@ enum class VoicePermission {
     SENSITIVE_REMOTE_BOT,
     PANIC_CONTROL,
     VOICE_AUTH_ADMIN,
-    BACKUP_CARD_ADMIN
+    BACKUP_CARD_ADMIN,
+    SYSTEM_ADMIN
 }
 
 enum class VoiceSecurityLevel {
@@ -48,7 +49,8 @@ object VoicePermissionPolicy {
         VoicePermission.SENSITIVE_REMOTE_BOT,
         VoicePermission.PANIC_CONTROL,
         VoicePermission.VOICE_AUTH_ADMIN,
-        VoicePermission.BACKUP_CARD_ADMIN
+        VoicePermission.BACKUP_CARD_ADMIN,
+        VoicePermission.SYSTEM_ADMIN
     )
 
     fun effectivePermissions(role: VoiceRole, requested: Set<VoicePermission>): Set<VoicePermission> = when (role) {
@@ -71,6 +73,7 @@ object VoicePermissionPolicy {
         "telegram_remote", "chat_proxy" -> VoicePermission.SENSITIVE_REMOTE_BOT
         "panic_mode" -> VoicePermission.PANIC_CONTROL
         "voice_auth_admin" -> VoicePermission.VOICE_AUTH_ADMIN
+        "shizuku", "grant_shizuku_access", "deny_shizuku_access" -> VoicePermission.SYSTEM_ADMIN
         else -> VoicePermission.BASIC_TOOLS
     }
 
@@ -86,7 +89,10 @@ object VoicePermissionPolicy {
         "file_manager",
         "send_file_to_telegram",
         "panic_mode",
-        "telegram_remote"
+        "telegram_remote",
+        "shizuku",
+        "grant_shizuku_access",
+        "deny_shizuku_access"
     )
 
     fun requiresChallengeResponse(toolName: String): Boolean =

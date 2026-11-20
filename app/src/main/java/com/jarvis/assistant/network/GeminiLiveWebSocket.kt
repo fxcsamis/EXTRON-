@@ -1088,6 +1088,8 @@ class GeminiLiveWebSocket(
                         put(com.jarvis.assistant.data.memory.SdCardMemory.declaration())
                         put(com.jarvis.assistant.automation.nickname.NicknameFinder.declaration())
                         put(com.jarvis.assistant.shizuku.ShizukuTool.declaration())
+                        put(com.jarvis.assistant.shizuku.ShizukuTool.grantAccessDeclaration())
+                        put(com.jarvis.assistant.shizuku.ShizukuTool.denyAccessDeclaration())
                         put(com.jarvis.assistant.powerguard.PowerGuard.declaration())
                         put(com.jarvis.assistant.panic.PanicController.declaration())
 

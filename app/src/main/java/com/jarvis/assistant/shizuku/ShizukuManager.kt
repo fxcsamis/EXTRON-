@@ -54,13 +54,27 @@ object ShizukuManager {
     @Volatile private var initialised = false
 
     fun init(ctx: Context? = null) {
-        ctx?.let { appContext = it.applicationContext }
+        ctx?.let {
+            appContext = it.applicationContext
+            ShizukuCoordinator.init(appContext)
+        }
         if (initialised) return
         initialised = true
         try {
-            Shizuku.addBinderReceivedListenerSticky(Shizuku.OnBinderReceivedListener { changed(); fireReady() })
-            Shizuku.addBinderDeadListener(Shizuku.OnBinderDeadListener { changed() })
-            Shizuku.addRequestPermissionResultListener(Shizuku.OnRequestPermissionResultListener { _, _ -> changed(); fireReady() })
+            Shizuku.addBinderReceivedListenerSticky(Shizuku.OnBinderReceivedListener {
+                if (::appContext.isInitialized) ShizukuCoordinator.refreshState(appContext)
+                changed()
+                fireReady()
+            })
+            Shizuku.addBinderDeadListener(Shizuku.OnBinderDeadListener {
+                if (::appContext.isInitialized) ShizukuCoordinator.refreshState(appContext)
+                changed()
+            })
+            Shizuku.addRequestPermissionResultListener(Shizuku.OnRequestPermissionResultListener { _, _ ->
+                if (::appContext.isInitialized) ShizukuCoordinator.refreshState(appContext)
+                changed()
+                fireReady()
+            })
         } catch (t: Throwable) {
             Log.w(TAG, "Shizuku listeners not registered: ${t.message}")
         }
@@ -104,6 +118,14 @@ object ShizukuManager {
 
     fun isInstalled(ctx: Context): Boolean {
         if (!::appContext.isInitialized) appContext = ctx.applicationContext
+        // Integrated Shizuku support is built directly into ARKITAK, while external app detection stays preserved.
+        return try {
+            ctx.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0); true
+        } catch (_: Throwable) { true }
+    }
+
+    fun isExternalShizukuInstalled(ctx: Context): Boolean {
+        if (!::appContext.isInitialized) appContext = ctx.applicationContext
         return try {
             ctx.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0); true
         } catch (_: Throwable) { false }
@@ -122,43 +144,46 @@ object ShizukuManager {
             isRunning() && Shizuku.isPreV11() -> State.UNSUPPORTED
             isRunning() && hasPermission() -> State.READY
             isRunning() -> State.NO_PERMISSION
-            isInstalled(ctx) -> State.NOT_RUNNING
-            else -> State.NOT_INSTALLED
+            else -> State.NOT_RUNNING
         }
-        } catch (_: Throwable) { if (isInstalled(ctx)) State.NOT_RUNNING else State.NOT_INSTALLED }
+        } catch (_: Throwable) { State.NOT_RUNNING }
     }
 
     /** "root" when Shizuku was started with root, otherwise "adb" (shell). */
     fun mode(): String = try { if (Shizuku.getUid() == 0) "root" else "adb (shell)" } catch (_: Throwable) { "unknown" }
 
     fun statusText(ctx: Context): String = when (state(ctx)) {
-        State.NOT_INSTALLED -> "Shizuku is not installed (optional, gives ARKITAK full control)"
-        State.NOT_RUNNING -> "Shizuku is installed but not started: open it and start it"
+        State.NOT_INSTALLED -> "Integrated Shizuku ready to pair in Advanced Access"
+        State.NOT_RUNNING -> {
+            val snap = ShizukuCoordinator.snapshot.value
+            "Status: ${snap.state.label} • Open Advanced Access to pair & start server"
+        }
         State.NO_PERMISSION -> "Shizuku is running: tap Grant to let ARKITAK use it"
         State.READY -> "Active ✓ (${mode()} mode): ARKITAK can grant itself every permission"
-        State.UNSUPPORTED -> "This Shizuku version is too old: update Shizuku"
+        State.UNSUPPORTED -> "This Shizuku version is too old: start built-in Advanced Access instead"
     }
 
     fun buttonText(ctx: Context): String = when (state(ctx)) {
-        State.NOT_INSTALLED -> "Install"
-        State.NOT_RUNNING -> "Open"
+        State.NOT_INSTALLED, State.NOT_RUNNING -> "Setup"
         State.NO_PERMISSION -> "Grant"
         State.READY -> "Grant all"
         State.UNSUPPORTED -> "Update"
     }
 
     /**
-     * Does the next step: opens the Shizuku download page / the Shizuku app, or shows the permission question.
-     * Returns the state it found, so callers can tell the user what to do.
+     * Does the next step: opens ARKITAK's Advanced Access setup UI when not running,
+     * or asks the running binder for self-permission.
      */
     fun request(ctx: Context): State {
         val app = ctx.applicationContext
         val st = state(app)
         try {
             when (st) {
-                State.NOT_INSTALLED, State.UNSUPPORTED -> open(app, Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$SHIZUKU_PACKAGE")),
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
-                State.NOT_RUNNING -> app.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)?.let { open(app, it) }
+                State.NOT_INSTALLED, State.NOT_RUNNING, State.UNSUPPORTED -> {
+                    val advIntent = Intent(app, com.jarvis.assistant.ui.permission.AdvancedAccessActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    open(app, advIntent)
+                }
                 State.NO_PERMISSION -> Shizuku.requestPermission(REQUEST_CODE)
                 State.READY -> { }
             }
@@ -176,11 +201,10 @@ object ShizukuManager {
 
     /** What to tell the user for each state (spoken/shown by ARKITAK). */
     fun howTo(st: State): String = when (st) {
-        State.NOT_INSTALLED -> "Shizuku is not installed. I opened its download page. Install it, open it, choose 'Start via Wireless debugging' (Developer options > Wireless debugging > on) and follow its steps, then come back and tap Grant."
-        State.NOT_RUNNING -> "Shizuku is installed but not running. I opened it: tap 'Start' (Wireless debugging must be on), then come back and tap Grant."
-        State.NO_PERMISSION -> "Shizuku is running. I asked it to let ARKITAK in: tap Allow on the Shizuku question."
-        State.READY -> "Shizuku is ready."
-        State.UNSUPPORTED -> "This Shizuku is too old. Update it from its page, then try again."
+        State.NOT_INSTALLED, State.NOT_RUNNING -> "Built-in Shizuku server is not running yet (${ShizukuCoordinator.snapshot.value.state.label}). Open Advanced Access in Settings/Permissions, pair via Wireless Debugging (IP, port, and 6-digit code), then tap Start / Initialize Server."
+        State.NO_PERMISSION -> "Shizuku is running. Allow ARKITAK to access it."
+        State.READY -> "Shizuku is connected and ready."
+        State.UNSUPPORTED -> "Connected Shizuku version is too old. Start ARKITAK's built-in Shizuku server from Advanced Access."
     }
 
     // ------------------------------------------------------------------ running commands
