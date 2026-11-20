@@ -448,9 +448,12 @@ object PhoneAccess {
         if (!baseDir.exists()) return emptyList()
         val exact = ArrayList<File>()
         val partial = ArrayList<File>()
+        val relaxed = ArrayList<File>()
         val seenPaths = HashSet<String>()
         val qLower = query.lowercase(Locale.ROOT)
         val qStem = qLower.substringBeforeLast('.', qLower)
+        val qNorm = qLower.replace(Regex("[^a-z0-9]"), "")
+        val qStemNorm = qStem.replace(Regex("[^a-z0-9]"), "")
 
         fun visit(dir: File) {
             if (!dir.exists() || !dir.canRead()) return
@@ -464,10 +467,14 @@ object PhoneAccess {
                 val cPath = f.canonicalPath
                 if (!seenPaths.add(cPath)) return@forEach
                 val nLower = f.name.lowercase(Locale.ROOT)
+                val nNorm = nLower.replace(Regex("[^a-z0-9]"), "")
                 when {
                     nLower == qLower -> exact.add(f)
                     nLower.contains(qLower) || (qStem.length >= 2 && nLower.contains(qStem)) -> {
                         if (partial.size < limit) partial.add(f)
+                    }
+                    qNorm.length >= 3 && (nNorm == qNorm || nNorm.contains(qNorm) || (qStemNorm.length >= 3 && nNorm.contains(qStemNorm))) -> {
+                        if (relaxed.size < limit) relaxed.add(f)
                     }
                 }
             }
@@ -485,7 +492,8 @@ object PhoneAccess {
 
         exact.sortByDescending { it.lastModified() }
         partial.sortByDescending { it.lastModified() }
-        return (exact + partial).distinctBy { it.canonicalPath }.take(limit)
+        relaxed.sortByDescending { it.lastModified() }
+        return (exact + partial + relaxed).distinctBy { it.canonicalPath }.take(limit)
     }
 
     private data class MediaMatch(val uri: Uri, val displayName: String, val size: Long, val mimeType: String, val pathHint: String)
@@ -545,108 +553,157 @@ object PhoneAccess {
 
     private suspend fun sendFileToTelegram(ctx: Context, args: JSONObject): JSONObject {
         val token = TelegramRemote.token(ctx)
-        val chatId = TelegramRemote.chatId(ctx).trim()
-        if (token.isBlank() || chatId.isBlank() || !TelegramRemote.isEnabled(ctx)) {
+        val ownerChatId = TelegramRemote.chatId(ctx).trim()
+        if (token.isBlank() || ownerChatId.isBlank() || !TelegramRemote.isEnabled(ctx)) {
             return fail("Telegram remote is not linked or enabled on this device.")
         }
 
         val rawPath = args.optString("path").trim()
         val rawQuery = args.optString("query").trim()
         val caption = args.optString("caption").trim()
+        val targetChat = args.optString("target_chat").trim()
+        val delaySeconds = args.optInt("delay_seconds", 0).coerceIn(0, 120)
         val allFiles = allFilesGranted(ctx)
 
         if (rawPath.isEmpty() && rawQuery.isEmpty()) {
             return fail("Provide 'query' (file name like FRS.html) or 'path' to send.")
         }
 
-        // 1. Direct path if specified
+        // Locate candidate file in background storage BEFORE applying any send delay.
+        var directFile: File? = null
         if (rawPath.isNotEmpty()) {
             val f = resolvePath(rawPath)
             if (!inside(ctx, f)) {
                 return fail("Only shared storage (${root().path}) and ARKITAK's own folder are reachable. '${f.path}' is outside.")
             }
             if (f.exists() && f.isFile && f.canRead()) {
-                val res = TelegramBridge.sendDocument(token, chatId, f, caption.ifBlank { f.name }, guessMimeType(f.name))
-                return if (res.ok) {
-                    ok("Sent '${f.name}' (${f.length()} bytes) from ${f.path} to Telegram.")
-                        .put("file_name", f.name)
-                        .put("file_path", f.path)
-                        .put("size_bytes", f.length())
-                        .put("background_without_unlock", true)
-                } else {
-                    fail("Found '${f.name}' at ${f.path}, but Telegram upload failed: ${res.error}")
-                }
+                directFile = f
             }
         }
 
         val searchQuery = rawQuery.ifEmpty { File(rawPath).name }
-
-        // 2. Shared storage + ARKITAK memory background filesystem search (no screen unlock needed)
-        val fsMatches = ArrayList<File>()
-        if (allFiles) {
-            fsMatches.addAll(searchStorageFiles(root(), searchQuery, limit = 25))
-        }
-        // Also search ARKITAK's own filesDir cleanly
-        fsMatches.addAll(searchStorageFiles(ctx.filesDir, searchQuery, limit = 10))
-
-        val distinctFs = fsMatches.distinctBy { it.canonicalPath }
-        val exactFs = distinctFs.filter { it.name.equals(searchQuery, ignoreCase = true) }
-        val chosenFs = when {
-            exactFs.isNotEmpty() -> exactFs.first()
-            distinctFs.size == 1 -> distinctFs.first()
-            distinctFs.isNotEmpty() -> {
-                // If multiple partial matches exist without an exact filename hit, pick exact stem match if unique, else newest
-                val stem = searchQuery.substringBeforeLast('.', searchQuery)
-                val stemExact = distinctFs.filter { it.nameWithoutExtension.equals(stem, ignoreCase = true) }
-                if (stemExact.size == 1) stemExact.first() else distinctFs.first()
+        if (directFile == null) {
+            val fsMatches = ArrayList<File>()
+            if (allFiles) {
+                fsMatches.addAll(searchStorageFiles(root(), searchQuery, limit = 25))
             }
-            else -> null
+            fsMatches.addAll(searchStorageFiles(ctx.filesDir, searchQuery, limit = 10))
+
+            val distinctFs = fsMatches.distinctBy { it.canonicalPath }
+            val exactFs = distinctFs.filter { it.name.equals(searchQuery, ignoreCase = true) }
+            val chosenFs = when {
+                exactFs.isNotEmpty() -> exactFs.first()
+                distinctFs.size == 1 -> distinctFs.first()
+                distinctFs.isNotEmpty() -> {
+                    val stem = searchQuery.substringBeforeLast('.', searchQuery)
+                    val stemExact = distinctFs.filter { it.nameWithoutExtension.equals(stem, ignoreCase = true) }
+                    if (stemExact.size == 1) stemExact.first() else distinctFs.first()
+                }
+                else -> null
+            }
+            if (chosenFs != null && chosenFs.isFile && chosenFs.canRead()) {
+                directFile = chosenFs
+            }
         }
 
-        if (chosenFs != null && chosenFs.isFile && chosenFs.canRead()) {
-            val res = TelegramBridge.sendDocument(token, chatId, chosenFs, caption.ifBlank { chosenFs.name }, guessMimeType(chosenFs.name))
-            return if (res.ok) {
-                ok("Sent '${chosenFs.name}' (${chosenFs.length()} bytes) from ${chosenFs.path} to Telegram.")
-                    .put("file_name", chosenFs.name)
-                    .put("file_path", chosenFs.path)
-                    .put("size_bytes", chosenFs.length())
-                    .put("background_without_unlock", true)
+        var mediaFileName = ""
+        var mediaPathHint = ""
+        var mediaMime = "application/octet-stream"
+        var mediaBytes: ByteArray? = null
+        if (directFile == null) {
+            val mediaMatches = searchMediaStore(ctx, searchQuery)
+            for (m in mediaMatches) {
+                val bytes = try {
+                    ctx.contentResolver.openInputStream(m.uri)?.use { it.readBytes() }
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                if (bytes.isEmpty()) continue
+                mediaFileName = m.displayName
+                mediaPathHint = m.pathHint
+                mediaMime = m.mimeType
+                mediaBytes = bytes
+                break
+            }
+        }
+
+        if (directFile == null && mediaBytes == null) {
+            return if (!allFiles) {
+                fail("Could not find '$searchQuery' via MediaStore in the background, and 'All files access' is not granted. You can call unlock_phone() and inspect files/apps on screen, or request permission_center(action=\"request\", which=\"all_files\").")
+                    .put("all_files_granted", false)
+                    .put("not_found_in_background", true)
             } else {
-                fail("Found '${chosenFs.name}' at ${chosenFs.path}, but Telegram upload failed: ${res.error}")
+                fail("No file matching '$searchQuery' was found in phone shared storage (${root().path}) or MediaStore in the background. If it is stored inside a specific app or cloud app, call unlock_phone() and open that app on screen.")
+                    .put("all_files_granted", true)
+                    .put("not_found_in_background", true)
             }
         }
 
-        // 3. Fallback: MediaStore Downloads/Files lookup (works even when scoped storage limits root walk)
-        val mediaMatches = searchMediaStore(ctx, searchQuery)
-        for (m in mediaMatches) {
-            val bytes = try {
-                ctx.contentResolver.openInputStream(m.uri)?.use { it.readBytes() }
-            } catch (_: Exception) {
-                null
-            } ?: continue
-            if (bytes.isEmpty()) continue
-            val res = TelegramBridge.sendDocumentBytes(token, chatId, m.displayName, bytes, caption.ifBlank { m.displayName }, m.mimeType)
-            return if (res.ok) {
-                ok("Sent '${m.displayName}' (${bytes.size} bytes) from ${m.pathHint} to Telegram.")
-                    .put("file_name", m.displayName)
-                    .put("file_path", m.pathHint)
-                    .put("size_bytes", bytes.size.toLong())
-                    .put("background_without_unlock", true)
+        val fileName = directFile?.name ?: mediaFileName
+        val filePath = directFile?.path ?: mediaPathHint
+        val sizeBytes = directFile?.length() ?: (mediaBytes?.size?.toLong() ?: 0L)
+        val mime = directFile?.let { guessMimeType(it.name) } ?: mediaMime
+        val finalCaption = caption.ifBlank { fileName }
+
+        suspend fun uploadTo(destChatId: String): TelegramBridge.SendResult =
+            if (directFile != null) {
+                TelegramBridge.sendDocument(token, destChatId, directFile, finalCaption, mime)
             } else {
-                fail("Found '${m.displayName}', but Telegram upload failed: ${res.error}")
+                TelegramBridge.sendDocumentBytes(token, destChatId, fileName, mediaBytes!!, finalCaption, mime)
+            }
+
+        if (delaySeconds > 0) {
+            TelegramBridge.updateThinkingPhase(TelegramBridge.ThinkingPhase.SENDING, "in ${delaySeconds}s")
+            kotlinx.coroutines.delay(delaySeconds * 1000L)
+        }
+        TelegramBridge.updateThinkingPhase(TelegramBridge.ThinkingPhase.SENDING, fileName)
+
+        if (targetChat.isBlank()) {
+            val res = uploadTo(ownerChatId)
+            return if (res.ok) {
+                ok("Sent '$fileName' ($sizeBytes bytes) from $filePath to Telegram.")
+                    .put("file_name", fileName)
+                    .put("file_path", filePath)
+                    .put("size_bytes", sizeBytes)
+                    .put("background_without_unlock", true)
+                    .put("delay_applied_seconds", delaySeconds)
+            } else {
+                fail("Found '$fileName' at $filePath, but Telegram upload failed: ${res.error}")
             }
         }
 
-        // 4. Honest miss / permission guidance for UI fallback if needed
-        return if (!allFiles) {
-            fail("Could not find '$searchQuery' via MediaStore in the background, and 'All files access' is not granted. You can call unlock_phone() and inspect files/apps on screen, or request permission_center(action=\"request\", which=\"all_files\").")
-                .put("all_files_granted", false)
-                .put("not_found_in_background", true)
-        } else {
-            fail("No file matching '$searchQuery' was found in phone shared storage (${root().path}) or MediaStore in the background. If it is stored inside a specific app or cloud app, call unlock_phone() and open that app on screen.")
-                .put("all_files_granted", true)
-                .put("not_found_in_background", true)
+        val resolvedDest = TelegramBridge.resolveChatIdForUsername(ctx, targetChat) ?: targetChat
+        val directRes = uploadTo(resolvedDest)
+        if (directRes.ok) {
+            return ok("Sent '$fileName' ($sizeBytes bytes) from $filePath to $targetChat on Telegram.")
+                .put("file_name", fileName)
+                .put("file_path", filePath)
+                .put("size_bytes", sizeBytes)
+                .put("delivered_to", targetChat)
+                .put("target_reachable_by_bot", true)
+                .put("background_without_unlock", true)
+                .put("delay_applied_seconds", delaySeconds)
         }
+
+        if (resolvedDest != ownerChatId) {
+            val fallbackRes = uploadTo(ownerChatId)
+            if (fallbackRes.ok) {
+                return ok(
+                    "Telegram bots cannot message $targetChat directly unless $targetChat has opened the bot and pressed /start (${directRes.error ?: "chat not found"}). " +
+                        "I delivered '$fileName' ($sizeBytes bytes) to your linked owner chat instead so you can forward it."
+                )
+                    .put("file_name", fileName)
+                    .put("file_path", filePath)
+                    .put("size_bytes", sizeBytes)
+                    .put("requested_target", targetChat)
+                    .put("sent_to_owner_fallback", true)
+                    .put("target_reachable_by_bot", false)
+                    .put("background_without_unlock", true)
+                    .put("delay_applied_seconds", delaySeconds)
+            }
+        }
+
+        return fail("Found '$fileName' at $filePath, but Telegram upload to $targetChat failed: ${directRes.error}")
     }
 
     private fun fileManager(ctx: Context, args: JSONObject): JSONObject {
@@ -906,11 +963,13 @@ object PhoneAccess {
         ),
         tool(
             "send_file_to_telegram",
-            "Searches for a file in the phone's background storage (Download, Documents, shared storage, MediaStore) WITHOUT needing to unlock the screen and sends it directly as a Telegram document to the owner's linked Telegram chat. Always try this FIRST when asked on Telegram for a file from the phone; only call unlock_phone() and inspect app UI if this says not_found_in_background.",
+            "Searches for a file in the phone's background storage (Download, Documents, shared storage, MediaStore) WITHOUT needing to unlock the screen and sends it directly as a Telegram document to the owner's linked Telegram chat (or a target @username / chat ID when reachable, falling back honestly to the owner chat if unreachable). Supports delay_seconds (0..120). Always try this FIRST when asked on Telegram for a file from the phone; only call unlock_phone() and inspect app UI if this says not_found_in_background.",
             listOf(
-                Triple("query", "STRING", "File name or partial name to locate (e.g. 'FRS.html')"),
+                Triple("query", "STRING", "File name or partial name to locate (e.g. 'FRS.html' or 'OLIVIA--main.zip')"),
                 Triple("path", "STRING", "Optional known path relative to shared storage (e.g. 'Download/FRS.html')"),
-                Triple("caption", "STRING", "Optional caption for Telegram")
+                Triple("caption", "STRING", "Optional caption for Telegram"),
+                Triple("target_chat", "STRING", "Optional target Telegram @username (e.g. '@Shanto1416') or numeric chat ID"),
+                Triple("delay_seconds", "INTEGER", "Optional delay in seconds before uploading/sending (0-120)")
             )
         ),
         tool(

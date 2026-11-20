@@ -439,29 +439,29 @@ class SettingsFragment : Fragment() {
     private fun showSetPanicPinDialog() {
         val ctx = requireContext()
         val input = EditText(ctx).apply {
-            hint = "4-12 digits"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "4-32 chars (PIN or password)"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
-            .setTitle("Set Owner Panic PIN")
-            .setMessage("Stored salted & encrypted locally. Must differ from your Offline SMS Panic password. Required to disarm Panic Mode on-device.")
+            .setTitle("Set Owner Panic PIN / Password")
+            .setMessage("Enter a 4 to 32 character PIN or password (no spaces). Stored salted & encrypted locally. Must differ from your Offline SMS Panic password.")
             .setView(input)
-            .setPositiveButton("Save PIN") { _, _ ->
+            .setPositiveButton("Save Secret") { _, _ ->
                 val raw = input.text?.toString().orEmpty().trim()
                 when (com.jarvis.assistant.panic.PanicPinStore.savePinCheckingCollision(ctx, raw)) {
                     com.jarvis.assistant.panic.SecretSaveResult.SAVED -> {
-                        Toast.makeText(ctx, "Owner Panic PIN saved.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, "Owner Panic PIN/password saved.", Toast.LENGTH_SHORT).show()
                         loadUserData()
                     }
                     com.jarvis.assistant.panic.SecretSaveResult.COLLIDES_WITH_OTHER_SECRET -> {
                         Toast.makeText(
                             ctx,
-                            "Disarm PIN cannot match your Offline SMS Panic password. Choose a different PIN.",
+                            "Disarm PIN/password cannot match your Offline SMS Panic password. Choose a different secret.",
                             Toast.LENGTH_LONG
                         ).show()
                     }
                     com.jarvis.assistant.panic.SecretSaveResult.INVALID_FORMAT -> {
-                        Toast.makeText(ctx, "Enter 4 to 12 digits.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, "Enter 4 to 32 non-space characters.", Toast.LENGTH_SHORT).show()
                     }
                 }
             }

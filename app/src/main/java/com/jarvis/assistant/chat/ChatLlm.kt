@@ -371,8 +371,10 @@ object ChatLlm {
             val live = chain.filter { !isCool(pl.key, it) }.ifEmpty { if (round == 1) chain else emptyList() }
             for (model in live) {
                 var retriedJson = false
+                var retriedThinking = false
+                var disableThinking = (audioB64 == null)
                 while (true) {
-                    val body = geminiBody(system, turns, useJson, audioB64).toString().toRequestBody("application/json".toMediaType())
+                    val body = geminiBody(system, turns, useJson, audioB64, disableThinking).toString().toRequestBody("application/json".toMediaType())
                     val req = Request.Builder().url("$GEMINI_BASE/models/$model:generateContent")
                         .header("x-goog-api-key", pl.key).post(body).build()
                     try {
@@ -389,7 +391,13 @@ object ChatLlm {
                             }
                             code == 401 || code == 403 || (code == 400 && msg.contains("API key", true)) ->
                                 return Outcome(Reply(null, "The chat LLM key was rejected (HTTP $code): $msg"), Kind.AUTH)
+                            code == 400 && disableThinking && !retriedThinking && msg.contains("thinking", true) -> {
+                                retriedThinking = true; disableThinking = false; only404 = false; lastError = "HTTP 400: $msg"; continue
+                            }
                             code == 400 && useJson && !retriedJson -> { retriedJson = true; useJson = false; only404 = false; lastError = "HTTP 400: $msg"; continue }
+                            code == 400 && disableThinking && !retriedThinking -> {
+                                retriedThinking = true; disableThinking = false; only404 = false; lastError = "HTTP 400: $msg"; continue
+                            }
                             code == 404 -> { lastError = "model $model not found"; cool(pl.key, model, 6 * 3_600_000L); break }
                             code == 429 -> {
                                 only404 = false; quota = true; lastError = "HTTP 429: $msg"
@@ -484,7 +492,13 @@ object ChatLlm {
 
     // ------------------------------------------------------------------ request / response shapes
 
-    private fun geminiBody(system: String, turns: List<Pair<String, String>>, json: Boolean, audioB64: String?): JSONObject {
+    private fun geminiBody(
+        system: String,
+        turns: List<Pair<String, String>>,
+        json: Boolean,
+        audioB64: String?,
+        disableThinking: Boolean = (audioB64 == null)
+    ): JSONObject {
         val contents = JSONArray()
         for ((role, text) in turns) {
             contents.put(JSONObject().put("role", if (role == "model") "model" else "user")
@@ -495,7 +509,10 @@ object ChatLlm {
                 .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "audio/wav").put("data", audioB64)))
                 .put(JSONObject().put("text", "(This audio is what the person on the phone just said.)"))))
         }
-        val gen = JSONObject().put("temperature", if (audioB64 != null) 0.4 else 0.6)
+        val gen = JSONObject().put("temperature", if (audioB64 != null) 0.4 else 0.5)
+        if (disableThinking) {
+            gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+        }
         if (json) gen.put("responseMimeType", "application/json")
         return JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
@@ -572,8 +589,13 @@ object ChatLlm {
         })
     }
 
-    private fun geminiTelegramBody(system: String, turns: List<Pair<String, String>>, withTools: Boolean): JSONObject {
-        val body = geminiBody(system, turns, json = false, audioB64 = null)
+    private fun geminiTelegramBody(
+        system: String,
+        turns: List<Pair<String, String>>,
+        withTools: Boolean,
+        disableThinking: Boolean = true
+    ): JSONObject {
+        val body = geminiBody(system, turns, json = false, audioB64 = null, disableThinking = disableThinking)
         if (withTools) {
             body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(delegateToArkitakGeminiDeclaration()))))
         }
@@ -604,8 +626,10 @@ object ChatLlm {
             for (model in live) {
                 var withTools = true
                 var retriedPlain = false
+                var disableThinking = true
+                var retriedThinking = false
                 while (true) {
-                    val body = geminiTelegramBody(system, turns, withTools).toString().toRequestBody("application/json".toMediaType())
+                    val body = geminiTelegramBody(system, turns, withTools, disableThinking).toString().toRequestBody("application/json".toMediaType())
                     val req = Request.Builder().url("$GEMINI_BASE/models/$model:generateContent")
                         .header("x-goog-api-key", pl.key).post(body).build()
                     try {
@@ -625,8 +649,14 @@ object ChatLlm {
                             }
                             code == 401 || code == 403 || (code == 400 && msg.contains("API key", true)) ->
                                 return Triple(TelegramChatOutcome(null, null, "The chat LLM key was rejected (HTTP $code): $msg"), Kind.AUTH, null)
+                            code == 400 && disableThinking && !retriedThinking && msg.contains("thinking", true) -> {
+                                retriedThinking = true; disableThinking = false; only404 = false; lastError = "HTTP 400: $msg"; continue
+                            }
                             code == 400 && withTools && !retriedPlain -> {
                                 retriedPlain = true; withTools = false; only404 = false; lastError = "HTTP 400: $msg"; continue
+                            }
+                            code == 400 && disableThinking && !retriedThinking -> {
+                                retriedThinking = true; disableThinking = false; only404 = false; lastError = "HTTP 400: $msg"; continue
                             }
                             code == 404 -> { lastError = "model $model not found"; cool(pl.key, model, 6 * 3_600_000L); break }
                             code == 429 -> {

@@ -44,7 +44,7 @@ class PanicUiRedesignRobolectricTest {
     }
 
     @Test
-    fun panicScreenView_pinTapRevealsPinFieldAndDisarmsViaExistingVerifyPinPath() {
+    fun panicScreenView_pinTapOpensModalPopupAndDisarmsWithWarningOnWrongEntry() {
         assertEquals(SecretSaveResult.SAVED, PanicPinStore.savePinCheckingCollision(ctx, "4821"))
         val (armed, _) = PanicController.armLocally(ctx, durationMs = 120_000L)
         assertTrue(armed)
@@ -66,32 +66,84 @@ class PanicUiRedesignRobolectricTest {
             assertNotNull(screen.topLeftArtView.drawable)
             assertNotNull(screen.bottomArtView.drawable)
 
-            // Disarm panel starts collapsed so idle screen shows the clean figure + branding view
+            // Floating modal overlay & panel start collapsed
+            assertEquals(View.GONE, screen.pinPopupOverlay.visibility)
             assertEquals(View.GONE, screen.disarmPanel.visibility)
 
-            // Tapping "Pin" reveals and focuses the existing PIN EditText
+            // Tapping "Pin" opens the centered floating modal popup overlay
             assertTrue(screen.pinActionBtn.isClickable)
             screen.pinActionBtn.performClick()
+            assertEquals(View.VISIBLE, screen.pinPopupOverlay.visibility)
             assertEquals(View.VISIBLE, screen.disarmPanel.visibility)
             assertTrue(screen.pinInput.isFocusableInTouchMode)
 
-            // Wrong PIN goes through PanicController.attemptPinDisarm -> PanicPinStore.verifyPin and rejects cleanly
+            // Wrong PIN shows a clear warning message and leaves Panic Mode armed
             screen.pinInput.setText("9999")
             screen.pinDisarmBtn.performClick()
             assertTrue("Wrong PIN must keep Panic Mode armed", PanicController.isArmed())
-            assertEquals("Rejected", screen.feedbackText.text.toString())
+            val warn = screen.feedbackText.text.toString()
+            assertTrue("Expected warning feedback, got: $warn", warn.contains("Warning", ignoreCase = true) && warn.contains("1/5"))
             assertEquals(0, disarmCallbackCalls)
 
-            // Correct PIN routes through PanicPinStore.verifyPin and disarms cleanly
+            // Correct PIN disarms cleanly and dismisses the modal popup
             screen.pinInput.setText("4821")
             screen.pinDisarmBtn.performClick()
             assertFalse("Valid PIN must disarm via PanicPinStore.verifyPin", PanicController.isArmed())
             assertEquals("Disarmed", screen.feedbackText.text.toString())
+            assertEquals(View.GONE, screen.pinPopupOverlay.visibility)
             assertEquals(1, disarmCallbackCalls)
             assertEquals(DisarmSource.PIN, PanicController.stateMachine.snapshot().lastDisarmSource)
         } finally {
             screen.release()
         }
+    }
+
+    @Test
+    fun panicScreenView_fiveWrongAttemptsDisablePinFor30MinutesAndAllowPasswordUnlock() {
+        assertEquals(SecretSaveResult.SAVED, PanicPinStore.savePinCheckingCollision(ctx, "Shanto#99"))
+        val (armed, _) = PanicController.armLocally(ctx, durationMs = 0L)
+        assertTrue(armed)
+
+        val screen = PanicScreenView(ctx) {}
+        try {
+            screen.pinActionBtn.performClick()
+            repeat(4) { i ->
+                screen.pinInput.setText("wrong$i")
+                screen.pinDisarmBtn.performClick()
+                assertTrue(screen.pinActionBtn.isEnabled)
+                assertTrue(screen.pinDisarmBtn.isEnabled)
+                assertTrue(screen.feedbackText.text.toString().contains("${i + 1}/5"))
+            }
+
+            // 5th wrong attempt disables the PIN option for 30 minutes
+            screen.pinInput.setText("wrong5")
+            screen.pinDisarmBtn.performClick()
+            assertFalse("PIN strip button must be disabled after 5 wrong attempts", screen.pinActionBtn.isEnabled)
+            assertFalse("PIN input must be disabled after 5 wrong attempts", screen.pinInput.isEnabled)
+            assertFalse("PIN disarm button must be disabled after 5 wrong attempts", screen.pinDisarmBtn.isEnabled)
+            assertTrue("Emergency Calls must stay enabled during PIN lockout", screen.emergencyActionBtn.isEnabled)
+            assertTrue("Voice disarm button must stay enabled during PIN lockout", screen.voiceBtn.isEnabled)
+            assertTrue(screen.feedbackText.text.toString().contains("30 minutes"))
+        } finally {
+            screen.release()
+        }
+
+        // Re-opening PanicScreenView must preserve the persisted 30-minute lockout state
+        val reopened = PanicScreenView(ctx) {}
+        try {
+            assertFalse("Reopened PanicScreenView must keep PIN disabled", reopened.pinActionBtn.isEnabled)
+            assertFalse("Reopened modal must keep DISARM button disabled", reopened.pinDisarmBtn.isEnabled)
+            assertTrue("Lockout remains active across reopen", PanicController.remainingPinLockoutMs(ctx) > 25L * 60_000L)
+        } finally {
+            reopened.release()
+        }
+
+        // After 30 minutes pass, the owner password unlocks Panic Mode and clears the lockout
+        val after30Min = PanicPinStore.pinLockedUntilMs(ctx) + 1_000L
+        val (ok, msg) = PanicController.attemptPinDisarm(ctx, "Shanto#99", nowMs = after30Min)
+        assertTrue("Valid password after 30m should disarm: $msg", ok)
+        assertFalse(PanicController.isArmed())
+        assertEquals(0, PanicPinStore.failedPinAttempts(ctx))
     }
 
     @Test

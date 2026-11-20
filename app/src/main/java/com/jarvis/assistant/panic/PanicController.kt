@@ -195,9 +195,9 @@ object PanicController {
         val candidate = PanicPolicy.extractStandaloneSetPinCandidate(rawText) ?: return null
         return when (PanicPinStore.savePinCheckingCollision(app, candidate)) {
             SecretSaveResult.COLLIDES_WITH_OTHER_SECRET ->
-                "That PIN cannot match your Offline SMS Panic password. Choose a different 4-12 digit PIN using: set pin <digits>"
+                "That PIN/password cannot match your Offline SMS Panic password. Choose a different 4-32 character PIN or password using: set pin <value>"
             SecretSaveResult.INVALID_FORMAT ->
-                "Invalid PIN format. Send 4-12 digits, e.g.: set pin <digits>"
+                "Invalid format. Send 4-32 non-space characters (PIN or password), e.g.: set pin <value>"
             SecretSaveResult.SAVED ->
                 "Panic PIN saved securely (never logged or echoed). Tell me how long to activate Panic Mode (e.g., 'panic 30 minutes' or 'panic' until disarmed)."
         }
@@ -232,15 +232,15 @@ object PanicController {
             }
             is TelegramPanicDecision.PromptForTempPin -> {
                 if (decision.noExistingPin) {
-                    "No in-app Panic PIN is set yet. Send a temporary 4-12 digit PIN for this session using: set pin <digits> (never logged or echoed)."
+                    "No in-app Panic PIN/password is set yet. Send a temporary 4-32 character PIN or password for this session using: set pin <value> (never logged or echoed)."
                 } else {
-                    "Send a temporary 4-12 digit PIN for this session using: set pin <digits> (it replaces the disarm PIN slot using the same salted-hash vault and is never logged or echoed)."
+                    "Send a temporary 4-32 character PIN or password for this session using: set pin <value> (it replaces the disarm slot using the same salted-hash vault and is never logged or echoed)."
                 }
             }
             TelegramPanicDecision.PromptYesNo ->
                 "Please reply yes or no (or send cancel)."
             TelegramPanicDecision.InvalidPinFormat ->
-                "Invalid PIN format. Send 4-12 digits, e.g.: set pin <digits>"
+                "Invalid format. Send 4-32 non-space characters, e.g.: set pin <value>"
             TelegramPanicDecision.Cancelled ->
                 "Panic arm cancelled."
             is TelegramPanicDecision.ArmWithExistingPin -> {
@@ -260,7 +260,7 @@ object PanicController {
                             requestedDurationMs = decision.durationMs,
                             updatedAtMs = System.currentTimeMillis()
                         )
-                        "That PIN cannot match your Offline SMS Panic password. Choose a different 4-12 digit PIN: set pin <digits>"
+                        "That PIN/password cannot match your Offline SMS Panic password. Choose a different 4-32 character secret: set pin <value>"
                     }
                     SecretSaveResult.INVALID_FORMAT -> {
                         telegramSessions[key] = TelegramPanicSession(
@@ -268,7 +268,7 @@ object PanicController {
                             requestedDurationMs = decision.durationMs,
                             updatedAtMs = System.currentTimeMillis()
                         )
-                        "Invalid PIN format. Send 4-12 digits: set pin <digits>"
+                        "Invalid format. Send 4-32 non-space characters: set pin <value>"
                     }
                     SecretSaveResult.SAVED -> {
                         // CRITICAL: NEVER echo the raw PIN digits in reply or logs.
@@ -366,20 +366,54 @@ object PanicController {
         TelegramBridge.notifyOwner(app, "Panic mode auto-ended after $durLabel.")
     }
 
-    fun attemptPinDisarm(ctx: Context, enteredPin: String): Pair<Boolean, String> {
+    fun remainingPinLockoutMs(ctx: Context, nowMs: Long = System.currentTimeMillis()): Long {
         val app = ctx.applicationContext
-        val now = System.currentTimeMillis()
-        val waitMs = stateMachine.pinCooldownRemainingMs(now)
+        val persistedUntil = PanicPinStore.pinLockedUntilMs(app)
+        val persistedRem = if (persistedUntil > nowMs) persistedUntil - nowMs else 0L
+        val machineRem = stateMachine.pinCooldownRemainingMs(nowMs)
+        return maxOf(persistedRem, machineRem)
+    }
+
+    fun formatPinLockoutWarning(waitMs: Long): String {
+        val totalSecs = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+        val mins = totalSecs / 60L
+        val secs = totalSecs % 60L
+        val mmss = String.format(Locale.US, "%02d:%02d", mins, secs)
+        return "Warning: PIN option disabled for 30 minutes after 5 wrong attempts. Try again in $mmss or use Voice/Telegram."
+    }
+
+    fun attemptPinDisarm(
+        ctx: Context,
+        enteredPin: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<Boolean, String> {
+        val app = ctx.applicationContext
+        val waitMs = remainingPinLockoutMs(app, nowMs)
         if (waitMs > 0L) {
-            val secs = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
-            return false to "Rejected. Wait ${secs}s."
+            return false to formatPinLockoutWarning(waitMs)
         }
-        val ok = PanicPinStore.verifyPin(app, enteredPin)
+        val clean = enteredPin.trim()
+        if (clean.isEmpty()) {
+            return false to "Warning: Enter your owner PIN or password."
+        }
+        val ok = PanicPinStore.verifyPin(app, clean)
         if (!ok) {
-            stateMachine.recordFailedPin(now)
-            return false to "Rejected"
+            stateMachine.recordFailedPin(nowMs)
+            val (count, lockedUntil) = PanicPinStore.recordFailedPinAttempt(app, nowMs)
+            return if (lockedUntil > nowMs) {
+                TelegramBridge.notifyOwner(
+                    app,
+                    "ARKITAK Panic Security Alert: $count wrong PIN/password attempts. On-screen PIN option disabled for 30 minutes."
+                )
+                false to "Warning: Wrong PIN/password (5/5). PIN option is now disabled for 30 minutes."
+            } else {
+                val cycleCount = ((count - 1) % PanicPolicy.PIN_COOLDOWN_THRESHOLD) + 1
+                val left = PanicPolicy.PIN_COOLDOWN_THRESHOLD - cycleCount
+                false to "Warning: Wrong PIN/password ($cycleCount/${PanicPolicy.PIN_COOLDOWN_THRESHOLD}). $left attempt(s) left before 30-min PIN lockout."
+            }
         }
-        stateMachine.disarm(DisarmSource.PIN, authorized = true, nowMs = now)
+        PanicPinStore.clearPinLockout(app)
+        stateMachine.disarm(DisarmSource.PIN, authorized = true, nowMs = nowMs)
         onDisarmedTransition(app)
         TelegramBridge.notifyOwner(app, "ARKITAK Panic Mode DISARMED via owner PIN.")
         return true to "Disarmed"
@@ -716,6 +750,7 @@ object PanicController {
 
     private fun onDisarmedTransition(app: Context) {
         PanicPinStore.setArmedPersisted(app, false)
+        PanicPinStore.clearPinLockout(app)
         _emergencyActiveFlow.value = false
         _armedFlow.value = false
         DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, false)

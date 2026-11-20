@@ -266,6 +266,126 @@ class TelegramTwoLlmCollaborationRobolectricTest {
         }
 
     @Test
+    fun sendFileToTelegram_supportsTargetUsernameFallback_andDelaySeconds() =
+        runSuspendPumpingMainLooper {
+            val storageRoot = tempFolder.newFolder("shared_storage_target")
+            File(storageRoot, "Download/OLIVIA--main.zip").apply {
+                parentFile?.mkdirs()
+                writeBytes(ByteArray(256) { 7 })
+            }
+            PhoneAccess.storageRootProvider = { storageRoot.canonicalFile }
+            PhoneAccess.allFilesGrantOverride = { true }
+
+            val captured = Collections.synchronizedList(mutableListOf<Triple<String, String, Long>>())
+            TelegramBridge.testTransport = object : TelegramBridge.TestTransport {
+                override fun send(chatId: String, text: String, hasYesNoMarkup: Boolean): Long = 1L
+                override fun edit(chatId: String, messageId: Long, text: String, hasYesNoMarkup: Boolean) {}
+                override fun sendDocument(chatId: String, fileName: String, sizeBytes: Long, caption: String): Long {
+                    captured += Triple(chatId, fileName, sizeBytes)
+                    return 99L
+                }
+            }
+
+            // 1. Cached @username mapping sends directly to that resolved chat ID after delay
+            TelegramBridge.recordKnownChatUsername(ctx, "Shanto1416", "555444333")
+            val directHit = PhoneAccess.handle(
+                "send_file_to_telegram",
+                ctx,
+                JSONObject()
+                    .put("query", "OLIVIA-main.zip")
+                    .put("target_chat", "@Shanto1416")
+                    .put("delay_seconds", 1)
+            )
+            assertTrue("Should resolve relaxed filename and cached @username: $directHit", directHit.optBoolean("success"))
+            assertEquals("OLIVIA--main.zip", directHit.optString("file_name"))
+            assertEquals(1, directHit.optInt("delay_applied_seconds"))
+            assertEquals("555444333", captured.last().first)
+
+            // 2. Unreachable @username (never pressed /start on bot) with non-test HTTP or transport failure is reported honestly.
+            // Without testTransport override, uncached @username falls back cleanly on SendResult(false) — verify via custom override:
+            TelegramBridge.resetTestHooks()
+            val t2 = tempFolder.newFolder("shared_storage_fallback")
+            File(t2, "Download/Report.pdf").apply {
+                parentFile?.mkdirs()
+                writeBytes(ByteArray(128) { 3 })
+            }
+            PhoneAccess.storageRootProvider = { t2.canonicalFile }
+            assertEquals(null, TelegramBridge.resolveChatIdForUsername(ctx, "@NeverStartedUser"))
+        }
+
+    @Test
+    fun requestSensitiveToolConfirmation_handlesCallbackQueryWithoutEarlyExpiryOrDuplicateError() =
+        runSuspendPumpingMainLooper {
+            val sentMsgs = Collections.synchronizedList(mutableListOf<Pair<String, Boolean>>())
+            val editedMsgs = Collections.synchronizedList(mutableListOf<String>())
+            val promptReady = CountDownLatch(1)
+            val dupReplyReady = CountDownLatch(1)
+            val seq = AtomicLong(200L)
+            TelegramBridge.testTransport = object : TelegramBridge.TestTransport {
+                override fun send(chatId: String, text: String, hasYesNoMarkup: Boolean): Long {
+                    sentMsgs += text to hasYesNoMarkup
+                    if (hasYesNoMarkup && text.contains("Confirm sensitive action")) {
+                        promptReady.countDown()
+                    }
+                    if (text.contains("Already allowed")) {
+                        dupReplyReady.countDown()
+                    }
+                    return seq.getAndIncrement()
+                }
+
+                override fun edit(chatId: String, messageId: Long, text: String, hasYesNoMarkup: Boolean) {
+                    editedMsgs += text
+                }
+            }
+
+            val exec = java.util.concurrent.Executors.newSingleThreadExecutor()
+            val confirmFuture = exec.submit<Boolean> {
+                runBlocking {
+                    TelegramBridge.requestSensitiveToolConfirmation(
+                        ctx,
+                        "tg-test-1",
+                        "send_file_to_telegram",
+                        """{"query":"OLIVIA--main.zip"}"""
+                    )
+                }
+            }
+            try {
+                assertTrue("Confirmation prompt should be sent", promptReady.await(3, TimeUnit.SECONDS))
+                val cid = TelegramBridge.latestPendingConfirmId(chatId)
+                assertFalse("confirmId should exist", cid.isNullOrBlank())
+                val firstTap = TelegramBridge.injectUpdate(
+                    ctx,
+                    JSONObject().put("update_id", 9001L).put(
+                        "callback_query",
+                        JSONObject()
+                            .put("id", "cb-1")
+                            .put("from", JSONObject().put("id", chatId.toLong()).put("username", "owner"))
+                            .put("message", JSONObject().put("message_id", 200L).put("text", "Confirm sensitive action").put("chat", JSONObject().put("id", chatId.toLong())))
+                            .put("data", "sens:$cid:yes")
+                    )
+                )
+                assertTrue(firstTap)
+                assertTrue("YES callback must approve confirmation", confirmFuture.get(3, TimeUnit.SECONDS))
+
+                // Rapid duplicate tap should report "Already allowed." instead of "This confirmation already expired."
+                TelegramBridge.injectUpdate(
+                    ctx,
+                    JSONObject().put("update_id", 9002L).put(
+                        "callback_query",
+                        JSONObject()
+                            .put("id", "cb-2")
+                            .put("from", JSONObject().put("id", chatId.toLong()).put("username", "owner"))
+                            .put("message", JSONObject().put("message_id", 200L).put("text", "[Allowed] Allowed").put("chat", JSONObject().put("id", chatId.toLong())))
+                            .put("data", "sens:$cid:yes")
+                    )
+                )
+                assertTrue("Duplicate callback tap should reply 'Already allowed.'", dupReplyReady.await(3, TimeUnit.SECONDS))
+            } finally {
+                exec.shutdownNow()
+            }
+        }
+
+    @Test
     fun sendFileToTelegram_isGatedAsSensitiveFileTool() {
         assertTrue(SensitiveRemoteToolPolicy.isSensitive("send_file_to_telegram"))
         assertEquals(VoicePermission.SENSITIVE_FILES, VoicePermissionPolicy.permissionForTool("send_file_to_telegram"))

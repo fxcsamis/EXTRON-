@@ -76,12 +76,22 @@ class PanicPolicyTest {
         assertFalse(PanicPolicy.verifyPin("12", hash, salt))
         assertNotEquals(hash, PanicPolicy.hashPin("7391", PanicPolicy.generateSalt()))
 
-        // Cooldown bounded: 0 before 5 fails, 5s for 5-9, 15s for >=10, then expires to 0s (never permanent)
+        // Mixed character passwords (4-32 non-space chars) are also supported alongside numeric PINs
+        val pwSalt = PanicPolicy.generateSalt()
+        val pwHash = PanicPolicy.hashPin("Arkitak@2026", pwSalt)
+        assertTrue(PanicPolicy.verifyPin("Arkitak@2026", pwHash, pwSalt))
+        assertFalse(PanicPolicy.isValidPinFormat("ab cd"))
+        assertFalse(PanicPolicy.isValidPinFormat("12"))
+
+        // Every 5 failed attempts locks PIN option for 30 minutes (then resets cleanly after 30 minutes)
+        val lockoutMs = PanicPolicy.PIN_LOCKOUT_DURATION_MS
+        assertEquals(30L * 60_000L, lockoutMs)
         assertEquals(0L, PanicPolicy.cooldownRemainingMs(4, 1_000L, 1_100L))
-        assertEquals(4_000L, PanicPolicy.cooldownRemainingMs(5, 1_000L, 2_000L))
-        assertEquals(0L, PanicPolicy.cooldownRemainingMs(5, 1_000L, 6_000L))
-        assertEquals(14_000L, PanicPolicy.cooldownRemainingMs(25, 1_000L, 2_000L))
-        assertEquals(0L, PanicPolicy.cooldownRemainingMs(25, 1_000L, 16_000L))
+        assertEquals(lockoutMs - 1_000L, PanicPolicy.cooldownRemainingMs(5, 1_000L, 2_000L))
+        assertEquals(0L, PanicPolicy.cooldownRemainingMs(5, 1_000L, 1_000L + lockoutMs))
+        assertEquals(0L, PanicPolicy.cooldownRemainingMs(6, 1_000L, 2_000L))
+        assertEquals(lockoutMs - 1_000L, PanicPolicy.cooldownRemainingMs(10, 1_000L, 2_000L))
+        assertEquals(0L, PanicPolicy.cooldownRemainingMs(10, 1_000L, 1_000L + lockoutMs))
     }
 
     @Test

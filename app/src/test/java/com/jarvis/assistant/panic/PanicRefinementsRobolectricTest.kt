@@ -80,10 +80,10 @@ class PanicRefinementsRobolectricTest {
         assertTrue(askReply.contains("Reply yes/no"))
         assertFalse(PanicController.isArmed())
 
-        // Owner says "no" -> sets temp PIN via "set pin <digits>", reply NEVER echoes raw digits
+        // Owner says "no" -> sets temp PIN/password via "set pin <value>", reply NEVER echoes raw secret
         val promptTemp = PanicController.handlePendingTelegramPanicReply(ctx, "555111", "no")
         assertNotNull(promptTemp)
-        assertTrue(promptTemp!!.contains("set pin <digits>"))
+        assertTrue(promptTemp!!.contains("set pin <"))
 
         val armedReply = PanicController.handlePendingTelegramPanicReply(ctx, "555111", "set pin 8520")
         assertNotNull(armedReply)

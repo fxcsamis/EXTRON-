@@ -142,7 +142,7 @@ object PanicOverlayWindow {
                     }
                     val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                     val ime = insets.getInsets(WindowInsets.Type.ime())
-                    content.applySafeAreaInsets(safe.top, maxOf(safe.bottom, ime.bottom))
+                    content.applySafeAreaInsets(safe.top, safe.bottom, ime.bottom)
                     WindowInsets.CONSUMED
                 }
             } else if (!doHardLocked) {

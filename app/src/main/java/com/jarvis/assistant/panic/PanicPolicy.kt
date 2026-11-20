@@ -72,7 +72,8 @@ data class PanicSnapshot(
 object PanicPolicy {
 
     const val PIN_MIN_LEN = 4
-    const val PIN_MAX_LEN = 12
+    const val PIN_MAX_LEN = 32
+    const val PIN_LOCKOUT_DURATION_MS = 30L * 60_000L
     const val SMS_PASSWORD_MIN_LEN = 6
     const val SMS_PASSWORD_MAX_LEN = 64
     const val SMS_TRIGGER_COOLDOWN_MS = 60_000L
@@ -297,7 +298,7 @@ object PanicPolicy {
     }
 
     fun isValidPinFormat(pin: String): Boolean =
-        pin.length in PIN_MIN_LEN..PIN_MAX_LEN && pin.all { it.isDigit() }
+        pin.length in PIN_MIN_LEN..PIN_MAX_LEN && pin.none { it.isWhitespace() || it.isISOControl() }
 
     fun generateSalt(): String {
         val bytes = ByteArray(16)
@@ -389,17 +390,19 @@ object PanicPolicy {
     }
 
     /**
-     * Bounded cool-down after repeated wrong PIN attempts.
-     * NEVER causes a permanent lockout: max wait is capped at 15 seconds.
+     * Enforces a 30-minute PIN lockout every 5 failed attempts (at 5, 10, 15, ...).
+     * Never permanently disables PIN disarm once the 30-minute window elapses.
      */
     fun cooldownRemainingMs(failedAttempts: Int, lastFailedAtMs: Long, nowMs: Long): Long {
         if (failedAttempts < PIN_COOLDOWN_THRESHOLD || lastFailedAtMs <= 0L) return 0L
-        val delayMs = when {
-            failedAttempts >= 10 -> 15_000L
-            else -> 5_000L
-        }
+        if (failedAttempts % PIN_COOLDOWN_THRESHOLD != 0) return 0L
         val elapsed = (nowMs - lastFailedAtMs).coerceAtLeast(0L)
-        return (delayMs - elapsed).coerceAtLeast(0L)
+        return (PIN_LOCKOUT_DURATION_MS - elapsed).coerceAtLeast(0L)
+    }
+
+    fun attemptsUntilLockout(failedAttempts: Int): Int {
+        val mod = failedAttempts.coerceAtLeast(0) % PIN_COOLDOWN_THRESHOLD
+        return PIN_COOLDOWN_THRESHOLD - mod
     }
 
     /**

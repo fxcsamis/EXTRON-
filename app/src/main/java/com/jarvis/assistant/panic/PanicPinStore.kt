@@ -40,6 +40,8 @@ object PanicPinStore {
     private const val K_DO_STATUS_BAR_DISABLED = "panic_do_status_bar_disabled"
     private const val K_DE_PIN_HASH = "de_pin_hash"
     private const val K_DE_PIN_SALT = "de_pin_salt"
+    private const val K_PIN_FAILED_COUNT = "panic_pin_failed_count"
+    private const val K_PIN_LOCKED_UNTIL = "panic_pin_locked_until_ms"
 
     @Volatile
     private var cachedPinPrefs: SharedPreferences? = null
@@ -136,7 +138,12 @@ object PanicPinStore {
         try {
             pinPrefs(ctx).edit().remove(K_PIN_HASH).remove(K_PIN_SALT).commit()
         } catch (_: Throwable) {}
-        statePrefs(ctx).edit().remove(K_DE_PIN_HASH).remove(K_DE_PIN_SALT).commit()
+        statePrefs(ctx).edit()
+            .remove(K_DE_PIN_HASH)
+            .remove(K_DE_PIN_SALT)
+            .remove(K_PIN_FAILED_COUNT)
+            .remove(K_PIN_LOCKED_UNTIL)
+            .commit()
     }
 
     fun verifyPin(ctx: Context, rawInput: String): Boolean {
@@ -213,12 +220,47 @@ object PanicPinStore {
         durationMs: Long = 0L,
         tempPinSession: Boolean = false
     ) {
+        statePrefs(ctx).edit().apply {
+            putBoolean(K_ARMED, armed)
+            putLong(K_ARMED_AT, if (armed) atMs else 0L)
+            putLong(K_ARMED_UNTIL, if (armed && untilMs > 0L) untilMs else 0L)
+            putLong(K_ARMED_DURATION_MS, if (armed && durationMs > 0L) durationMs else 0L)
+            putBoolean(K_TEMP_PIN_SESSION, armed && tempPinSession)
+            if (!armed) {
+                remove(K_PIN_FAILED_COUNT)
+                remove(K_PIN_LOCKED_UNTIL)
+            }
+        }.commit()
+    }
+
+    fun failedPinAttempts(ctx: Context): Int =
+        statePrefs(ctx).getInt(K_PIN_FAILED_COUNT, 0).coerceAtLeast(0)
+
+    fun pinLockedUntilMs(ctx: Context): Long =
+        statePrefs(ctx).getLong(K_PIN_LOCKED_UNTIL, 0L).coerceAtLeast(0L)
+
+    fun recordFailedPinAttempt(ctx: Context, nowMs: Long = System.currentTimeMillis()): Pair<Int, Long> {
+        val prefs = statePrefs(ctx)
+        val nextCount = prefs.getInt(K_PIN_FAILED_COUNT, 0).coerceAtLeast(0) + 1
+        val lockedUntil = if (
+            nextCount >= PanicPolicy.PIN_COOLDOWN_THRESHOLD &&
+            nextCount % PanicPolicy.PIN_COOLDOWN_THRESHOLD == 0
+        ) {
+            nowMs + PanicPolicy.PIN_LOCKOUT_DURATION_MS
+        } else {
+            0L
+        }
+        prefs.edit()
+            .putInt(K_PIN_FAILED_COUNT, nextCount)
+            .putLong(K_PIN_LOCKED_UNTIL, lockedUntil)
+            .commit()
+        return nextCount to lockedUntil
+    }
+
+    fun clearPinLockout(ctx: Context) {
         statePrefs(ctx).edit()
-            .putBoolean(K_ARMED, armed)
-            .putLong(K_ARMED_AT, if (armed) atMs else 0L)
-            .putLong(K_ARMED_UNTIL, if (armed && untilMs > 0L) untilMs else 0L)
-            .putLong(K_ARMED_DURATION_MS, if (armed && durationMs > 0L) durationMs else 0L)
-            .putBoolean(K_TEMP_PIN_SESSION, armed && tempPinSession)
+            .remove(K_PIN_FAILED_COUNT)
+            .remove(K_PIN_LOCKED_UNTIL)
             .commit()
     }
 

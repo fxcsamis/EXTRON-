@@ -61,6 +61,15 @@ object TelegramBridge {
 
     enum class State { STOPPED, STARTING, RUNNING, ERROR }
 
+    enum class ThinkingPhase(val label: String, val emoji: String) {
+        THINKING("Thinking", "💭"),
+        PROCESSING("Processing", "⚙️"),
+        SEARCHING("Searching", "🌐"),
+        RESEARCHING("Researching", "📚"),
+        SENDING("Sending", "📤"),
+        WAITING_CONFIRM("Waiting for confirmation", "⏳")
+    }
+
     data class SendResult(val ok: Boolean, val error: String?, val messageId: Long = 0L)
 
     private class PendingA11yPrompt(val chatId: String, val task: String, val askedAt: Long)
@@ -70,7 +79,8 @@ object TelegramBridge {
         val toolName: String,
         val argsSummary: String,
         val deferred: CompletableDeferred<Boolean>,
-        val askedAt: Long
+        val askedAt: Long,
+        @Volatile var promptMessageId: Long = 0L
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -95,6 +105,9 @@ object TelegramBridge {
     private val pendingA11y = ConcurrentHashMap<String, PendingA11yPrompt>()
     private val pendingSensitive = ConcurrentHashMap<String, PendingSensitiveConfirm>()
     private val latestSensitiveByChat = ConcurrentHashMap<String, String>()
+    private val recentlyResolvedSensitive = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+    private val knownUsernameChatIds = ConcurrentHashMap<String, String>()
+    private const val K_KNOWN_USERS = "known_username_chat_ids_json"
 
     private val YES_WORDS = setOf(
         "yes", "ya", "yeah", "yep", "ok", "okay", "sure", "go", "go online", "online",
@@ -141,6 +154,11 @@ object TelegramBridge {
         handled = 0
         lastSendError = null
         currentThinking = null
+        activeTaskThinking = null
+        activeTaskToken = null
+        activeTaskChatId = null
+        recentlyResolvedSensitive.clear()
+        knownUsernameChatIds.clear()
     }
 
     private val pollHttp by lazy {
@@ -157,8 +175,53 @@ object TelegramBridge {
             .callTimeout(30, TimeUnit.SECONDS)
             .build()
     }
+    private val uploadHttp by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(150, TimeUnit.SECONDS)
+            .build()
+    }
 
     private fun store(ctx: Context) = ctx.applicationContext.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+
+    internal fun recordKnownChatUsername(ctx: Context, rawUsername: String?, rawChatId: String?) {
+        val uname = rawUsername?.trim()?.removePrefix("@")?.lowercase().orEmpty()
+        val cid = rawChatId?.trim().orEmpty()
+        if (uname.isEmpty() || cid.isEmpty()) return
+        if (knownUsernameChatIds.put(uname, cid) == cid) return
+        try {
+            val existing = store(ctx).getString(K_KNOWN_USERS, null)
+            val json = if (!existing.isNullOrBlank()) JSONObject(existing) else JSONObject()
+            json.put(uname, cid)
+            store(ctx).edit().putString(K_KNOWN_USERS, json.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    internal fun resolveChatIdForUsername(ctx: Context, target: String?): String? {
+        val clean = target?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        if (clean.all { it.isDigit() || it == '-' } && clean.any { it.isDigit() }) {
+            return clean
+        }
+        val uname = clean.removePrefix("@").lowercase()
+        knownUsernameChatIds[uname]?.let { return it }
+        try {
+            val raw = store(ctx).getString(K_KNOWN_USERS, null)
+            if (!raw.isNullOrBlank()) {
+                val json = JSONObject(raw)
+                val found = json.optString(uname, "").trim()
+                if (found.isNotEmpty()) {
+                    knownUsernameChatIds[uname] = found
+                    return found
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return null
+    }
 
     fun resetOffset(ctx: Context) {
         store(ctx).edit().remove(K_OFFSET).apply()
@@ -376,8 +439,15 @@ object TelegramBridge {
         }
 
         val msg = update.optJSONObject("message") ?: return
-        val chatId = msg.optJSONObject("chat")?.optLong("id")?.toString() ?: return
+        val chatObj = msg.optJSONObject("chat")
+        val chatId = chatObj?.optLong("id")?.toString() ?: return
         val text = msg.optString("text").trim()
+        recordKnownChatUsername(app, chatObj.optString("username"), chatId)
+        val fromObj = msg.optJSONObject("from")
+        if (fromObj != null) {
+            val fromId = fromObj.optLong("id", 0L).takeIf { it != 0L }?.toString() ?: chatId
+            recordKnownChatUsername(app, fromObj.optString("username"), fromId)
+        }
 
         if (savedChat.isBlank() || chatId != savedChat.trim()) {
             // Sender is NOT on the allowlist: never start any agent task or mutate device state.
@@ -411,7 +481,7 @@ object TelegramBridge {
             return
         }
 
-        // Handle standalone "set pin <4-12 digits>" outside LLM history so PINs are never sent to LLMs or logged.
+        // Handle standalone "set pin <4-32 chars>" outside LLM history so PINs are never sent to LLMs or logged.
         com.jarvis.assistant.panic.PanicController.handleStandaloneSetPinFromTelegram(app, chatId, text)?.let { pinReply ->
             reply(app, token, chatId, pinReply)
             return
@@ -452,9 +522,14 @@ object TelegramBridge {
 
     private suspend fun handleCallbackQuery(app: Context, token: String, savedChat: String, cb: JSONObject) {
         val cbId = cb.optString("id")
-        val chatId = cb.optJSONObject("message")?.optJSONObject("chat")?.optLong("id")?.toString()
+        val cbMsg = cb.optJSONObject("message")
+        val cbMsgId = cbMsg?.optLong("message_id", 0L) ?: 0L
+        val cbMsgText = cbMsg?.optString("text").orEmpty()
+        val chatObj = cbMsg?.optJSONObject("chat")
+        val chatId = chatObj?.optLong("id")?.toString()
             ?: cb.optJSONObject("from")?.optLong("id")?.toString()
             ?: return
+        recordKnownChatUsername(app, cb.optJSONObject("from")?.optString("username"), chatId)
         val data = cb.optString("data")
 
         if (savedChat.isBlank() || chatId != savedChat.trim()) {
@@ -478,12 +553,18 @@ object TelegramBridge {
                 val cid = parts.getOrNull(1).orEmpty()
                 val approved = parts.getOrNull(2) == "yes"
                 val notice = resolveSensitiveConfirmById(cid, chatId, approved)
+                if (cbMsgId != 0L && token.isNotBlank() && !cbMsgText.startsWith("Already") && notice != null) {
+                    val statusTag = if (approved) "[Allowed]" else "[Cancelled]"
+                    editMessage(token, chatId, cbMsgId, "$statusTag $notice")
+                }
                 if (notice != null) reply(app, token, chatId, notice)
             }
         }
     }
 
     // ------------------------------------------------------------------ confirmations (A11y preflight & Sensitive tools)
+
+    internal fun latestPendingConfirmId(chatId: String): String? = latestSensitiveByChat[chatId]
 
     internal fun clearPendingConfirmations() {
         pendingA11y.clear()
@@ -492,6 +573,7 @@ object TelegramBridge {
         }
         pendingSensitive.clear()
         latestSensitiveByChat.clear()
+        recentlyResolvedSensitive.clear()
     }
 
     /**
@@ -527,12 +609,15 @@ object TelegramBridge {
             (if (argsSummary.isNotBlank()) "Details: ${argsSummary.take(140)}\n\n" else "\n") +
             "Reply YES to allow or NO to cancel (expires in 60s)."
 
+        updateThinkingPhase(ThinkingPhase.WAITING_CONFIRM, toolName)
         val sent = sendYesNoMessage(token, chatId, promptText, "sens:$confirmId:yes", "sens:$confirmId:no")
         if (!sent.ok) {
             pendingSensitive.remove(confirmId)
             if (latestSensitiveByChat[chatId] == confirmId) latestSensitiveByChat.remove(chatId)
+            updateThinkingPhase(ThinkingPhase.PROCESSING)
             return false
         }
+        item.promptMessageId = sent.messageId
 
         return try {
             withTimeoutOrNull(60_000L) { deferred.await() } ?: false
@@ -543,10 +628,26 @@ object TelegramBridge {
     }
 
     private fun resolveSensitiveConfirmById(confirmId: String, chatId: String, approved: Boolean): String? {
-        val item = pendingSensitive.remove(confirmId) ?: return "This confirmation already expired."
+        val item = pendingSensitive.remove(confirmId)
+        if (item == null) {
+            val recent = recentlyResolvedSensitive[confirmId]
+            if (recent != null && System.currentTimeMillis() - recent.second < 15_000L) {
+                return if (recent.first) "Already allowed." else "Already cancelled."
+            }
+            return "This confirmation already expired."
+        }
         if (item.chatId != chatId) return null
         if (latestSensitiveByChat[chatId] == confirmId) latestSensitiveByChat.remove(chatId)
+        recentlyResolvedSensitive[confirmId] = approved to System.currentTimeMillis()
+        if (recentlyResolvedSensitive.size > 32) {
+            val now = System.currentTimeMillis()
+            recentlyResolvedSensitive.entries.removeIf { now - it.value.second > 30_000L }
+        }
         item.deferred.complete(approved)
+        if (approved) {
+            val nextPhase = if (item.toolName == "send_file_to_telegram") ThinkingPhase.SENDING else ThinkingPhase.PROCESSING
+            updateThinkingPhase(nextPhase)
+        }
         return if (approved) "Allowed '${item.toolName}'." else "Cancelled '${item.toolName}'."
     }
 
@@ -786,7 +887,12 @@ object TelegramBridge {
      * ARKITAK handles the task — even waking briefly from Offline Mode and re-arming afterwards when finished.
      */
     internal suspend fun chatAnswer(app: Context, token: String, chatId: String, command: String): String {
-        sendChatAction(token, chatId)
+        if (testTransport == null) {
+            scope.launch { sendChatAction(token, chatId) }
+        }
+        detectChatThinkingPhase(command)?.let { p ->
+            updateThinkingPhase(p)
+        }
         val systemPrompt = buildTelegramChatSystemPrompt(app)
         val history = synchronized(histories) { histories.getOrPut(chatId) { mutableListOf() } }
         val turns = synchronized(history) {
@@ -987,16 +1093,86 @@ object TelegramBridge {
 
     // ------------------------------------------------------------------ "Thinking" placeholder
 
-    class Thinking(val messageId: Long) {
+    class Thinking(val messageId: Long, val startedAtMs: Long = System.currentTimeMillis()) {
         @Volatile var handedOver = false
         @Volatile var animation: Job? = null
+        @Volatile var phase: ThinkingPhase = ThinkingPhase.THINKING
+        @Volatile var detail: String? = null
+        @Volatile var lastEditAtMs: Long = 0L
+        @Volatile var lastText: String = ""
+        @Volatile var step: Int = 0
     }
 
     @Volatile internal var currentThinking: Thinking? = null
+    @Volatile internal var activeTaskThinking: Thinking? = null
+    @Volatile internal var activeTaskToken: String? = null
+    @Volatile internal var activeTaskChatId: String? = null
+    @Volatile internal var currentThinkingToken: String? = null
+    @Volatile internal var currentThinkingChatId: String? = null
 
-    internal fun thinkingText(step: Int): String {
-        val seconds = step * 5
-        return "Thinking 💭" + ".".repeat(step % 3 + 1) + (if (seconds >= 15) "  ${seconds}s" else "")
+    internal fun attachTaskThinking(token: String, chatId: String, th: Thinking?) {
+        activeTaskToken = token.takeIf { it.isNotBlank() }
+        activeTaskChatId = chatId.takeIf { it.isNotBlank() }
+        activeTaskThinking = th
+    }
+
+    internal fun clearTaskThinking(th: Thinking? = null) {
+        if (th == null || activeTaskThinking === th) {
+            activeTaskThinking = null
+            activeTaskToken = null
+            activeTaskChatId = null
+        }
+    }
+
+    internal fun isStatusPlaceholder(text: String): Boolean {
+        val t = text.trim()
+        return ThinkingPhase.values().any { t.startsWith("${it.label} ${it.emoji}") }
+    }
+
+    internal fun detectChatThinkingPhase(rawCommand: String): ThinkingPhase? {
+        val norm = rawCommand.trim().lowercase()
+        return when {
+            Regex("\\b(web\\s+search|google\\s+search|search\\s+(online|web|for)|latest\\s+news|look\\s+up)\\b").containsMatchIn(norm) ->
+                ThinkingPhase.SEARCHING
+            Regex("\\b(research|recharch|deep\\s+dive|analyze|analyse)\\b").containsMatchIn(norm) ->
+                ThinkingPhase.RESEARCHING
+            else -> null
+        }
+    }
+
+    internal fun thinkingText(step: Int): String = thinkingText(step, ThinkingPhase.THINKING, null, step * 5)
+
+    internal fun thinkingText(
+        step: Int,
+        phase: ThinkingPhase,
+        detail: String? = null,
+        elapsedSecs: Int = step * 5
+    ): String {
+        val dots = ".".repeat(step % 3 + 1)
+        val suffix = if (elapsedSecs >= 15) "  ${elapsedSecs}s" else ""
+        val detailNote = detail?.trim()?.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
+        return "${phase.label} ${phase.emoji}$detailNote$dots$suffix"
+    }
+
+    fun updateThinkingPhase(phase: ThinkingPhase, detail: String? = null) {
+        val th = activeTaskThinking ?: currentThinking ?: return
+        val tok = (if (th === activeTaskThinking) activeTaskToken else currentThinkingToken)?.takeIf { it.isNotBlank() } ?: return
+        val cid = (if (th === activeTaskThinking) activeTaskChatId else currentThinkingChatId)?.takeIf { it.isNotBlank() } ?: return
+        val cleanDetail = detail?.trim()?.takeIf { it.isNotEmpty() }
+        val changed = th.phase != phase || th.detail != cleanDetail
+        th.phase = phase
+        th.detail = cleanDetail
+        if (!changed && System.currentTimeMillis() - th.lastEditAtMs < 2_000L) return
+        val elapsedSecs = ((System.currentTimeMillis() - th.startedAtMs).coerceAtLeast(0L) / 1000L).toInt()
+        val nextStep = th.step + 1
+        th.step = nextStep
+        val txt = thinkingText(nextStep, phase, cleanDetail, elapsedSecs)
+        if (txt == th.lastText) return
+        th.lastText = txt
+        th.lastEditAtMs = System.currentTimeMillis()
+        scope.launch {
+            editMessage(tok, cid, th.messageId, txt)
+        }
     }
 
     suspend fun sendPlaceholder(token: String, chatId: String): Long {
@@ -1059,13 +1235,21 @@ object TelegramBridge {
     }
 
     fun startThinkingAnimation(token: String, chatId: String, th: Thinking) {
+        currentThinkingToken = token
+        currentThinkingChatId = chatId
         th.animation?.cancel()
         th.animation = scope.launch {
-            var step = 0
-            while (isActive && step < 120) {
-                delay(5_000L)
-                step++
-                editMessage(token, chatId, th.messageId, thinkingText(step))
+            while (isActive && th.step < 120) {
+                delay(3_000L)
+                if (th.phase == ThinkingPhase.WAITING_CONFIRM) continue
+                val step = ++th.step
+                val elapsedSecs = ((System.currentTimeMillis() - th.startedAtMs).coerceAtLeast(0L) / 1000L).toInt()
+                val next = thinkingText(step, th.phase, th.detail, elapsedSecs)
+                if (next != th.lastText) {
+                    th.lastText = next
+                    th.lastEditAtMs = System.currentTimeMillis()
+                    editMessage(token, chatId, th.messageId, next)
+                }
             }
         }
     }
@@ -1156,7 +1340,7 @@ object TelegramBridge {
                     .addFormDataPart("document", fileName, partBody)
                     .build()
                 val req = Request.Builder().url("$API/bot$token/sendDocument").post(body).build()
-                sendHttp.newCall(req).execute().use { resp ->
+                uploadHttp.newCall(req).execute().use { resp ->
                     val raw = resp.body?.string().orEmpty()
                     val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
                     if (resp.isSuccessful && json.optBoolean("ok")) {
@@ -1294,7 +1478,7 @@ object TelegramBridge {
             "1. PANIC / EMERGENCY MODE: Before delegating Panic Mode activation, make sure two details are clear: (a) duration (specific minutes/hours OR permanent until manually disarmed), and (b) PIN readiness (check `Panic PIN configured in app` above). " +
             "If `Panic PIN configured in app` is NO, ask the owner to reply with `set pin <4-12 digits>` (saved securely without logging/echoing) before arming. " +
             "If duration is missing, ask clearly whether they want timed duration or permanent, plus whether to use the existing PIN. Once details are settled and PIN is YES, call `delegate_to_arkitak` (for example: 'Arm Panic Mode for 30 minutes using panic_mode tool' or 'Arm Panic Mode permanently until disarmed using panic_mode tool'). Never include any PIN digits in task_description.\n" +
-            "2. REMOTE FILE RETRIEVAL (e.g., 'FRS.html', documents, PDFs, photos): Immediately call `delegate_to_arkitak` telling ARKITAK to find the file using `send_file_to_telegram` in the background without unlocking the screen first, and only unlock the phone via `unlock_phone` + screen UI if background search cannot find it.\n" +
+            "2. REMOTE FILE RETRIEVAL (e.g., 'FRS.html', 'OLIVIA--main.zip', documents, PDFs, photos): Immediately call `delegate_to_arkitak` telling ARKITAK to find the file using `send_file_to_telegram` in the background without unlocking the screen first. Pass any requested `target_chat` (like `@username`) and `delay_seconds` (like `10` for '10s por') clearly in task_description.\n" +
             "3. APPS, SETTINGS, LOCKING, CALLS, MEDIA: Call `delegate_to_arkitak` with a clear self-contained task description.\n" +
             "4. HONESTY: Never claim an action or file transfer already happened before `delegate_to_arkitak` is invoked."
     }

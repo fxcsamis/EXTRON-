@@ -140,7 +140,7 @@ class PanicLockActivity : ComponentActivity() {
                     WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
                 )
                 val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-                screenView?.applySafeAreaInsets(safe.top, maxOf(safe.bottom, ime.bottom))
+                screenView?.applySafeAreaInsets(safe.top, safe.bottom, ime.bottom)
                 WindowInsetsCompat.CONSUMED
             }
         } catch (_: Throwable) {}

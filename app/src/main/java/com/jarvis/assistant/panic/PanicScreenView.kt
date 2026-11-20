@@ -70,18 +70,23 @@ class PanicScreenView(
     internal val timerText: TextView
     internal val emergencyActionBtn: LinearLayout
     internal val pinActionBtn: LinearLayout
+    private lateinit var pinActionLabel: TextView
     internal val voiceStatusIndicator: LinearLayout
     internal val secureStatusIndicator: LinearLayout
+    internal val pinPopupOverlay: FrameLayout
     internal val disarmPanel: LinearLayout
     internal val pinInput: EditText
+    internal val pinToggleBtn: TextView
     internal val pinDisarmBtn: Button
     internal val voiceBtn: Button
     internal val feedbackText: TextView
     internal val figureStage: FrameLayout
     internal val bottomArtView: ImageView
+    private var isPinVisible = false
 
     private var safeTopPx = 0
     private var safeBottomPx = 0
+    private var safeImePx = 0
 
     init {
         val outerFrame = object : FrameLayout(context) {
@@ -308,6 +313,7 @@ class PanicScreenView(
             setBackgroundColor(Color.parseColor("#38FFFFFF"))
         }
 
+        var createdLabel: TextView? = null
         fun makeStripItem(
             iconRes: Int,
             label: String,
@@ -350,6 +356,7 @@ class PanicScreenView(
                 gravity = Gravity.CENTER
                 setLineSpacing(0f, 1.05f)
             }
+            createdLabel = tv
             addView(
                 tv,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -375,6 +382,7 @@ class PanicScreenView(
         ).apply {
             setOnClickListener { revealAndFocusPinEntry() }
         }
+        pinActionLabel = createdLabel!!
 
         val voiceAvailable = isVoiceAuthStatusActive()
         voiceStatusIndicator = makeStripItem(
@@ -420,16 +428,38 @@ class PanicScreenView(
             }
         )
 
-        // Revealable Owner Disarm Panel (contains exact existing PIN + Voice Disarm flow; hidden until Pin tapped)
+        foregroundScroll.addView(
+            foregroundContainer,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        outerFrame.addView(
+            foregroundScroll,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
+        // Layer 3: Floating HUD Modal Popup Overlay for Owner PIN / Password + Voice Disarm
+        pinPopupOverlay = FrameLayout(context).apply {
+            setBackgroundColor(Color.parseColor("#B8000000"))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(20), dp(24), dp(20), dp(24))
+            contentDescription = "Owner disarm modal backdrop"
+            setOnClickListener { collapsePinEntry() }
+        }
+
         disarmPanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
+            setPadding(dp(20), dp(18), dp(20), dp(18))
             visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            elevation = dp(16).toFloat()
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E60B0C11"))
+                setColor(Color.parseColor("#F5080A12"))
                 cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#66FF2E3B"))
+                setStroke(dp(2), Color.parseColor("#CCFF2E3B"))
             }
         }
 
@@ -437,12 +467,24 @@ class PanicScreenView(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        val headerIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_panic_padlock)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = null
+        }
+        panelHeader.addView(
+            headerIcon,
+            LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                marginEnd = dp(8)
+            }
+        )
+
         val panelTitle = TextView(context).apply {
             text = "OWNER DISARM"
-            textSize = 12f
-            setTypeface(typeface, Typeface.BOLD)
-            letterSpacing = 0.16f
-            setTextColor(Color.parseColor("#D6DCE5"))
+            textSize = 13f
+            setTypeface(orbitron ?: typeface, Typeface.BOLD)
+            letterSpacing = 0.14f
+            setTextColor(Color.WHITE)
         }
         panelHeader.addView(
             panelTitle,
@@ -450,15 +492,15 @@ class PanicScreenView(
         )
 
         val closePanelBtn = TextView(context).apply {
-            text = "HIDE"
-            textSize = 11.5f
+            text = "✕"
+            textSize = 16f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.parseColor("#FF7A83"))
             gravity = Gravity.CENTER
             minHeight = dp(48)
             minWidth = dp(48)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            contentDescription = "Hide PIN entry panel"
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            contentDescription = "Close PIN popup window"
             applyRipple(this)
             setOnClickListener { collapsePinEntry() }
         }
@@ -466,27 +508,47 @@ class PanicScreenView(
         disarmPanel.addView(
             panelHeader,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(6)
             }
         )
 
+        val subtitleText = TextView(context).apply {
+            text = "Enter your Panic PIN or Password to unlock"
+            textSize = 12f
+            setTextColor(Color.parseColor("#9BA6B8"))
+            gravity = Gravity.START
+        }
+        disarmPanel.addView(
+            subtitleText,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            }
+        )
+
+        val inputRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#141822"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), Color.parseColor("#66FF2E3B"))
+            }
+            setPadding(dp(12), dp(2), dp(6), dp(2))
+        }
+
         pinInput = EditText(context).apply {
-            hint = "Enter owner PIN"
+            hint = "Enter PIN or password"
             setHintTextColor(Color.parseColor("#6E7788"))
             setTextColor(Color.WHITE)
-            textSize = 17f
-            gravity = Gravity.CENTER
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            textSize = 16f
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             imeOptions = EditorInfo.IME_ACTION_DONE
             isSingleLine = true
-            minHeight = dp(50)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#141720"))
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), Color.parseColor("#44FF2E3B"))
-            }
-            contentDescription = "Owner Panic PIN input"
+            minHeight = dp(48)
+            setPadding(dp(4), dp(10), dp(4), dp(10))
+            background = null
+            contentDescription = "Owner Panic PIN or password input"
             setOnEditorActionListener { _, actionId, event ->
                 if (actionId == EditorInfo.IME_ACTION_DONE ||
                     (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
@@ -498,8 +560,28 @@ class PanicScreenView(
                 }
             }
         }
-        disarmPanel.addView(
+        inputRow.addView(
             pinInput,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        pinToggleBtn = TextView(context).apply {
+            text = "SHOW"
+            textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FFB3BA"))
+            gravity = Gravity.CENTER
+            minWidth = dp(48)
+            minHeight = dp(48)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            contentDescription = "Toggle PIN or password visibility"
+            applyRipple(this)
+            setOnClickListener { togglePinVisibility() }
+        }
+        inputRow.addView(pinToggleBtn)
+
+        disarmPanel.addView(
+            inputRow,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(10)
             }
@@ -507,27 +589,28 @@ class PanicScreenView(
 
         feedbackText = TextView(context).apply {
             text = ""
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.parseColor("#FF8A80"))
             gravity = Gravity.CENTER
             minHeight = dp(20)
+            setLineSpacing(0f, 1.15f)
         }
         disarmPanel.addView(
             feedbackText,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(12)
             }
         )
 
         pinDisarmBtn = Button(context).apply {
-            text = "DISARM WITH PIN"
+            text = "DISARM"
             textSize = 14f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.WHITE)
             minHeight = dp(50)
             isAllCaps = true
-            contentDescription = "Disarm panic mode with PIN"
+            contentDescription = "Disarm panic mode with PIN or password"
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#D5001C"))
                 cornerRadius = dp(12).toFloat()
@@ -543,7 +626,7 @@ class PanicScreenView(
 
         voiceBtn = Button(context).apply {
             text = "VERIFY OWNER VOICE TO DISARM"
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.parseColor("#F5DCE0"))
             minHeight = dp(48)
@@ -560,39 +643,65 @@ class PanicScreenView(
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
 
-        foregroundContainer.addView(
-            disarmPanel,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(16)
-            }
-        )
-
-        foregroundScroll.addView(
-            foregroundContainer,
-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        val modalWidthPx = (context.resources.displayMetrics.widthPixels - dp(40))
+            .coerceAtLeast(dp(260))
+            .coerceAtMost(dp(360))
+        val modalWrapper = ScrollView(context).apply {
+            isFillViewport = false
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(
+                disarmPanel,
+                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+        }
+        pinPopupOverlay.addView(
+            modalWrapper,
+            FrameLayout.LayoutParams(modalWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         )
         outerFrame.addView(
-            foregroundScroll,
+            pinPopupOverlay,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
         root = outerFrame
+        refreshPinLockoutUi()
         startCountdownUpdates()
     }
 
+    private fun togglePinVisibility() {
+        val selStart = pinInput.selectionStart.coerceAtLeast(0)
+        val selEnd = pinInput.selectionEnd.coerceAtLeast(0)
+        isPinVisible = !isPinVisible
+        pinInput.inputType = if (isPinVisible) {
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        } else {
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        pinInput.setSelection(selStart.coerceAtMost(pinInput.text.length), selEnd.coerceAtMost(pinInput.text.length))
+        pinToggleBtn.text = if (isPinVisible) "HIDE" else "SHOW"
+    }
+
     /**
-     * Adjusts only the interactive foreground scroll padding for display cutout / status bar / IME,
-     * keeping [backgroundView] and [figureStage] strictly full-bleed edge-to-edge (zero black bars).
+     * Adjusts foreground padding for display cutout / system bars and lifts only the floating modal
+     * [pinPopupOverlay] for IME height, keeping behind-modal branding and figure rock-steady.
      */
-    fun applySafeAreaInsets(topInsetPx: Int, bottomInsetPx: Int) {
-        if (topInsetPx == safeTopPx && bottomInsetPx == safeBottomPx) return
+    fun applySafeAreaInsets(topInsetPx: Int, bottomInsetPx: Int, imeInsetPx: Int = 0) {
+        if (topInsetPx == safeTopPx && bottomInsetPx == safeBottomPx && imeInsetPx == safeImePx) return
         safeTopPx = topInsetPx
         safeBottomPx = bottomInsetPx
+        safeImePx = imeInsetPx
         foregroundContainer.setPadding(
             dp(20),
             maxOf(dp(36), topInsetPx + dp(16)),
             dp(20),
             maxOf(dp(24), bottomInsetPx + dp(16))
+        )
+        pinPopupOverlay.setPadding(
+            dp(20),
+            maxOf(dp(24), topInsetPx + dp(12)),
+            dp(20),
+            maxOf(dp(24), maxOf(bottomInsetPx, imeInsetPx) + dp(16))
         )
     }
 
@@ -602,16 +711,55 @@ class PanicScreenView(
         PanicController.launchEmergencyDialer(context)
     }
 
+    internal fun refreshPinLockoutUi(nowMs: Long = System.currentTimeMillis()) {
+        val lockoutMs = PanicController.remainingPinLockoutMs(context, nowMs)
+        if (lockoutMs > 0L) {
+            val totalSecs = ((lockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+            val mins = totalSecs / 60L
+            val secs = totalSecs % 60L
+            val mmss = String.format(Locale.US, "%02d:%02d", mins, secs)
+            pinActionBtn.isEnabled = false
+            pinActionBtn.alpha = 0.38f
+            pinActionLabel.text = "Pin\nOff ($mmss)"
+            pinActionBtn.contentDescription = "Pin option disabled for $mmss"
+            pinInput.isEnabled = false
+            pinInput.alpha = 0.45f
+            pinDisarmBtn.isEnabled = false
+            pinDisarmBtn.alpha = 0.45f
+            pinDisarmBtn.text = "PIN DISABLED ($mmss)"
+            feedbackText.setTextColor(Color.parseColor("#FF8A80"))
+            feedbackText.text = PanicController.formatPinLockoutWarning(lockoutMs)
+        } else {
+            val wasDisabled = !pinActionBtn.isEnabled
+            pinActionBtn.isEnabled = true
+            pinActionBtn.alpha = 1.0f
+            pinActionLabel.text = "Pin"
+            pinActionBtn.contentDescription = "Pin"
+            pinInput.isEnabled = true
+            pinInput.alpha = 1.0f
+            pinDisarmBtn.isEnabled = true
+            pinDisarmBtn.alpha = 1.0f
+            pinDisarmBtn.text = "DISARM"
+            if (wasDisabled) {
+                feedbackText.setTextColor(Color.parseColor("#FFD180"))
+                feedbackText.text = "PIN option unlocked. Enter your PIN or password."
+            }
+        }
+    }
+
     internal fun revealAndFocusPinEntry() {
+        refreshPinLockoutUi()
+        pinPopupOverlay.visibility = View.VISIBLE
         disarmPanel.visibility = View.VISIBLE
-        pinInput.isFocusableInTouchMode = true
-        pinInput.requestFocus()
-        foregroundScroll.post {
-            foregroundScroll.smoothScrollTo(0, disarmPanel.bottom)
-            try {
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.showSoftInput(pinInput, InputMethodManager.SHOW_IMPLICIT)
-            } catch (_: Throwable) {}
+        if (pinInput.isEnabled) {
+            pinInput.isFocusableInTouchMode = true
+            pinInput.requestFocus()
+            pinPopupOverlay.post {
+                try {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.showSoftInput(pinInput, InputMethodManager.SHOW_IMPLICIT)
+                } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -622,6 +770,7 @@ class PanicScreenView(
         } catch (_: Throwable) {}
         pinInput.clearFocus()
         disarmPanel.visibility = View.GONE
+        pinPopupOverlay.visibility = View.GONE
     }
 
     internal fun submitPinDisarm() {
@@ -631,10 +780,12 @@ class PanicScreenView(
         if (ok) {
             feedbackText.setTextColor(Color.parseColor("#69F0AE"))
             feedbackText.text = msg
+            collapsePinEntry()
             onDisarmedUi()
         } else {
             feedbackText.setTextColor(Color.parseColor("#FF8A80"))
             feedbackText.text = msg
+            refreshPinLockoutUi()
         }
     }
 
@@ -766,6 +917,7 @@ class PanicScreenView(
                 } else {
                     timerText.visibility = View.GONE
                 }
+                refreshPinLockoutUi(System.currentTimeMillis())
                 delay(1_000L)
             }
         }

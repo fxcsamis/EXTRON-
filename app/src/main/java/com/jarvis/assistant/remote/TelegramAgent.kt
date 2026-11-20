@@ -150,6 +150,7 @@ object TelegramAgent {
         JarvisConversationService.silentTaskOutcomeListener = null
         JarvisConversationService.voiceConfirmResultListener = null
         JarvisConversationService.clearSilentTaskState()
+        TelegramBridge.clearTaskThinking()
         synchronized(silentLock) {
             activeSilentTask = null
             silentQueue.clear()
@@ -190,6 +191,7 @@ object TelegramAgent {
         if (nextTask == null) {
             JarvisConversationService.clearSilentTaskState()
         }
+        TelegramBridge.clearTaskThinking(finished?.thinking)
         val offlineNote = if (nextTask == null) applyDeferredOfflineResumeIfAny(app) else ""
         val t = TelegramRemote.token(app)
         val c = finished?.chatId?.ifBlank { null } ?: TelegramRemote.chatId(app)
@@ -240,6 +242,10 @@ object TelegramAgent {
         outcome: RemoteTaskOutcome
     ): String {
         val fallback = buildDeterministicOutcomeSummary(outcome)
+        val rawClean = outcome.rawText.trim()
+        if (outcome.success && outcome.errors.isBlank() && rawClean.length in 1..300 && !rawClean.startsWith("{")) {
+            return fallback
+        }
         if (!ChatLlm.isConfigured(app)) return fallback
         val prompt = buildString {
             appendLine("The user asked ARKITAK via Telegram to execute a phone task:")
@@ -443,7 +449,11 @@ object TelegramAgent {
         try {
             if (item.thinking != null && item.thinking.messageId != 0L) {
                 val t = TelegramRemote.token(app)
-                if (t.isNotBlank()) TelegramBridge.startThinkingAnimation(t, item.chatId, item.thinking)
+                if (t.isNotBlank()) {
+                    TelegramBridge.startThinkingAnimation(t, item.chatId, item.thinking)
+                    TelegramBridge.attachTaskThinking(t, item.chatId, item.thinking)
+                    TelegramBridge.updateThinkingPhase(TelegramBridge.ThinkingPhase.PROCESSING)
+                }
             }
             JarvisConversationService.runSilentRemoteTask(app, item.id, item.task)
         } catch (e: Exception) {
@@ -524,6 +534,7 @@ object TelegramAgent {
         val wasTerminal = TerminalAgent.isRunning()
         TerminalAgent.requestStop()
         TelegramBridge.clearPendingConfirmations()
+        TelegramBridge.clearTaskThinking()
         val cancelled = ArrayList<QueuedSilentTask>()
         synchronized(silentLock) {
             activeSilentTask?.let { cancelled.add(it); activeSilentTask = null }
