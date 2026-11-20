@@ -36,10 +36,12 @@ jobs:
           echo "lintDebug exited with code $LINT_EXIT"
           exit 0
       - name: Upload test and lint reports
-        if: always()
+        if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: test-and-lint-reports
+          retention-days: 1
           path: |
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
@@ -69,9 +71,11 @@ jobs:
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace
       - name: Upload debug APK artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: arkitak-debug-apk
+          retention-days: 3
           path: app/build/outputs/apk/debug/*.apk
       - name: Publish APK to GitHub Release
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/cleanup')
@@ -122,9 +126,11 @@ jobs:
           script: bash .github/scripts/run-emulator-tests.sh
       - name: Upload emulator test reports and logcat
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: emulator-test-reports-and-logcat
+          retention-days: 3
           path: |
             emulator-panic-logcat.txt
             emulator-screen-end.png

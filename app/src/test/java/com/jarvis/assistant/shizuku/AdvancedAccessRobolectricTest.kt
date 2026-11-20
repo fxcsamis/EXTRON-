@@ -113,6 +113,17 @@ class AdvancedAccessRobolectricTest {
         assertEquals("ADVANCED ACCESS", allTexts.lastOrNull { it == "ADVANCED ACCESS" || it == "TERMUX: LINK CHECK" })
     }
 
+    @Test
+    fun shizukuStarter_buildLaunchCommandIncludesSessionDetachment() {
+        val cmd = com.jarvis.assistant.shizuku.server.ShizukuStarter.buildLaunchCommand(context)
+        assertTrue(cmd.contains("trap '' HUP"))
+        assertTrue(cmd.contains("exec setsid"))
+        assertTrue(cmd.contains("exec nohup"))
+        assertTrue(cmd.contains("--nice-name=shizuku_server"))
+        assertTrue(cmd.contains("ArkitakShizukuServerMain"))
+        assertTrue(cmd.endsWith("echo LAUNCHED"))
+    }
+
     private fun collectTextViews(root: View): List<TextView> {
         val out = mutableListOf<TextView>()
         if (root is TextView) out.add(root)

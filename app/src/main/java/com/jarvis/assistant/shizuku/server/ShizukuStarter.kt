@@ -34,10 +34,13 @@ object ShizukuStarter {
             File("/system/bin/app_process32").takeIf { it.exists() }?.absolutePath ?: "/system/bin/app_process"
         }
         val escapedApk = apk.replace("'", "'\\''")
-        return "pkill -f '${ArkitakShizukuServerMain::class.java.name}' 2>/dev/null || true; " +
-            "nohup env CLASSPATH='$escapedApk' $appProcess /system/bin " +
+        val launchArgs = "env CLASSPATH='$escapedApk' $appProcess /system/bin " +
             "--nice-name=${ServerConstants.SERVER_NICE_NAME} " +
-            "${ArkitakShizukuServerMain::class.java.name} $pkg '$escapedApk' " +
+            "${ArkitakShizukuServerMain::class.java.name} $pkg '$escapedApk'"
+        return "pkill -f '${ArkitakShizukuServerMain::class.java.name}' 2>/dev/null || true; " +
+            "trap '' HUP; " +
+            "(if command -v setsid >/dev/null 2>&1; then exec setsid $launchArgs; " +
+            "else exec nohup $launchArgs; fi) " +
             "</dev/null >${ServerConstants.SERVER_LOG_PATH} 2>&1 & " +
             "sleep 1; echo LAUNCHED"
     }
