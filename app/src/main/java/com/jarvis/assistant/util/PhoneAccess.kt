@@ -141,7 +141,11 @@ object PhoneAccess {
     }
 
     internal fun allFilesGranted(ctx: Context): Boolean = allFilesGrantOverride?.invoke(ctx) ?: (
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) try {
+            Environment.isExternalStorageManager()
+        } catch (_: Throwable) {
+            false
+        }
         else has(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) && has(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE)
         )
 

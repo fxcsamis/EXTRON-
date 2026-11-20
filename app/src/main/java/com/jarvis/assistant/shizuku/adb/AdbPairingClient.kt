@@ -136,7 +136,7 @@ class PurePairingContext(
             encSequence++
             out
         } catch (t: Throwable) {
-            Log.e(TAG, "Pairing encrypt failed", t)
+            runCatching { Log.e(TAG, "Pairing encrypt failed", t) }
             null
         }
     }
@@ -151,7 +151,7 @@ class PurePairingContext(
             decSequence++
             out
         } catch (t: Throwable) {
-            Log.w(TAG, "Pairing decrypt failed (likely wrong pairing code): ${t.message}")
+            runCatching { Log.w(TAG, "Pairing decrypt failed (likely wrong pairing code): ${t.message}") }
             null
         }
     }

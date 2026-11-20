@@ -597,6 +597,11 @@ class SetupActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ permission screen (native)
 
+    @androidx.annotation.VisibleForTesting
+    internal fun showPermissionScreenForTest() {
+        showPermissionScreen()
+    }
+
     private fun showPermissionScreen() {
         permScreen = true
         cardViews.clear()

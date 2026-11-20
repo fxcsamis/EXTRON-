@@ -96,6 +96,23 @@ class AdvancedAccessRobolectricTest {
         assertTrue(rowTexts.any { it.contains("com.termux") && it.contains("10411") })
     }
 
+    @Test
+    fun setupActivity_placesAdvancedAccessCardAtVeryEnd() {
+        val controller = Robolectric.buildActivity(com.jarvis.assistant.ui.setup.SetupActivity::class.java).setup()
+        val activity = controller.get()
+        activity.showPermissionScreenForTest()
+        Robolectric.flushForegroundThreadScheduler()
+
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val allTexts = collectTextViews(root).map { it.text.toString() }
+        assertTrue("SetupActivity must render ADVANCED ACCESS card: $allTexts", allTexts.any { it == "ADVANCED ACCESS" })
+        assertTrue(
+            "SetupActivity must include exact description: $allTexts",
+            allTexts.any { it == "Optional: Advanced Android System Control through Wireless ADB Pairing and Shizuku." }
+        )
+        assertEquals("ADVANCED ACCESS", allTexts.lastOrNull { it == "ADVANCED ACCESS" || it == "TERMUX: LINK CHECK" })
+    }
+
     private fun collectTextViews(root: View): List<TextView> {
         val out = mutableListOf<TextView>()
         if (root is TextView) out.add(root)
