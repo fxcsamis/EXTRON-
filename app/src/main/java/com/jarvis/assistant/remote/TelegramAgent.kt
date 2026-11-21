@@ -62,7 +62,7 @@ object TelegramAgent {
 
     internal fun deferOfflineModeResume(remainingMs: Long) {
         if (remainingMs > 0L) {
-            deferredOfflineRemainingMs = remainingMs
+            deferredOfflineRemainingMs = maxOf(deferredOfflineRemainingMs, remainingMs)
         }
     }
 
@@ -346,19 +346,42 @@ object TelegramAgent {
         }
     }
 
+    internal fun isDirectLockPhoneTask(taskDescription: String): Boolean {
+        val norm = taskDescription.trim().lowercase(Locale.ROOT)
+        if (norm.isEmpty()) return false
+        if (norm.contains("unlock")) return false
+        if (Regex("\\b(and|then|after|tarpor|pore|call|open|send|search|message|sms|whatsapp|panic|play)\\b").containsMatchIn(norm)) {
+            return false
+        }
+        return Regex(
+            "(?:^|\\b)(?:lock_screen|lock\\s+(?:my\\s+|the\\s+)?(?:phone|screen|device|mobile)|" +
+                "(?:phone|screen|device|mobile)\\s+(?:lock(?:ed)?)(?:\\s+(?:koro|kora|kor|koren|korun|dao|din|de))?|" +
+                "locked\\s+(?:my\\s+|the\\s+)?(?:phone|screen|device|mobile)(?:\\s+(?:koro|kora|kor))?)(?:$|\\b)|" +
+                "(?:ফোন|স্ক্রিন)\\s*লক\\s*(?:করো|করুন|দাও)"
+        ).containsMatchIn(norm)
+    }
+
     internal fun isBackgroundCapableTask(app: Context, taskDescription: String): Boolean {
         val norm = taskDescription.lowercase(Locale.ROOT)
         val isFileToTelegram = norm.contains("send_file_to_telegram") ||
             Regex("\\.[a-z0-9]{2,5}\\b").containsMatchIn(norm) &&
             (norm.contains("file") || norm.contains("storage") || norm.contains("telegram") || norm.contains("send") || norm.contains("find") || norm.contains("dao"))
         if (isFileToTelegram) return true
-        if ((norm.contains("lock_screen") || norm.contains("lock the phone") || norm.contains("lock phone") || norm.contains("lock screen")) &&
+        if ((norm.contains("lock_screen") || isDirectLockPhoneTask(taskDescription)) &&
             com.jarvis.assistant.util.ScreenPowerController.isDeviceAdminActive(app)
         ) {
             return true
         }
         if ((norm.contains("panic_mode") || norm.contains("arm panic")) &&
             com.jarvis.assistant.panic.PanicPinStore.hasPin(app)
+        ) {
+            return true
+        }
+        val looksLikeCall = Regex("\\b(?:call_contact|call\\s+\\S+|(?:call|phone)\\s+(?:koro|kora|kor|dao|lagao))\\b").containsMatchIn(norm)
+        if (looksLikeCall &&
+            !com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.isDeviceLocked(app) &&
+            com.jarvis.assistant.util.ContactCaller.hasContactsPermission(app) &&
+            app.checkSelfPermission(android.Manifest.permission.CALL_PHONE) == android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
             return true
         }
@@ -372,15 +395,27 @@ object TelegramAgent {
         taskDescription: String,
         allowBackgroundWithoutA11y: Boolean = false
     ): String {
+        val wasOffline = OfflineMode.isOffline(app)
+        val remaining = if (wasOffline) (OfflineMode.until(app) - System.currentTimeMillis()).coerceAtLeast(0L) else 0L
+        if (wasOffline) {
+            OfflineMode.end(app)
+            deferOfflineModeResume(remaining)
+        }
         val state = JarvisConversationService.currentVoiceAppState()
         val a11yOk = JarvisAccessibilityService.instance != null ||
             (allowBackgroundWithoutA11y && isBackgroundCapableTask(app, taskDescription))
-        return when (TelegramRouter.routeTelegramRequest(
+        val action = TelegramRouter.routeTelegramRequest(
             state = state,
             senderAllowed = true,
             needsAgent = true,
             accessibilityEnabled = a11yOk
-        )) {
+        )
+        if (action == TelegramRouteAction.RUN_SILENT_AGENT && isDirectLockPhoneTask(taskDescription)) {
+            val res = com.jarvis.assistant.util.ScreenPowerController.lockNow(app)
+            val offlineNote = applyDeferredOfflineResumeIfAny(app)
+            return "${res.message}$offlineNote".trim()
+        }
+        val out = when (action) {
             TelegramRouteAction.RUN_SILENT_AGENT,
             TelegramRouteAction.QUEUE_WHILE_SILENT_BUSY -> enqueueSilentTask(app, taskDescription, chatId)
             TelegramRouteAction.REQUEST_ACCESSIBILITY -> TelegramBridge.requestAccessibilityBeforeTask(app, token, chatId, taskDescription)
@@ -389,10 +424,17 @@ object TelegramAgent {
             TelegramRouteAction.REJECT_UNALLOWED,
             TelegramRouteAction.IGNORE_DUPLICATE -> "Unable to route request right now."
         }
+        if (out != DEFERRED && action != TelegramRouteAction.REQUEST_ACCESSIBILITY) {
+            val offlineNote = applyDeferredOfflineResumeIfAny(app)
+            if (offlineNote.isNotEmpty() && !out.contains("Offline mode is back on until")) {
+                return "$out$offlineNote".trim()
+            }
+        }
+        return out
     }
 
     private fun noAgent(): String =
-        "ARKITAK Main LLM is unavailable (offline mode is ON or the Main LLM Gemini API key is not set in ARKITAK Settings). Chat LLM cannot take over Main LLM tasks. Use sh / task / chat, or configure Main LLM and try again."
+        "ARKITAK Main LLM Gemini API key is not set in ARKITAK Settings. Chat LLM cannot take over Main LLM tasks. Use sh / task / chat, or configure Main LLM and try again."
 
     /**
      * Queues or immediately starts a silent remote task in [VoiceAppState.SILENT_TASK] mode (queue cap = [MAX_SILENT_QUEUE]).
@@ -403,9 +445,19 @@ object TelegramAgent {
         chatId: String = TelegramRemote.chatId(app),
         thinking: TelegramBridge.Thinking? = TelegramBridge.currentThinking
     ): String {
-        if (OfflineMode.isOffline(app)) return noAgent()
+        val pausedHere = if (OfflineMode.isOffline(app)) {
+            val remaining = (OfflineMode.until(app) - System.currentTimeMillis()).coerceAtLeast(0L)
+            OfflineMode.end(app)
+            deferOfflineModeResume(remaining)
+            true
+        } else {
+            false
+        }
         val key = mainApiKeyProvider(app)
-        if (key.isEmpty()) return noAgent()
+        if (key.isEmpty()) {
+            val offlineNote = if (pausedHere) applyDeferredOfflineResumeIfAny(app) else ""
+            return noAgent() + offlineNote
+        }
 
         val id = "tg-${System.currentTimeMillis()}-${taskSeq.getAndIncrement()}"
         val item = QueuedSilentTask(id, task, chatId, thinking)
@@ -487,12 +539,11 @@ object TelegramAgent {
         }
     }
 
-    /** Sends [text] to the agent (silently by default; kept for callers like OfflineMode retry). */
+    /** Sends [text] to the agent (silently by default; executes immediately even if offline mode was enabled). */
     suspend fun runAgent(app: Context, text: String): String? {
-        if (OfflineMode.isOffline(app)) return null
         val key = mainApiKeyProvider(app)
         if (key.isEmpty()) return null
-        return routeDelegatedTask(app, TelegramRemote.token(app), TelegramRemote.chatId(app), text)
+        return routeDelegatedTask(app, TelegramRemote.token(app), TelegramRemote.chatId(app), text, allowBackgroundWithoutA11y = true)
     }
 
     // ------------------------------------------------------------------ terminal

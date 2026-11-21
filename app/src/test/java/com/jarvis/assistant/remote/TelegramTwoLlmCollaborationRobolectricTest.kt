@@ -391,4 +391,50 @@ class TelegramTwoLlmCollaborationRobolectricTest {
         assertEquals(VoicePermission.SENSITIVE_FILES, VoicePermissionPolicy.permissionForTool("send_file_to_telegram"))
         assertTrue(VoicePermissionPolicy.requiresChallengeResponse("send_file_to_telegram"))
     }
+
+    @Test
+    fun chatLlmHallucinatedDelegationMarker_isDetectedAndAutoRecoveredToArkitak() = runSuspendPumpingMainLooper {
+        assertTrue(ChatLlm.looksLikeHallucinatedDelegation("অবশ্যই কিং! আপনার ফোনটি লক করে দিচ্ছি।\n*(Delegating task to ARKITAK...)*"))
+        assertTrue(ChatLlm.looksLikeHallucinatedDelegation("*(Delegating task to ARKITAK...)*"))
+        assertFalse(ChatLlm.looksLikeHallucinatedDelegation("Hey King! Good morning."))
+
+        assertEquals(
+            "অবশ্যই কিং! আপনার ফোনটি লক করে দিচ্ছি।",
+            ChatLlm.sanitizeTelegramModelText("অবশ্যই কিং! আপনার ফোনটি লক করে দিচ্ছি।\n*(Delegating task to ARKITAK...)*")
+        )
+
+        OfflineMode.start(ctx, 20 * 60_000L)
+        val routedTasks = Collections.synchronizedList(mutableListOf<String>())
+        TelegramBridge.delegatedTaskRouter = { _, _, _, task ->
+            routedTasks += task
+            "ARKITAK executed: $task"
+        }
+        TelegramBridge.telegramChatResponder = { _, _, _ ->
+            ChatLlm.TelegramChatOutcome(
+                text = "অবশ্যই কিং! আবহাওয়া চেক করে দিচ্ছি।\n*(Delegating task to ARKITAK...)*",
+                delegatedTask = null,
+                error = null
+            )
+        }
+
+        val r1 = TelegramBridge.answer(ctx, botToken, chatId, "Today wether")
+        assertFalse("Must never leak literal *(Delegating task to ARKITAK...)*: $r1", r1.contains("Delegating task to ARKITAK", ignoreCase = true))
+        assertTrue("Recovered delegation must reach ARKITAK: $r1", r1.contains("ARKITAK executed: Today wether"))
+        assertEquals(listOf("Today wether"), routedTasks)
+
+        // Following up with plain "Yes" when Chat LLM hallucinates delegation resolves the preceding non-yes user turn.
+        val r2 = TelegramBridge.answer(ctx, botToken, chatId, "Yes")
+        assertFalse("Must never leak literal marker on Yes follow-up: $r2", r2.contains("Delegating task to ARKITAK", ignoreCase = true))
+        assertEquals(listOf("Today wether", "Today wether"), routedTasks)
+        assertTrue("OfflineMode should remain intact after task recovery completes", OfflineMode.isOffline(ctx))
+    }
+
+    @Test
+    fun banglishPhoneLockedKoro_isRecognizedAsDirectLockTask() {
+        assertEquals(MessageIntent.AGENT, TelegramMessageClassifier.classify("phone locked koro"))
+        assertEquals(MessageIntent.AGENT, TelegramMessageClassifier.classify("Amer abbu ka call koro"))
+        assertTrue(TelegramAgent.isDirectLockPhoneTask("phone locked koro"))
+        assertTrue(TelegramAgent.isDirectLockPhoneTask("phone lock koro"))
+        assertFalse(TelegramAgent.isDirectLockPhoneTask("unlock phone and call abbu"))
+    }
 }

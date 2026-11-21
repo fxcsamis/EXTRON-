@@ -113,13 +113,14 @@ class TelegramLiveDemoRobolectricTest {
         assertEquals("Hey King! Good to hear from you.", explicitChatReply)
         assertEquals(0, offlineChecks)
 
-        // Task message MUST run classify BEFORE offlineCheck.
+        // Task message MUST run classify BEFORE offlineCheck, pause OfflineMode, execute immediately, and restore OfflineMode.
         events.clear()
         val taskReply = TelegramBridge.answer(ctx, botToken, chatId, "play a song")
-        assertTrue(taskReply.contains("Offline mode is ON"))
-        assertTrue(taskReply.contains("Should I come online just for this task?"))
+        assertFalse("Must NOT refuse task due to Offline mode: $taskReply", taskReply.contains("Should I come online just for this task?"))
+        assertTrue(taskReply.startsWith("agent-ok"))
+        assertTrue("OfflineMode should automatically re-arm after synchronous task", OfflineMode.isOffline(ctx))
         assertEquals(1, offlineChecks)
-        assertEquals(listOf("classify:play a song", "offlineCheck"), events)
+        assertEquals(listOf("classify:play a song", "offlineCheck", "agentRoute:play a song"), events)
     }
 
     @Test
@@ -217,21 +218,14 @@ class TelegramLiveDemoRobolectricTest {
         assertEquals("Hi King! How's your day going?", transcript[1].second.text)
         assertEquals("Anytime, King!", transcript[2].second.text)
 
-        // Task messages #4 and #5 MUST go through the Offline Mode gate
-        assertTrue(transcript[3].second.text.contains("Offline mode is ON until"))
-        assertTrue(transcript[3].second.text.contains("play a song"))
-        assertTrue(transcript[3].second.text.contains("Should I come online just for this task?"))
-
-        assertTrue(transcript[4].second.text.contains("Offline mode is ON until"))
-        assertTrue(transcript[4].second.text.contains("turn on panic mode for 10 minutes"))
-        assertTrue(transcript[4].second.text.contains("Should I come online just for this task?"))
-
-        // Bonus check: replying "Yes" to the deferred offline prompt MUST NOT emit "\u0000agent-deferred"
-        TelegramBridge.agentRunnerOnResume = { _, _ -> TelegramAgent.DEFERRED }
-        val yesReply = injectAndAwait("Yes")
-        println("[PART_D_OFFLINE_RESUME] user=\"Yes\" -> bot=\"${yesReply.text}\"")
-        assertFalse("Must NEVER emit agent-deferred sentinel", yesReply.text.contains("agent-deferred"))
-        assertFalse("Must NEVER contain NUL byte", yesReply.text.contains("\u0000"))
+        // Task messages #4 and #5 MUST NOT ask 'Should I come online?' — they pause OfflineMode and proceed immediately to ARKITAK
+        for (idx in 3..4) {
+            val txt = transcript[idx].second.text
+            assertFalse("Must NEVER delay task with come-online prompt: $txt", txt.contains("Should I come online just for this task?"))
+            assertFalse("Must NEVER say Offline mode is ON refusal: $txt", txt.contains("Offline mode is ON until"))
+            assertEquals("Expected immediate Accessibility preflight prompt when offline & a11y off", TelegramBridge.A11Y_PROMPT_TEXT, txt)
+            assertTrue(transcript[idx].second.hasYesNoMarkup)
+        }
     }
 
     @Test
@@ -360,13 +354,13 @@ class TelegramLiveDemoRobolectricTest {
     }
 
     @Test
-    fun deferredOfflineTaskKeepsOfflineModeOffUntilSilentTaskOutcomeThenRearms() = runSuspendPumpingMainLooper {
+    fun offlineTaskImmediatelyPausesOfflineMode_keepsItOffUntilSilentTaskOutcomeThenRearms() = runSuspendPumpingMainLooper {
         ChatLlm.saveMode(ctx, "auto", "", "", "")
         OfflineMode.start(ctx, 30 * 60_000L)
         assertTrue(OfflineMode.isOffline(ctx))
 
         val sent = Collections.synchronizedList(mutableListOf<RecordedReply>())
-        var completionLatch = CountDownLatch(1)
+        val completionLatch = CountDownLatch(1)
         TelegramBridge.testTransport = object : TelegramBridge.TestTransport {
             override fun send(chatId: String, text: String, hasYesNoMarkup: Boolean): Long {
                 if (text != "Thinking 💭") {
@@ -382,22 +376,17 @@ class TelegramLiveDemoRobolectricTest {
         }
         TelegramAgent.attach(ctx)
         TelegramAgent.mainApiKeyProvider = { "test-main-key" }
-        TelegramBridge.agentRunnerOnResume = { app, task ->
-            TelegramAgent.enqueueSilentTask(app, task, chatId, thinking = null)
+        TelegramBridge.delegatedTaskRouter = { app, _, cid, task ->
+            TelegramAgent.enqueueSilentTask(app, task, cid, thinking = null)
         }
 
         try {
-            // Step 1: Task arrives while offline -> prompts owner
-            val prompt = TelegramBridge.answer(ctx, botToken, chatId, "open youtube")
-            assertTrue(prompt.contains("Offline mode is ON until"))
+            // Step 1: Task arrives while offline -> immediately pauses OfflineMode and starts silent task (DEFERRED)
+            val res = TelegramBridge.answer(ctx, botToken, chatId, "open youtube")
+            assertEquals(TelegramAgent.DEFERRED, res)
+            assertFalse("OfflineMode must be paused while silent task is running", OfflineMode.isOffline(ctx))
 
-            // Step 2: Owner replies Yes -> returns DEFERRED and OfflineMode MUST remain OFF while silent task executes
-            val yesRes = TelegramBridge.answer(ctx, botToken, chatId, "Yes")
-            assertEquals(TelegramAgent.DEFERRED, yesRes)
-            assertFalse("OfflineMode must stay OFF while deferred silent task is running", OfflineMode.isOffline(ctx))
-
-            // Step 3: Silent task finishes -> OfflineMode is automatically re-armed and final reply contains resume notice
-            completionLatch = CountDownLatch(1)
+            // Step 2: Silent task finishes -> OfflineMode is automatically re-armed and final reply contains resume notice
             com.jarvis.assistant.background.JarvisConversationService.silentTaskOutcomeListener?.invoke(
                 RemoteTaskOutcome(success = true, steps = 1, whatChanged = "Opened YouTube", errors = "", rawText = "Opened YouTube.")
             )

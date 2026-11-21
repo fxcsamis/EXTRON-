@@ -227,7 +227,12 @@ object UnlockEngine {
         blockMessage("phone")?.let { return Result(false, it) }
 
         ScreenPowerController.wakeScreen(app)
-        delay(700)
+        val pm = app.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        for (i in 0 until 15) {
+            if (pm?.isInteractive == true) break
+            delay(100)
+        }
+        delay(350)
         swipeUp(svc)
         var entry: Entry? = null
         for (i in 0 until 12) {
@@ -243,9 +248,13 @@ object UnlockEngine {
         val secret = SecretVault.phoneChars(app)
         val problem = if (secret == null) "No phone password is saved." else try { enterSecret(svc, found, secret) } finally { secret.fill('\u0000') }
         if (problem != null) return Result(false, "$problem Nothing was submitted.")
-        for (i in 0 until 10) {
+        for (i in 0 until 12) {
             delay(300)
-            if (!km.isKeyguardLocked) { noteSuccess("phone"); return Result(true, "The phone is unlocked.") }
+            if (!km.isKeyguardLocked) {
+                delay(350)
+                noteSuccess("phone")
+                return Result(true, "The phone is unlocked.")
+            }
         }
         noteFailure("phone")
         return Result(false, "I typed the saved password but the phone is still locked. The saved password may be wrong. Ask the user to check it in the Vault.")

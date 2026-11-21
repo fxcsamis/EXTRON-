@@ -125,7 +125,7 @@ object TelegramBridge {
     private val DEFAULT_CHAT_RESPONDER: suspend (Context, String, List<Pair<String, String>>) -> ChatLlm.Reply =
         { app, sys, turns -> ChatLlm.chat(app, sys, turns, json = false) }
     private val DEFAULT_DELEGATED_ROUTER: suspend (Context, String, String, String) -> String =
-        { app, token, chatId, task -> TelegramAgent.routeDelegatedTask(app, token, chatId, task) }
+        { app, token, chatId, task -> TelegramAgent.routeDelegatedTask(app, token, chatId, task, allowBackgroundWithoutA11y = true) }
 
     @Volatile internal var intentClassifier: (String) -> MessageIntent = TelegramMessageClassifier::classify
     @Volatile internal var offlineModeChecker: (Context) -> Boolean = OfflineMode::isOffline
@@ -166,13 +166,17 @@ object TelegramBridge {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .callTimeout(60, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
     private val sendHttp by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
-            .callTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
     private val uploadHttp by lazy {
@@ -405,11 +409,16 @@ object TelegramBridge {
         val msg = update.optJSONObject("message")
         val chatId = msg?.optJSONObject("chat")?.optLong("id")?.toString().orEmpty()
         val text = msg?.optString("text").orEmpty().trim()
+        val cmd = normalizeCommand(text)
         val pendingYesNo = hasPendingConfirmation(chatId) && SensitiveRemoteToolPolicy.parseDecision(text) != null
         val pendingPanic = com.jarvis.assistant.panic.PanicController.hasPendingTelegramPanicPrompt(chatId) ||
             com.jarvis.assistant.panic.PanicPolicy.isPanicArmCommand(text) ||
             com.jarvis.assistant.panic.PanicPolicy.extractStandaloneSetPinCandidate(text) != null
-        if (pendingYesNo || pendingPanic || TelegramAgent.isInstant(normalizeCommand(text))) {
+        val isPlainChat = cmd.isNotEmpty() &&
+            !cmd.startsWith("agent ") && !cmd.startsWith("do ") && !cmd.startsWith("ark ") &&
+            !cmd.startsWith("sh ") && !cmd.startsWith("sh! ") && !cmd.startsWith("task ") &&
+            intentClassifier(cmd) == MessageIntent.CHAT
+        if (pendingYesNo || pendingPanic || TelegramAgent.isInstant(cmd) || isPlainChat) {
             scope.launch { runHandler(app, update) }
         } else {
             ensureWorker(app)
@@ -493,17 +502,59 @@ object TelegramBridge {
             return
         }
 
-        val id = sendPlaceholder(token, chatId)
-        val thinking = if (id != 0L) Thinking(id) else null
-        if (thinking != null) startThinkingAnimation(token, chatId, thinking)
-        currentThinking = thinking
-        val answer = try {
-            answer(app, token, chatId, command)
-        } finally {
-            currentThinking = null
+        val expectImmediatePlaceholder = intentClassifier(command) == MessageIntent.AGENT ||
+            command.startsWith("agent ") || command.startsWith("do ") || command.startsWith("ark ") ||
+            command.startsWith("task ") || command.startsWith("sh ") || command.startsWith("sh! ")
+
+        val thinkingMutex = kotlinx.coroutines.sync.Mutex()
+        var lazyPlaceholder: Thinking? = null
+        var placeholderJob: Job? = null
+
+        val answerText = if (expectImmediatePlaceholder) {
+            val id = sendPlaceholder(token, chatId)
+            val th = if (id != 0L) Thinking(id).also { startThinkingAnimation(token, chatId, it) } else null
+            lazyPlaceholder = th
+            currentThinking = th
+            try {
+                answer(app, token, chatId, command)
+            } finally {
+                currentThinking = null
+            }
+        } else {
+            if (testTransport == null && token.isNotBlank() && chatId.isNotBlank()) {
+                scope.launch { sendChatAction(token, chatId) }
+            }
+            placeholderJob = scope.launch {
+                delay(1_200L)
+                thinkingMutex.lock()
+                try {
+                    if (!isActive) return@launch
+                    val id = sendPlaceholder(token, chatId)
+                    if (id != 0L) {
+                        val th = Thinking(id)
+                        lazyPlaceholder = th
+                        currentThinking = th
+                        startThinkingAnimation(token, chatId, th)
+                    }
+                } finally {
+                    thinkingMutex.unlock()
+                }
+            }
+            try {
+                answer(app, token, chatId, command)
+            } finally {
+                placeholderJob.cancel()
+                thinkingMutex.lock()
+                val th = lazyPlaceholder
+                thinkingMutex.unlock()
+                if (currentThinking === th) {
+                    currentThinking = null
+                }
+            }
         }
 
-        if (answer == TelegramAgent.DEFERRED) {
+        val thinking = lazyPlaceholder
+        if (answerText == TelegramAgent.DEFERRED) {
             if (thinking == null || !thinking.handedOver) {
                 thinking?.animation?.cancel()
                 if (thinking != null) replaceWithAnswer(token, chatId, thinking.messageId, "Working on it. The answer will come here.")
@@ -513,10 +564,10 @@ object TelegramBridge {
         }
         if (thinking != null) {
             thinking.animation?.cancel()
-            val r = replaceWithAnswer(token, chatId, thinking.messageId, answer)
+            val r = replaceWithAnswer(token, chatId, thinking.messageId, answerText)
             if (!r.ok) { lastSendError = TelegramRouter.redactBotToken(r.error); Log.w(TAG, "reply NOT delivered: $lastSendError") }
         } else {
-            reply(app, token, chatId, answer)
+            reply(app, token, chatId, answerText)
         }
     }
 
@@ -533,11 +584,11 @@ object TelegramBridge {
         val data = cb.optString("data")
 
         if (savedChat.isBlank() || chatId != savedChat.trim()) {
-            if (cbId.isNotBlank() && token.isNotBlank()) answerCallbackQuery(token, cbId, "Unlinked chat.")
+            if (cbId.isNotBlank() && token.isNotBlank()) scope.launch { answerCallbackQuery(token, cbId, "Unlinked chat.") }
             return
         }
         handled++
-        if (cbId.isNotBlank() && token.isNotBlank()) answerCallbackQuery(token, cbId, "Got it")
+        if (cbId.isNotBlank() && token.isNotBlank()) scope.launch { answerCallbackQuery(token, cbId, "Got it") }
 
         when {
             data == "a11y:yes" -> {
@@ -812,11 +863,23 @@ object TelegramBridge {
             return chatAnswer(app, token, chatId, command)
         }
 
-        // 4. Only real phone/agent tasks enter the Offline Mode gate, Accessibility preflight, or VOICE_ACTIVE queue.
-        if (offlineModeChecker(app)) {
-            return offlineReply(app, token, chatId, command)
+        // 4. Execute real phone/agent tasks immediately even if Offline Mode is ON (pause Offline Mode briefly and re-arm afterwards).
+        val wasOffline = offlineModeChecker(app)
+        val remaining = if (wasOffline) (OfflineMode.until(app) - System.currentTimeMillis()).coerceAtLeast(0L) else 0L
+        if (wasOffline) {
+            OfflineMode.end(app)
+            if (remaining > 0L) {
+                TelegramAgent.deferOfflineModeResume(remaining)
+            }
         }
-        return delegatedTaskRouter(app, token, chatId, command)
+        val out = delegatedTaskRouter(app, token, chatId, command)
+        if (wasOffline && out != TelegramAgent.DEFERRED) {
+            val resumeNote = TelegramAgent.applyDeferredOfflineResumeIfAny(app)
+            if (resumeNote.isNotEmpty() && !out.contains("Offline mode is back on until")) {
+                return "$out$resumeNote".trim()
+            }
+        }
+        return out
     }
 
     private suspend fun tryResolvePendingOfflineReply(
@@ -887,9 +950,6 @@ object TelegramBridge {
      * ARKITAK handles the task — even waking briefly from Offline Mode and re-arming afterwards when finished.
      */
     internal suspend fun chatAnswer(app: Context, token: String, chatId: String, command: String): String {
-        if (testTransport == null) {
-            scope.launch { sendChatAction(token, chatId) }
-        }
         detectChatThinkingPhase(command)?.let { p ->
             updateThinkingPhase(p)
         }
@@ -912,22 +972,47 @@ object TelegramBridge {
 
         val delegatedTask = outcome.delegatedTask?.trim()?.takeIf { it.isNotEmpty() }
         if (delegatedTask != null) {
-            val recordedModelTurn = outcome.text?.takeIf { it.isNotBlank() }
-                ?: "Delegated task to ARKITAK: ${delegatedTask.take(140)}"
+            val cleanPreface = ChatLlm.sanitizeTelegramModelText(outcome.text).takeIf { it.isNotBlank() }
+            val recordedModelTurn = cleanPreface ?: "Delegated task to ARKITAK: ${delegatedTask.take(140)}"
             synchronized(history) { history.add("model" to recordedModelTurn) }
-            return executeChatDelegatedTask(app, token, chatId, delegatedTask, outcome.text)
+            return executeChatDelegatedTask(app, token, chatId, delegatedTask, cleanPreface)
+        }
+
+        if (ChatLlm.looksLikeHallucinatedDelegation(outcome.text)) {
+            val recoveredTask = recoverTaskFromHallucinatedDelegation(command, turns)
+            val cleanPreface = ChatLlm.sanitizeTelegramModelText(outcome.text).takeIf { it.isNotBlank() }
+            synchronized(history) { history.add("model" to "Delegated task to ARKITAK: ${recoveredTask.take(140)}") }
+            return executeChatDelegatedTask(app, token, chatId, recoveredTask, cleanPreface)
         }
 
         val text = outcome.text
         return if (!text.isNullOrBlank()) {
-            synchronized(history) { history.add("model" to text) }
-            TelegramRouter.redactBotToken(text)
+            val sanitized = ChatLlm.sanitizeTelegramModelText(text).ifBlank { text.trim() }
+            synchronized(history) { history.add("model" to sanitized) }
+            TelegramRouter.redactBotToken(sanitized)
         } else {
             synchronized(history) { if (history.isNotEmpty() && history.last().first == "user") history.removeAt(history.size - 1) }
             val err = outcome.error ?: "unknown problem"
             if (err == ChatLlm.UNCONFIGURED_MESSAGE) ChatLlm.UNCONFIGURED_MESSAGE
             else "Could not get an AI answer: ${TelegramRouter.redactBotToken(err)}"
         }
+    }
+
+    internal fun recoverTaskFromHallucinatedDelegation(
+        command: String,
+        turns: List<Pair<String, String>>
+    ): String {
+        if (!SensitiveRemoteToolPolicy.isExplicitYes(command)) return command
+        for (i in turns.size - 2 downTo 0) {
+            val (role, msg) = turns[i]
+            if (role == "user") {
+                val trimmed = msg.trim()
+                if (trimmed.isNotEmpty() && !SensitiveRemoteToolPolicy.isExplicitYes(trimmed)) {
+                    return trimmed
+                }
+            }
+        }
+        return command
     }
 
     private suspend fun executeChatDelegatedTask(
@@ -1079,7 +1164,8 @@ object TelegramBridge {
         return JSONObject().put("inline_keyboard", JSONArray().put(row)).toString()
     }
 
-    private suspend fun answerCallbackQuery(token: String, callbackQueryId: String, text: String = "") =
+    private suspend fun answerCallbackQuery(token: String, callbackQueryId: String, text: String = "") {
+        if (testTransport != null) return
         withContext(Dispatchers.IO) {
             try {
                 val body = FormBody.Builder()
@@ -1090,6 +1176,7 @@ object TelegramBridge {
             } catch (_: Exception) {
             }
         }
+    }
 
     // ------------------------------------------------------------------ "Thinking" placeholder
 
@@ -1460,26 +1547,34 @@ object TelegramBridge {
         val a11yOn = JarvisAccessibilityService.instance != null
         val deviceAdminOn = try { com.jarvis.assistant.util.ScreenPowerController.isDeviceAdminActive(app) } catch (_: Exception) { false }
         val allFilesOn = try { com.jarvis.assistant.util.PhoneAccess.allFilesGranted(app) } catch (_: Exception) { false }
-        val phonePinSaved = try { com.jarvis.assistant.security.SecretVault.hasPhone(app) } catch (_: Exception) { false }
+        val lockSnap = try {
+            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.inspect(app)
+        } catch (_: Exception) {
+            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.DeviceLockSnapshot(false, false, a11yOn)
+        }
 
         return "You are ARKITAK's Chat LLM on Telegram, collaborating as a team with ARKITAK (the phone-control agent). " +
-            "Address the owner respectfully as King and reply naturally in the owner's language (if the user writes Bangla or Banglish, reply in natural Bengali script; if English, reply in English). " +
-            "NEVER tell King 'I cannot perform phone tasks, send /help'. For casual chat/greetings/general Q&A, reply directly here without waking the phone. " +
-            "Whenever King wants a real action performed on the phone, call the `delegate_to_arkitak(task_description)` tool so ARKITAK executes it (even waking briefly from Offline Mode and returning to Offline Mode automatically if needed).\n\n" +
+            "Address the owner respectfully as King and reply fast, concisely, and naturally in the owner's language (if the user writes Bangla or Banglish, reply in natural Bengali script; if English, reply in English). " +
+            "NEVER tell King 'I cannot perform phone tasks, send /help' and NEVER refuse a task due to Offline Mode or closed app state — you are live 24/7 over Telegram, and ARKITAK automatically wakes to complete any delegated task even when Offline Mode is ON, the app UI is closed, or the phone screen is locked. " +
+            "For casual chat/greetings/general Q&A, reply directly and quickly here without waking ARKITAK. " +
+            "Whenever King wants a real action performed on the phone OR real-time internet information (like today's weather, live news, scores), IMMEDIATELY invoke the `delegate_to_arkitak(task_description)` tool. " +
+            "CRITICAL TOOL RULE: NEVER output literal placeholder text like '*(Delegating task to ARKITAK...)*' — actually invoke the `delegate_to_arkitak` function tool!\n\n" +
             "LIVE PHONE STATUS (never expose internal secrets):\n" +
+            "- Remote Execution: ALWAYS READY\n" +
+            "- Offline Mode: ${if (offlineOn) "ON" else "OFF"} (ARKITAK wakes/pauses it automatically for Telegram tasks)\n" +
+            "- Device Lock Screen State: ${if (lockSnap.isLocked) "LOCKED" else "UNLOCKED"}\n" +
+            "- Phone Lock PIN saved in ARKITAK Vault: ${if (lockSnap.hasSavedPhonePin) "YES" else "NO"}\n" +
             "- Panic Mode armed: ${if (panicArmed) "YES" else "NO"}\n" +
             "- Panic PIN configured in app: ${if (panicPinSet) "YES" else "NO"}\n" +
-            "- Offline Mode: ${if (offlineOn) "ON" else "OFF"}\n" +
             "- Accessibility Service (screen control/unlock): ${if (a11yOn) "ON" else "OFF"}\n" +
             "- Device Admin (background screen lock): ${if (deviceAdminOn) "ON" else "OFF"}\n" +
-            "- Shared Storage (All Files access): ${if (allFilesOn) "YES" else "NO"}\n" +
-            "- Phone Lock PIN saved in ARKITAK Vault: ${if (phonePinSaved) "YES" else "NO"}\n\n" +
+            "- Shared Storage (All Files access): ${if (allFilesOn) "YES" else "NO"}\n\n" +
             "COLLABORATION RULES:\n" +
             "1. PANIC / EMERGENCY MODE: Before delegating Panic Mode activation, make sure two details are clear: (a) duration (specific minutes/hours OR permanent until manually disarmed), and (b) PIN readiness (check `Panic PIN configured in app` above). " +
             "If `Panic PIN configured in app` is NO, ask the owner to reply with `set pin <4-12 digits>` (saved securely without logging/echoing) before arming. " +
-            "If duration is missing, ask clearly whether they want timed duration or permanent, plus whether to use the existing PIN. Once details are settled and PIN is YES, call `delegate_to_arkitak` (for example: 'Arm Panic Mode for 30 minutes using panic_mode tool' or 'Arm Panic Mode permanently until disarmed using panic_mode tool'). Never include any PIN digits in task_description.\n" +
-            "2. REMOTE FILE RETRIEVAL (e.g., 'FRS.html', 'OLIVIA--main.zip', documents, PDFs, photos): Immediately call `delegate_to_arkitak` telling ARKITAK to find the file using `send_file_to_telegram` in the background without unlocking the screen first. Pass any requested `target_chat` (like `@username`) and `delay_seconds` (like `10` for '10s por') clearly in task_description.\n" +
-            "3. APPS, SETTINGS, LOCKING, CALLS, MEDIA: Call `delegate_to_arkitak` with a clear self-contained task description.\n" +
+            "If duration is missing, ask clearly whether they want timed duration or permanent, plus whether to use the existing PIN. Once details are settled and PIN is YES, invoke `delegate_to_arkitak` (for example: 'Arm Panic Mode for 30 minutes using panic_mode tool'). Never include any PIN digits in task_description.\n" +
+            "2. REMOTE FILE RETRIEVAL (e.g., 'FRS.html', 'OLIVIA--main.zip', documents, PDFs, photos): Immediately invoke `delegate_to_arkitak` telling ARKITAK to find the file using `send_file_to_telegram` in the background without unlocking the screen first. Pass any requested `target_chat` (like `@username`) and `delay_seconds` clearly in task_description.\n" +
+            "3. APPS, SETTINGS, LOCKING, CALLS, WEB SEARCH / WEATHER: Immediately invoke `delegate_to_arkitak` with a clear self-contained task description. If the phone is LOCKED, ARKITAK keeps background-safe actions locked and automatically unlocks with the saved Vault PIN for actions requiring the screen/dialer.\n" +
             "4. HONESTY: Never claim an action or file transfer already happened before `delegate_to_arkitak` is invoked."
     }
 }

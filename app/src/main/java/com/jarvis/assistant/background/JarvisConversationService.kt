@@ -294,7 +294,25 @@ class JarvisConversationService : Service() {
                 .setAction(ACTION_REMOTE_SILENT_TASK)
                 .putExtra(EXTRA_REMOTE_TASK_ID, taskId)
                 .putExtra(EXTRA_REMOTE_TEXT, text)
-            androidx.core.content.ContextCompat.startForegroundService(ctx.applicationContext, i)
+            try {
+                androidx.core.content.ContextCompat.startForegroundService(ctx.applicationContext, i)
+            } catch (e: Exception) {
+                Log.w("JarvisService", "startForegroundService fallback for silent task $taskId: ${e.message}")
+                try {
+                    ctx.applicationContext.startService(i)
+                } catch (e2: Exception) {
+                    clearSilentTaskState()
+                    silentTaskOutcomeListener?.invoke(
+                        com.jarvis.assistant.remote.RemoteTaskOutcome(
+                            success = false,
+                            steps = 0,
+                            whatChanged = "",
+                            errors = e2.message ?: "Android blocked background service start.",
+                            rawText = "Could not start ARKITAK background service: ${e2.message ?: e2.javaClass.simpleName}"
+                        )
+                    )
+                }
+            }
         }
 
         internal fun clearSilentTaskState() {
@@ -2459,7 +2477,8 @@ class JarvisConversationService : Service() {
 
                         // Wait for owner Telegram confirmation OUTSIDE the tool execution timeout so 60s confirmations never abort early.
                         val isTelegramTask = _isSilentTask.value || activeVoiceTelegramTaskId != null
-                        if (isTelegramTask && com.jarvis.assistant.remote.SensitiveRemoteToolPolicy.isSensitive(name)) {
+                        val skipExplicitUnlockConfirm = _isSilentTask.value && name == "unlock_phone"
+                        if (isTelegramTask && !skipExplicitUnlockConfirm && com.jarvis.assistant.remote.SensitiveRemoteToolPolicy.isSensitive(name)) {
                             val taskKey = if (_isSilentTask.value) activeSilentTaskId else activeVoiceTelegramTaskId.orEmpty()
                             val approvalKey = "$taskKey:$name"
                             if (!approvedTelegramSensitiveTools.contains(approvalKey)) {
@@ -2477,6 +2496,38 @@ class JarvisConversationService : Service() {
                                     return@withLock
                                 }
                                 approvedTelegramSensitiveTools.add(approvalKey)
+                            }
+                        }
+
+                        // Lock-aware execution: keep lock-safe tools locked, and auto-unlock before tools that need an unlocked phone.
+                        val lockRequired = isTelegramTask &&
+                            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.requiresUnlockedPhone(name) &&
+                            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.isDeviceLocked(applicationContext)
+                        if (lockRequired) {
+                            if (_isSilentTask.value) {
+                                com.jarvis.assistant.remote.TelegramBridge.updateThinkingPhase(
+                                    com.jarvis.assistant.remote.TelegramBridge.ThinkingPhase.PROCESSING,
+                                    "Unlocking phone"
+                                )
+                            }
+                            val unlockRes = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+                                com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy
+                                    .ensureUnlockedForToolIfNeeded(applicationContext, name)
+                            }
+                            if (unlockRes == null || !unlockRes.ok) {
+                                val errMsg = unlockRes?.message
+                                    ?: "Phone is locked and automatic unlock timed out for '$name'."
+                                if (_isSilentTask.value) silentTaskErrors.add(errMsg)
+                                liveWebSocket?.sendToolResponse(callId, name, JSONObject().apply {
+                                    put("success", false)
+                                    put("locked", true)
+                                    put("needs_unlock", true)
+                                    put("message", errMsg)
+                                })
+                                return@withLock
+                            }
+                            if (_isSilentTask.value) {
+                                silentTaskActions.add("unlock_phone (auto)")
                             }
                         }
 
@@ -5171,10 +5222,19 @@ class JarvisConversationService : Service() {
         SilentTaskPolicy.isSilentTaskActive = true
         _isSilentTask.value = true
 
-        val note = "[SILENT REMOTE TASK] The owner sent this via Telegram while the phone is asleep/away. " +
+        val lockSnap = try {
+            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.inspect(this)
+        } catch (_: Exception) {
+            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.DeviceLockSnapshot(false, false, false)
+        }
+        val note = "[SILENT REMOTE TASK] The owner sent this via Telegram while offline/away/app-closed. " +
+            "Device lock state: ${if (lockSnap.isLocked) "LOCKED" else "UNLOCKED"} | " +
+            "Phone Vault PIN saved: ${if (lockSnap.hasSavedPhonePin) "YES" else "NO"} | " +
+            "Accessibility: ${if (lockSnap.accessibilityReady) "ON" else "OFF"}. " +
             "Execute this task silently using your tools without talking aloud or making UI distractions. " +
-            "PREFER background-capable tools FIRST without unlocking the screen (for example `send_file_to_telegram` to search shared storage and send a file to Telegram, `file_manager`, `panic_mode`, `lock_screen`, `device_status`). " +
-            "Only if a background search cannot locate/complete the target and UI interaction is required while the phone is locked, call `unlock_phone()` first and then use screen UI tools. " +
+            "LOCK-AWARE RULES: " +
+            "(1) Tasks that work while LOCKED (`lock_screen`, `send_file_to_telegram`, `file_manager`, `panic_mode`, `device_status`, `send_sms`, `set_alarm`, `set_timer`, `public_api` live web lookups) MUST run directly WITHOUT unlocking the screen. " +
+            "(2) Tasks that require an UNLOCKED phone (`call_contact`, `whatsapp_call`, `open_app`, `open_website`, `search_in_chrome`, `click_ui_element`, `type_text`) auto-unlock using the saved Vault PIN when the screen is locked (or call `unlock_phone()` first if screen inspection shows the lockscreen), then complete the action immediately. " +
             "When finished (or blocked), reply in 1-3 short text sentences stating honestly what was completed and any errors. " +
             "Task: $text"
         silentTaskWatchdogJob?.cancel()

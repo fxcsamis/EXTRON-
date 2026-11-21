@@ -122,15 +122,17 @@ object TelegramMessageClassifier {
             "send\\s+\\S+\\s+(?:a\\s+)?(?:message|sms|text)|" +
             "turn\\s+(?:on|off)\\s+\\S+|" +
             "(?:read|check|show|list|inspect|open)\\s+(?:my\\s+)?(?:unread|notifications?|messages?|sms|texts?|calls?|call\\s+log|missed\\s+calls?|battery|screen|files?)|" +
-            "locked\\s+(?:my\\s+)?phone|lock\\s+(?:my\\s+)?(?:phone|screen|device)|(?:phone|screen)\\s+lock|" +
+            "(?:lock(?:ed)?|unlock(?:ed)?)\\s+(?:my\\s+)?(?:phone|screen|device|mobile)|(?:phone|screen|device|mobile)\\s+(?:lock(?:ed)?|unlock(?:ed)?)|" +
             "whatsapp\\s+(?:message|call|msg))\\b"
     )
 
     private val BANGLISH_OR_BANGLA_ACTION = Regex(
-        "(?:\\b(?:kholo|chalao|pathao|barao|komao|screenshot\\s+nao|call\\s+koro|msg\\s+koro|message\\s+koro|sms\\s+koro|whatsapp\\s+koro|" +
-            "wifi\\s+(?:on|off)|bluetooth\\s+(?:on|off)|torch\\s+(?:on|off)|hotspot\\s+(?:on|off)|" +
-            "(?:open|close|start|stop|lock|unlock|chalu|bondho|bandho|band|search|download|install|uninstall)\\s+(?:koro|kora|kor|koren|korun|dao|din|de|nao|nin))\\b|" +
-            "খোলো|খুলো|চালাও|পাঠাও|কল\\s*করো|মেসেজ\\s*পাঠাও|স্ক্রিনশট|টর্চ|ওয়াইফাই|ব্লুটুথ|অ্যালার্ম|বাড়াও|কমাও|বন্ধ\\s*করো|চালু\\s*করো|ছবি\\s*তোলো)"
+        "(?:\\b(?:kholo|chalao|pathao|barao|komao|screenshot\\s+nao|" +
+            "(?:call|phone)\\s+(?:koro|kora|kor|koren|korun|dao|din|de|lagao|lagan)|" +
+            "(?:msg|message|sms|whatsapp)\\s+(?:koro|kora|kor|dao|pathao)|" +
+            "(?:wifi|bluetooth|torch|flashlight|hotspot|data|gps|location|dnd)\\s+(?:on|off)|" +
+            "(?:open|close|start|stop|lock|locked|unlock|unlocked|chalu|bondho|bandho|band|search|download|install|uninstall|mute|unmute|restart|reboot)\\s+(?:koro|kora|kor|koren|korun|dao|din|de|nao|nin))\\b|" +
+            "খোলো|খুলো|চালাও|পাঠাও|কল\\s*করো|কল\\s*দাও|ফোন\\s*(?:করো|লক\\s*করো)|লক\\s*করো|আনলক\\s*করো|মেসেজ\\s*পাঠাও|স্ক্রিনশট|টর্চ|ওয়াইফাই|ব্লুটুথ|অ্যালার্ম|বাড়াও|কমাও|বন্ধ\\s*করো|চালু\\s*করো|ছবি\\s*তোলো)"
     )
 
     fun classify(rawText: String): MessageIntent {

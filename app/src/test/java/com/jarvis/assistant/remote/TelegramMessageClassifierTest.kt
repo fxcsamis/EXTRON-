@@ -39,7 +39,14 @@ class TelegramMessageClassifierTest {
             "take a photo" to MessageIntent.AGENT,
             "read my unread notifications" to MessageIntent.AGENT,
             "youtube kholo" to MessageIntent.AGENT,
-            "can you send a message to Mom saying I arrived" to MessageIntent.AGENT
+            "can you send a message to Mom saying I arrived" to MessageIntent.AGENT,
+            "phone locked koro" to MessageIntent.AGENT,
+            "phone lock koro" to MessageIntent.AGENT,
+            "screen locked koro" to MessageIntent.AGENT,
+            "Amer abbu ka call koro" to MessageIntent.AGENT,
+            "abbu ke call dao" to MessageIntent.AGENT,
+            "call lagao abbu ke" to MessageIntent.AGENT,
+            "ফোন লক করো" to MessageIntent.AGENT
         )
 
         for ((message, expected) in cases) {

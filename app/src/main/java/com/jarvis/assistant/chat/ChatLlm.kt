@@ -45,8 +45,9 @@ object ChatLlm {
     private const val K_MODEL = "model"
     private const val K_BASE = "base_url"
     private const val K_LAST_OK = "last_ok"
+    private const val K_LAST_MODEL = "last_good_model"
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
-    private val GEMINI_MODELS = listOf("gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-lite-latest", "gemini-2.0-flash")
+    private val GEMINI_MODELS = listOf("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.0-flash")
 
     private class Preset(val name: String, val baseUrl: String, val models: List<String>)
     private val GROQ = Preset("Groq", "https://api.groq.com/openai/v1", listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant"))
@@ -88,9 +89,11 @@ object ChatLlm {
 
     private val http by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(40, TimeUnit.SECONDS)
-            .callTimeout(50, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -241,13 +244,22 @@ object ChatLlm {
                 var firstFail: TelegramChatOutcome? = null
                 for (pl in list) {
                     if (pl.key.isBlank()) continue
+                    val suffix = pl.key.takeLast(6)
+                    if (lastGood[suffix] == null) {
+                        val persisted = try { prefs(ctx).getString("${K_LAST_MODEL}_$suffix", null) } catch (_: Exception) { null }
+                        if (!persisted.isNullOrBlank()) lastGood[suffix] = persisted
+                    }
                     val (outcome, kind, usedModel) = when (pl.kind) {
                         Provider.GEMINI -> geminiTelegram(pl, system, turns)
                         Provider.OPENAI -> openAiTelegram(pl, system, turns)
                     }
                     if (kind == Kind.OK) {
                         val tag = "${pl.label}/${usedModel.orEmpty()}".removeSuffix("/")
-                        try { prefs(ctx).edit().putString(K_LAST_OK, tag).apply() } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ChatLlm", e) }
+                        try {
+                            val ed = prefs(ctx).edit().putString(K_LAST_OK, tag)
+                            if (!usedModel.isNullOrBlank()) ed.putString("${K_LAST_MODEL}_$suffix", usedModel)
+                            ed.apply()
+                        } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ChatLlm", e) }
                         return@withContext outcome
                     }
                     if (firstFail == null) firstFail = outcome
@@ -332,10 +344,20 @@ object ChatLlm {
         var firstFail: Reply? = null
         for (pl in list) {
             if (pl.key.isBlank()) continue
+            val suffix = pl.key.takeLast(6)
+            if (lastGood[suffix] == null) {
+                val persisted = try { prefs(ctx).getString("${K_LAST_MODEL}_$suffix", null) } catch (_: Exception) { null }
+                if (!persisted.isNullOrBlank()) lastGood[suffix] = persisted
+            }
             val o = call(pl)
             if (o.kind == Kind.OK) {
-                val tag = "${pl.label}/${o.reply.error ?: ""}"
-                try { prefs(ctx).edit().putString(K_LAST_OK, tag.removeSuffix("/")).apply() } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ChatLlm", e) }
+                val modelName = o.reply.error.orEmpty()
+                val tag = "${pl.label}/$modelName"
+                try {
+                    val ed = prefs(ctx).edit().putString(K_LAST_OK, tag.removeSuffix("/"))
+                    if (modelName.isNotBlank()) ed.putString("${K_LAST_MODEL}_$suffix", modelName)
+                    ed.apply()
+                } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ChatLlm", e) }
                 return Reply(o.reply.text, null)
             }
             if (firstFail == null) firstFail = o.reply
@@ -509,7 +531,9 @@ object ChatLlm {
                 .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "audio/wav").put("data", audioB64)))
                 .put(JSONObject().put("text", "(This audio is what the person on the phone just said.)"))))
         }
-        val gen = JSONObject().put("temperature", if (audioB64 != null) 0.4 else 0.5)
+        val gen = JSONObject()
+            .put("temperature", if (audioB64 != null) 0.4 else 0.5)
+            .put("maxOutputTokens", if (json) 1536 else 768)
         if (disableThinking) {
             gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
         }
@@ -523,7 +547,11 @@ object ChatLlm {
     private fun openAiBody(model: String, system: String, turns: List<Pair<String, String>>, json: Boolean): JSONObject {
         val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         for ((role, text) in turns) msgs.put(JSONObject().put("role", openAiRole(role)).put("content", text))
-        val o = JSONObject().put("model", model).put("messages", msgs).put("temperature", 0.6)
+        val o = JSONObject()
+            .put("model", model)
+            .put("messages", msgs)
+            .put("temperature", 0.6)
+            .put("max_tokens", if (json) 1536 else 768)
         if (json) o.put("response_format", JSONObject().put("type", "json_object"))
         return o
     }
@@ -552,8 +580,9 @@ object ChatLlm {
         put("name", TOOL_DELEGATE_TO_ARKITAK)
         put(
             "description",
-            "Delegate a real phone, app, screen, settings, call, SMS, file, camera, or device-automation task to the ARKITAK device agent. " +
-                "Never call this for casual conversation, greetings, questions you can answer directly, or advice."
+            "Delegate ANY phone, app, screen, lock/unlock, settings, call, SMS, file, camera, or live web-search task (such as today's weather or live news) to the ARKITAK device agent. " +
+                "You MUST invoke this function immediately whenever the user requests an action or live lookup — NEVER describe delegating in plain text without calling this tool. " +
+                "Never call this for casual conversation, greetings, or general knowledge you can answer directly."
         )
         put("parameters", JSONObject().apply {
             put("type", "OBJECT")
@@ -573,8 +602,9 @@ object ChatLlm {
             put("name", TOOL_DELEGATE_TO_ARKITAK)
             put(
                 "description",
-                "Delegate a real phone, app, screen, settings, call, SMS, file, camera, or device-automation task to the ARKITAK device agent. " +
-                    "Never call this for casual chat or knowledge questions."
+                "Delegate ANY phone, app, screen, lock/unlock, settings, call, SMS, file, camera, or live web-search task (such as today's weather or live news) to the ARKITAK device agent. " +
+                    "You MUST invoke this function immediately whenever an action or live lookup is requested — NEVER describe delegating in plain text without calling this tool. " +
+                    "Never call this for casual chat or general knowledge questions."
             )
             put("parameters", JSONObject().apply {
                 put("type", "object")
@@ -693,12 +723,15 @@ object ChatLlm {
         if (pl.models.isEmpty()) return Triple(TelegramChatOutcome(null, null, "No model name is set for the chat LLM."), Kind.OTHER, null)
         val base = pl.baseUrl.trim().trimEnd('/')
         if (!base.startsWith("https://")) return Triple(TelegramChatOutcome(null, null, "The chat LLM base URL must start with https://."), Kind.OTHER, null)
+        val chain = pl.models.toMutableList()
+        lastGood[pl.key.takeLast(6)]?.let { g -> if (g in chain) { chain.remove(g); chain.add(0, g) } }
+        val live = chain.filter { !isCool(pl.key, it) }.ifEmpty { chain }
         var withTools = true
         var lastError = "no answer"
         var quota = false
-        for (model in pl.models) {
+        for (model in live) {
             var attempt = 0
-            while (attempt < 3) {
+            while (attempt < 2) {
                 attempt++
                 val body = openAiTelegramBody(model, system, turns, withTools).toString().toRequestBody("application/json".toMediaType())
                 val req = Request.Builder().url("$base/chat/completions").header("Authorization", "Bearer ${pl.key}").post(body).build()
@@ -711,20 +744,21 @@ object ChatLlm {
                         code in 200..299 -> {
                             val parsed = try { parseOpenAiTelegram(raw) } catch (_: Exception) { null }
                             if (parsed != null && (parsed.text != null || parsed.delegatedTask != null)) {
+                                lastGood[pl.key.takeLast(6)] = model
                                 return Triple(parsed, Kind.OK, model)
                             }
                             lastError = "$model gave an empty answer"
                         }
                         code == 401 || code == 403 -> return Triple(TelegramChatOutcome(null, null, "The chat LLM key was rejected by ${pl.label} (HTTP $code): $msg"), Kind.AUTH, null)
                         code == 400 && withTools -> { lastError = "HTTP 400: $msg"; withTools = false }
-                        code == 400 || code == 404 -> { lastError = "model $model refused: $msg"; attempt = 3 }
-                        code == 429 -> { quota = true; lastError = "HTTP 429: $msg"; attempt = 3 }
-                        code >= 500 -> { lastError = "HTTP $code: $msg"; delay(1_500L * attempt) }
+                        code == 400 || code == 404 -> { lastError = "model $model refused: $msg"; cool(pl.key, model, 60 * 60_000L); attempt = 2 }
+                        code == 429 -> { quota = true; lastError = "HTTP 429: $msg"; cool(pl.key, model, 60_000L); attempt = 2 }
+                        code >= 500 -> { lastError = "HTTP $code: $msg"; delay(800L * attempt) }
                         else -> return Triple(TelegramChatOutcome(null, null, "Chat LLM error HTTP $code: $msg"), Kind.OTHER, null)
                     }
                 } catch (e: IOException) {
                     lastError = "network problem: ${e.message ?: e.javaClass.simpleName}"
-                    delay(1_500L * attempt)
+                    delay(800L * attempt)
                 }
             }
         }
@@ -781,11 +815,33 @@ object ChatLlm {
     }
 
     private val FALLBACK_DELEGATE_REGEX = Regex("\\[DELEGATE_TO_ARKITAK:\\s*(.+?)\\]", RegexOption.DOT_MATCHES_ALL)
+    private val HALLUCINATED_DELEGATION_MARKER_REGEX = Regex(
+        "(?is)[*_~`]*\\(?\\s*(?:delegating(?:\\s+this)?(?:\\s+task)?\\s+to\\s+arkitak(?:\\s*\\.\\.\\.|…)?)\\s*\\)?[*_~`]*"
+    )
+    private val HALLUCINATED_DELEGATION_PHRASE_REGEX = Regex(
+        "(?is)(?:delegating(?:\\s+this)?(?:\\s+task)?\\s+to\\s+arkitak|handing\\s+(?:this|it)\\s+over\\s+to\\s+arkitak|arkitak(?:-|\\s+)কে\\s*দায়িত্ব\\s*দিচ্ছি|arkitak(?:-|\\s+)কে\\s*টাস্ক\\s*দিচ্ছি|arkitak\\s*কে\\s*পাঠাচ্ছি)"
+    )
 
     internal fun extractFallbackDelegation(text: String?): String? {
         if (text.isNullOrBlank()) return null
         val m = FALLBACK_DELEGATE_REGEX.find(text) ?: return null
         return m.groupValues[1].trim().takeIf { it.isNotEmpty() }
+    }
+
+    internal fun looksLikeHallucinatedDelegation(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        return HALLUCINATED_DELEGATION_MARKER_REGEX.containsMatchIn(text) ||
+            HALLUCINATED_DELEGATION_PHRASE_REGEX.containsMatchIn(text)
+    }
+
+    internal fun sanitizeTelegramModelText(text: String?): String {
+        if (text.isNullOrBlank()) return ""
+        return HALLUCINATED_DELEGATION_MARKER_REGEX.replace(text, "")
+            .replace(FALLBACK_DELEGATE_REGEX, "")
+            .lines()
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+            .trim()
     }
 
     private fun apiMessage(body: String): String = try {
