@@ -90,8 +90,23 @@ class ArkitakShizukuService(
     init {
         mainHandler.post {
             sendBinderToAllClients()
+            scheduleHostBinderRetry(attempt = 1)
             monitorForegroundRequests()
         }
+    }
+
+    private fun scheduleHostBinderRetry(attempt: Int) {
+        if (attempt > 4) return
+        val hasHostAttached = synchronized(clients) { clients.any { it.packageName == hostPackageName } }
+        if (hasHostAttached) return
+        mainHandler.postDelayed({
+            val attachedNow = synchronized(clients) { clients.any { it.packageName == hostPackageName } }
+            if (!attachedNow) {
+                println("Retrying Binder delivery to $hostPackageName (attempt $attempt)...")
+                sendBinderToUserApp(hostPackageName, 0)
+                scheduleHostBinderRetry(attempt + 1)
+            }
+        }, 1_000L * attempt)
     }
 
     private fun resolveManagerAppIds(): Set<Int> {
@@ -552,37 +567,73 @@ class ArkitakShizukuService(
         val authority = "$packageName.shizuku"
         val token = Binder()
         try {
-            val am = getActivityManagerService() ?: return
-            val getProvider = am.javaClass.methods.firstOrNull {
+            val am = getActivityManagerService() ?: run {
+                println("sendBinderToUserApp($packageName): IActivityManager unavailable")
+                return
+            }
+            val amIfc = runCatching { Class.forName("android.app.IActivityManager") }.getOrNull() ?: am.javaClass
+            val getProvider = amIfc.methods.firstOrNull {
                 it.name == "getContentProviderExternal" && it.parameterTypes.size >= 3
-            } ?: return
+            } ?: am.javaClass.methods.firstOrNull {
+                it.name == "getContentProviderExternal" && it.parameterTypes.size >= 3
+            } ?: run {
+                println("sendBinderToUserApp($packageName): getContentProviderExternal not found")
+                return
+            }
+            getProvider.isAccessible = true
             val holder = when (getProvider.parameterTypes.size) {
                 4 -> getProvider.invoke(am, authority, userId, token, authority)
                 3 -> getProvider.invoke(am, authority, userId, token)
                 else -> null
-            } ?: return
-            val providerField = runCatching { holder.javaClass.getField("provider").get(holder) }.getOrNull() ?: return
+            } ?: run {
+                println("sendBinderToUserApp($packageName, u$userId): getContentProviderExternal returned null for $authority")
+                return
+            }
+            val providerField = holder.javaClass.getField("provider").apply { isAccessible = true }.get(holder) ?: run {
+                println("sendBinderToUserApp($packageName): ContentProviderHolder.provider is null")
+                return
+            }
             val bundle = Bundle().apply {
                 putParcelable(ServerConstants.EXTRA_BINDER, BinderContainer(this@ArkitakShizukuService))
             }
-            callContentProviderCompat(providerField, authority, "sendBinder", bundle)
-            Log.i(TAG, "Sent Shizuku binder to $packageName (user $userId)")
+            val called = callContentProviderCompat(providerField, authority, "sendBinder", bundle)
+            if (called) {
+                val msg = "Sent Shizuku binder to $packageName (user $userId)"
+                Log.i(TAG, msg)
+                println(msg)
+            } else {
+                val msg = "callContentProviderCompat returned false for $packageName (user $userId)"
+                Log.w(TAG, msg)
+                println(msg)
+            }
             runCatching {
-                val removeProvider = am.javaClass.methods.firstOrNull { it.name == "removeContentProviderExternal" }
-                removeProvider?.invoke(am, authority, token)
+                val removeProvider = amIfc.methods.firstOrNull { it.name == "removeContentProviderExternal" }
+                    ?: am.javaClass.methods.firstOrNull { it.name == "removeContentProviderExternal" }
+                removeProvider?.let {
+                    it.isAccessible = true
+                    it.invoke(am, authority, token)
+                }
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "sendBinderToUserApp($packageName) note: ${t.message}")
+            val real = (t as? java.lang.reflect.InvocationTargetException)?.targetException ?: t
+            val msg = "sendBinderToUserApp($packageName) error: ${real.javaClass.simpleName}: ${real.message}"
+            Log.w(TAG, msg)
+            println(msg)
         }
     }
 
-    private fun callContentProviderCompat(provider: Any, authority: String, method: String, extras: Bundle) {
-        val cls = provider.javaClass
-        val asInterfaceMethods = cls.methods.filter { it.name == "call" }
+    private fun callContentProviderCompat(provider: Any, authority: String, method: String, extras: Bundle): Boolean {
+        val icpClass = runCatching { Class.forName("android.content.IContentProvider") }.getOrNull()
+        val candidateMethods = buildList {
+            if (icpClass != null) addAll(icpClass.methods.filter { it.name == "call" })
+            addAll(provider.javaClass.methods.filter { it.name == "call" })
+        }
         val pkg = if (serverUid == 0) "root" else "com.android.shell"
-        for (m in asInterfaceMethods) {
+        var lastError: Throwable? = null
+        for (m in candidateMethods) {
             val p = m.parameterTypes
             try {
+                m.isAccessible = true
                 when {
                     // Android 12+ AttributionSource: call(AttributionSource, String authority, String method, String arg, Bundle extras)
                     p.size == 5 && p[0].name == "android.content.AttributionSource" -> {
@@ -596,64 +647,75 @@ class ArkitakShizukuService(
                             null
                         } ?: runCatching {
                             val attrCls = Class.forName("android.content.AttributionSource")
-                            attrCls.getConstructor(Int::class.javaPrimitiveType, String::class.java, String::class.java)
-                                .newInstance(serverUid, pkg, null)
+                            val ctor = attrCls.getConstructor(Int::class.javaPrimitiveType, String::class.java, String::class.java)
+                            ctor.isAccessible = true
+                            ctor.newInstance(serverUid, pkg, null)
                         }.getOrNull()
                         if (attr != null) {
                             m.invoke(provider, attr, authority, method, null, extras)
-                            return
+                            return true
                         }
                     }
                     // Android 11: call(String callingPkg, String attributionTag, String authority, String method, String arg, Bundle extras)
                     p.size == 6 && p[0] == String::class.java -> {
                         m.invoke(provider, pkg, null, authority, method, null, extras)
-                        return
+                        return true
                     }
                     // Android 10: call(String callingPkg, String authority, String method, String arg, Bundle extras)
                     p.size == 5 && p[0] == String::class.java -> {
                         m.invoke(provider, pkg, authority, method, null, extras)
-                        return
+                        return true
                     }
                     // Android 9-: call(String callingPkg, String method, String arg, Bundle extras)
                     p.size == 4 && p[0] == String::class.java -> {
                         m.invoke(provider, pkg, method, null, extras)
-                        return
+                        return true
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                lastError = (t as? java.lang.reflect.InvocationTargetException)?.targetException ?: t
             }
         }
+        if (lastError != null) {
+            println("callContentProviderCompat error: ${lastError.javaClass.simpleName}: ${lastError.message}")
+        }
+        return false
     }
 
     private fun getService(name: String): IBinder? = runCatching {
         val sm = Class.forName("android.os.ServiceManager")
-        sm.getMethod("getService", String::class.java).invoke(null, name) as? IBinder
+        val m = sm.getMethod("getService", String::class.java).apply { isAccessible = true }
+        m.invoke(null, name) as? IBinder
     }.getOrNull()
 
     private fun getActivityManagerService(): Any? = runCatching {
         val binder = getService(Context.ACTIVITY_SERVICE) ?: return null
         val stub = Class.forName("android.app.IActivityManager\$Stub")
-        stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+        stub.getMethod("asInterface", IBinder::class.java).apply { isAccessible = true }.invoke(null, binder)
     }.getOrNull()
 
     private fun getPackageManagerService(): Any? = runCatching {
         val binder = getService("package") ?: return null
         val stub = Class.forName("android.content.pm.IPackageManager\$Stub")
-        stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+        stub.getMethod("asInterface", IBinder::class.java).apply { isAccessible = true }.invoke(null, binder)
     }.getOrNull()
 
     private fun getUserIdsViaHiddenApi(): List<Int> {
         return try {
             val binder = getService(Context.USER_SERVICE) ?: return listOf(0)
             val stub = Class.forName("android.os.IUserManager\$Stub")
-            val um = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
-            val method = um.javaClass.methods.firstOrNull { it.name == "getUsers" } ?: return listOf(0)
+            val um = stub.getMethod("asInterface", IBinder::class.java).apply { isAccessible = true }.invoke(null, binder)
+            val umIfc = runCatching { Class.forName("android.os.IUserManager") }.getOrNull() ?: um.javaClass
+            val method = umIfc.methods.firstOrNull { it.name == "getUsers" }
+                ?: um.javaClass.methods.firstOrNull { it.name == "getUsers" }
+                ?: return listOf(0)
+            method.isAccessible = true
             val users = when (method.parameterTypes.size) {
                 1 -> method.invoke(um, false) as? List<*>
                 3 -> method.invoke(um, false, false, false) as? List<*>
                 else -> null
             } ?: return listOf(0)
-            users.mapNotNull { u -> runCatching { u?.javaClass?.getField("id")?.getInt(u) }.getOrNull() }
+            users.mapNotNull { u -> runCatching { u?.javaClass?.getField("id")?.apply { isAccessible = true }?.getInt(u) }.getOrNull() }
                 .ifEmpty { listOf(0) }
         } catch (_: Throwable) {
             listOf(0)
@@ -662,9 +724,13 @@ class ArkitakShizukuService(
 
     private fun resolvePackageUid(packageName: String, userId: Int): Int = try {
         val pm = getPackageManagerService() ?: return -1
-        val m = pm.javaClass.methods.firstOrNull {
+        val pmIfc = runCatching { Class.forName("android.content.pm.IPackageManager") }.getOrNull() ?: pm.javaClass
+        val m = pmIfc.methods.firstOrNull {
+            it.name == "getPackageUid" && it.parameterTypes.size == 3
+        } ?: pm.javaClass.methods.firstOrNull {
             it.name == "getPackageUid" && it.parameterTypes.size == 3
         } ?: return -1
+        m.isAccessible = true
         if (m.parameterTypes[1] == Long::class.javaPrimitiveType) {
             m.invoke(pm, packageName, 0L, userId) as? Int ?: -1
         } else {
@@ -676,9 +742,13 @@ class ArkitakShizukuService(
 
     private fun resolvePackageSourceDir(packageName: String, userId: Int): String? = try {
         val pm = getPackageManagerService() ?: return null
-        val m = pm.javaClass.methods.firstOrNull {
+        val pmIfc = runCatching { Class.forName("android.content.pm.IPackageManager") }.getOrNull() ?: pm.javaClass
+        val m = pmIfc.methods.firstOrNull {
+            it.name == "getApplicationInfo" && it.parameterTypes.size == 3
+        } ?: pm.javaClass.methods.firstOrNull {
             it.name == "getApplicationInfo" && it.parameterTypes.size == 3
         } ?: return null
+        m.isAccessible = true
         val ai = if (m.parameterTypes[1] == Long::class.javaPrimitiveType) {
             m.invoke(pm, packageName, 0L, userId)
         } else {
@@ -691,7 +761,8 @@ class ArkitakShizukuService(
 
     private fun resolvePackagesForUid(uid: Int): List<String> = try {
         val pm = getPackageManagerService() ?: return emptyList()
-        val m = pm.javaClass.getMethod("getPackagesForUid", Int::class.javaPrimitiveType)
+        val pmIfc = runCatching { Class.forName("android.content.pm.IPackageManager") }.getOrNull() ?: pm.javaClass
+        val m = pmIfc.getMethod("getPackagesForUid", Int::class.javaPrimitiveType).apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
         (m.invoke(pm, uid) as? Array<String>)?.toList() ?: emptyList()
     } catch (_: Throwable) {
@@ -701,16 +772,21 @@ class ArkitakShizukuService(
     private fun getInstalledPackagesViaHiddenApi(flags: Int, userId: Int): List<PackageInfo> {
         return try {
             val pm = getPackageManagerService() ?: return emptyList()
-            val m = pm.javaClass.methods.firstOrNull {
+            val pmIfc = runCatching { Class.forName("android.content.pm.IPackageManager") }.getOrNull() ?: pm.javaClass
+            val m = pmIfc.methods.firstOrNull {
+                it.name == "getInstalledPackages" && it.parameterTypes.size == 2
+            } ?: pm.javaClass.methods.firstOrNull {
                 it.name == "getInstalledPackages" && it.parameterTypes.size == 2
             } ?: return emptyList()
+            m.isAccessible = true
             val slice = if (m.parameterTypes[0] == Long::class.javaPrimitiveType) {
                 m.invoke(pm, flags.toLong(), userId)
             } else {
                 m.invoke(pm, flags, userId)
             } ?: return emptyList()
+            val getList = slice.javaClass.getMethod("getList").apply { isAccessible = true }
             @Suppress("UNCHECKED_CAST")
-            slice.javaClass.getMethod("getList").invoke(slice) as? List<PackageInfo> ?: emptyList()
+            getList.invoke(slice) as? List<PackageInfo> ?: emptyList()
         } catch (_: Throwable) {
             emptyList()
         }
@@ -720,8 +796,11 @@ class ArkitakShizukuService(
         try {
             val am = getActivityManagerService() ?: return
             val pkg = if (serverUid == 0) "root" else "com.android.shell"
-            val m = am.javaClass.methods.firstOrNull { it.name == "startActivityAsUser" }
+            val amIfc = runCatching { Class.forName("android.app.IActivityManager") }.getOrNull() ?: am.javaClass
+            val m = amIfc.methods.firstOrNull { it.name == "startActivityAsUser" }
+                ?: am.javaClass.methods.firstOrNull { it.name == "startActivityAsUser" }
             if (m != null && m.parameterTypes.size >= 10) {
+                m.isAccessible = true
                 val p = m.parameterTypes
                 val args = arrayOfNulls<Any?>(p.size)
                 args[0] = null // IApplicationThread
@@ -749,8 +828,11 @@ class ArkitakShizukuService(
     private fun startBroadcastViaHiddenApi(intent: Intent, userId: Int) {
         try {
             val am = getActivityManagerService() ?: return
-            val m = am.javaClass.methods.firstOrNull { it.name == "broadcastIntent" && it.parameterTypes.size >= 12 }
+            val amIfc = runCatching { Class.forName("android.app.IActivityManager") }.getOrNull() ?: am.javaClass
+            val m = amIfc.methods.firstOrNull { it.name == "broadcastIntent" && it.parameterTypes.size >= 12 }
+                ?: am.javaClass.methods.firstOrNull { it.name == "broadcastIntent" && it.parameterTypes.size >= 12 }
             if (m != null) {
+                m.isAccessible = true
                 val args = arrayOfNulls<Any?>(m.parameterTypes.size)
                 var idx = 0
                 args[idx++] = null // caller

@@ -367,10 +367,9 @@ object ShizukuCoordinator {
         } else {
             val pairedBefore = prefs(app).getBoolean(KEY_HAS_PAIRED, false)
             val msg = when {
-                result.launched ->
-                    "Server process launched, but Binder did not respond yet. Ensure Wireless Debugging stays enabled and retry."
+                result.launched -> result.message
                 !pairedBefore && !ShizukuStarter.isRootAvailable() ->
-                    "${result.message} Pair this device via Wireless ADB Pairing (6-digit code) first, then start the server."
+                    "${result.message} Pair this device via Wireless ADB Pairing (6-digit code) first, then retry."
                 else -> result.message
             }
             appendLog("Server start did not reach Connected: $msg")

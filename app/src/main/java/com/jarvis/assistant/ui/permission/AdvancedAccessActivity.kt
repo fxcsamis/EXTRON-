@@ -143,13 +143,23 @@ class AdvancedAccessActivity : AppCompatActivity() {
 
             lifecycleScope.launch {
                 val res = ShizukuCoordinator.pairDevice(this@AdvancedAccessActivity, host, port, code)
-                binding.progressPairing.visibility = View.GONE
-                binding.btnPairDevice.isEnabled = true
                 if (res.success) {
                     binding.etPairingCode.setText("")
                     binding.tvPairingError.visibility = View.GONE
-                    HudPopup.toast(this@AdvancedAccessActivity, res.message, long = true)
+                    HudPopup.toast(this@AdvancedAccessActivity, "Paired! Starting ARKITAK Advanced Access…", long = true)
+                    val typedHost = host.takeIf { it.isNotBlank() }
+                    val startRes = ShizukuCoordinator.startServer(this@AdvancedAccessActivity, adbHost = typedHost)
+                    binding.progressPairing.visibility = View.GONE
+                    binding.btnPairDevice.isEnabled = true
+                    renderCapabilitiesAudit()
+                    if (!startRes.success) {
+                        binding.tvPairingError.text = startRes.message
+                        binding.tvPairingError.visibility = View.VISIBLE
+                    }
+                    HudPopup.toast(this@AdvancedAccessActivity, startRes.message, long = true)
                 } else {
+                    binding.progressPairing.visibility = View.GONE
+                    binding.btnPairDevice.isEnabled = true
                     binding.tvPairingError.text = res.message
                     binding.tvPairingError.visibility = View.VISIBLE
                 }

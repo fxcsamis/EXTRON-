@@ -289,7 +289,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="1. Open Wireless Debugging and enable it.\n2. Tap 'Pair device with pairing code'.\n3. Enter IP/port &amp; 6-digit code below (or use Notification Pairing).\n4. Once Paired, tap 'Start / Initialize Server' above to connect."
+                    android:text="1. Open Wireless Debugging and enable it.\n2. Tap 'Pair device with pairing code'.\n3. Enter IP/port &amp; 6-digit code below (or use Notification Pairing).\n4. Pairing auto-connects ARKITAK's built-in engine (no extra app/server needed)."
                     android:textColor="?attr/themeTextMuted"
                     android:textSize="12sp"
                     android:lineSpacingExtra="2dp" />
