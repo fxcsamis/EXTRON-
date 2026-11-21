@@ -316,16 +316,25 @@ object ShizukuCoordinator {
         appendLog("Starting Shizuku server…")
 
         val snap = _snapshot.value
+        var resolvedEndpoint = snap.connectEndpoint
+        if (adbPort == null && resolvedEndpoint == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            resolvedEndpoint = discoverConnectEndpointOnce(app, timeoutMs = 2_500L)
+            if (resolvedEndpoint != null) {
+                onMdnsConnectDiscovered(app, resolvedEndpoint)
+            }
+        }
+
         val host = adbHost?.takeIf { it.isNotBlank() }
-            ?: snap.connectEndpoint?.host
+            ?: resolvedEndpoint?.host
             ?: prefs(app).getString(KEY_LAST_HOST, null)
             ?: detectLocalDeviceIp()
             ?: "127.0.0.1"
+        val cachedPort = prefs(app).getInt(KEY_LAST_CONNECT_PORT, -1).takeIf { it in 1..65535 }
         val port = adbPort?.takeIf { it in 1..65535 }
-            ?: snap.connectEndpoint?.port
-            ?: prefs(app).getInt(KEY_LAST_CONNECT_PORT, -1).takeIf { it in 1..65535 }
+            ?: resolvedEndpoint?.port
+            ?: cachedPort
 
-        val result: ServerLaunchResult = when {
+        var result: ServerLaunchResult = when {
             port != null -> {
                 appendLog("Launching server via Wireless ADB ($host:$port)…")
                 ShizukuStarter.startViaAdb(app, host, port)
@@ -340,31 +349,61 @@ object ShizukuCoordinator {
             }
         }
 
+        // If a stale cached connect port failed, clear it and probe live mDNS once more
+        if (!result.launched && adbPort == null && port != null && resolvedEndpoint == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            prefs(app).edit().remove(KEY_LAST_CONNECT_PORT).apply()
+            val fresh = discoverConnectEndpointOnce(app, timeoutMs = 2_500L)
+            if (fresh != null && (fresh.port != port || fresh.host != host)) {
+                onMdnsConnectDiscovered(app, fresh)
+                appendLog("Retrying server launch on fresh mDNS endpoint ${fresh.host}:${fresh.port}…")
+                result = ShizukuStarter.startViaAdb(app, fresh.host, fresh.port)
+            }
+        }
+
         if (result.launched && result.binderVerified) {
             appendLog("Server verified live! Binder ping OK (UID ${result.uid}).")
             refreshState(app)
             OperationOutcome(true, ShizukuConnectionState.CONNECTED, result.message)
         } else {
-            val fallbackState = if (prefs(app).getBoolean(KEY_HAS_PAIRED, false)) {
-                ShizukuConnectionState.ERROR
-            } else {
-                ShizukuConnectionState.ERROR
-            }
-            val msg = if (result.launched) {
-                "Server process launched, but Binder did not respond yet. Ensure Wireless Debugging stays enabled and retry."
-            } else {
-                result.message
+            val pairedBefore = prefs(app).getBoolean(KEY_HAS_PAIRED, false)
+            val msg = when {
+                result.launched ->
+                    "Server process launched, but Binder did not respond yet. Ensure Wireless Debugging stays enabled and retry."
+                !pairedBefore && !ShizukuStarter.isRootAvailable() ->
+                    "${result.message} Pair this device via Wireless ADB Pairing (6-digit code) first, then start the server."
+                else -> result.message
             }
             appendLog("Server start did not reach Connected: $msg")
             updateSnapshot {
                 it.copy(
-                    state = fallbackState,
+                    state = ShizukuConnectionState.ERROR,
                     statusDetail = msg,
                     lastError = msg,
                     binderAlive = false
                 )
             }
-            OperationOutcome(false, fallbackState, msg)
+            OperationOutcome(false, ShizukuConnectionState.ERROR, msg)
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun discoverConnectEndpointOnce(context: Context, timeoutMs: Long): AdbMdnsEndpoint? {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var found: AdbMdnsEndpoint? = null
+        val probe = AdbMdns(context, AdbMdns.TLS_CONNECT) { ep ->
+            if (ep != null && found == null) {
+                found = ep
+                latch.countDown()
+            }
+        }
+        return try {
+            probe.start()
+            latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            found
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { probe.stop() }
         }
     }
 

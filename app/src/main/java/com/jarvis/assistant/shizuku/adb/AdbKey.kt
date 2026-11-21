@@ -131,7 +131,7 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String = "ARKITAK") {
             }
         } catch (t: Throwable) {
             // Robolectric / non-AndroidKeyStore JVM test fallback
-            Log.w(TAG, "AndroidKeyStore unavailable, using unencrypted key fallback: ${t.message}")
+            runCatching { Log.w(TAG, "AndroidKeyStore unavailable, using unencrypted key fallback: ${t.message}") }
             null
         }
     }
@@ -229,7 +229,14 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String = "ARKITAK") {
         }
 
     val sslContext: SSLContext by lazy {
-        val ctx = runCatching { SSLContext.getInstance("TLSv1.3") }.getOrElse { SSLContext.getInstance("TLS") }
+        val conscryptProvider = runCatching { org.conscrypt.Conscrypt.newProvider() }.getOrNull()
+        val ctx = if (conscryptProvider != null) {
+            runCatching { SSLContext.getInstance("TLSv1.3", conscryptProvider) }
+                .getOrElse { SSLContext.getInstance("TLS", conscryptProvider) }
+        } else {
+            runCatching { SSLContext.getInstance("TLSv1.3") }
+                .getOrElse { SSLContext.getInstance("TLS") }
+        }
         ctx.init(arrayOf(keyManager), arrayOf(trustManager), SecureRandom())
         ctx
     }
@@ -280,8 +287,8 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String = "ARKITAK") {
         )
         val nameCn00 = derSeq(cnAttr)
         val validity = derSeq(
-            derTlv(0x17, "700101000000Z".toByteArray(Charsets.US_ASCII)), // 1970-01-01
-            derTlv(0x18, "20480101000000Z".toByteArray(Charsets.US_ASCII)) // GeneralizedTime 2048-01-01
+            derTlv(0x17, "700101000000Z".toByteArray(Charsets.US_ASCII)), // UTCTime 1970-01-01
+            derTlv(0x17, "480101000000Z".toByteArray(Charsets.US_ASCII)) // UTCTime 2048-01-01
         )
         val version = derTlv(0xA0, byteArrayOf(0x02, 0x01, 0x02)) // v3 (2)
         val serial = byteArrayOf(0x02, 0x01, 0x01) // 1

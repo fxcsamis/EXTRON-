@@ -550,14 +550,15 @@ class ArkitakShizukuService(
 
     private fun sendBinderToUserApp(packageName: String, userId: Int) {
         val authority = "$packageName.shizuku"
+        val token = Binder()
         try {
             val am = getActivityManagerService() ?: return
             val getProvider = am.javaClass.methods.firstOrNull {
                 it.name == "getContentProviderExternal" && it.parameterTypes.size >= 3
             } ?: return
             val holder = when (getProvider.parameterTypes.size) {
-                4 -> getProvider.invoke(am, authority, userId, null, authority)
-                3 -> getProvider.invoke(am, authority, userId, null)
+                4 -> getProvider.invoke(am, authority, userId, token, authority)
+                3 -> getProvider.invoke(am, authority, userId, token)
                 else -> null
             } ?: return
             val providerField = runCatching { holder.javaClass.getField("provider").get(holder) }.getOrNull() ?: return
@@ -568,7 +569,7 @@ class ArkitakShizukuService(
             Log.i(TAG, "Sent Shizuku binder to $packageName (user $userId)")
             runCatching {
                 val removeProvider = am.javaClass.methods.firstOrNull { it.name == "removeContentProviderExternal" }
-                removeProvider?.invoke(am, authority, null)
+                removeProvider?.invoke(am, authority, token)
             }
         } catch (t: Throwable) {
             Log.w(TAG, "sendBinderToUserApp($packageName) note: ${t.message}")
@@ -583,10 +584,18 @@ class ArkitakShizukuService(
             val p = m.parameterTypes
             try {
                 when {
-                    // Android 11+ AttributionSource: call(AttributionSource, String authority, String method, String arg, Bundle extras)
+                    // Android 12+ AttributionSource: call(AttributionSource, String authority, String method, String arg, Bundle extras)
                     p.size == 5 && p[0].name == "android.content.AttributionSource" -> {
-                        val attrCls = Class.forName("android.content.AttributionSource")
-                        val attr = runCatching {
+                        val attr: Any? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            runCatching {
+                                android.content.AttributionSource.Builder(serverUid)
+                                    .setPackageName(pkg)
+                                    .build()
+                            }.getOrNull()
+                        } else {
+                            null
+                        } ?: runCatching {
+                            val attrCls = Class.forName("android.content.AttributionSource")
                             attrCls.getConstructor(Int::class.javaPrimitiveType, String::class.java, String::class.java)
                                 .newInstance(serverUid, pkg, null)
                         }.getOrNull()

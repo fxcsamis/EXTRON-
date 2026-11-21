@@ -52,11 +52,29 @@ class AdbClient(
         get() = if (useTls) tlsOutputStream!! else plainOutputStream!!
 
     fun connect(timeoutMs: Int = 10_000) {
-        val raw = Socket().apply {
-            tcpNoDelay = true
-            connect(InetSocketAddress(host, port), timeoutMs)
-            soTimeout = timeoutMs
+        val candidates = if (host != "127.0.0.1") listOf(host, "127.0.0.1") else listOf(host)
+        var connectedHost = host
+        var rawSocket: Socket? = null
+        var connectError: Throwable? = null
+        for (targetHost in candidates) {
+            val s = Socket()
+            try {
+                s.tcpNoDelay = true
+                s.connect(InetSocketAddress(targetHost, port), timeoutMs)
+                s.soTimeout = timeoutMs
+                rawSocket = s
+                connectedHost = targetHost
+                break
+            } catch (t: Throwable) {
+                runCatching { s.close() }
+                connectError = t
+            }
         }
+        val raw = rawSocket ?: throw AdbException(
+            "Unable to connect to ADB at $host:$port (${connectError?.message ?: "connection refused"}). " +
+                "Verify Wireless Debugging is ON and retry.",
+            connectError
+        )
         socket = raw
         plainInputStream = DataInputStream(raw.getInputStream())
         plainOutputStream = DataOutputStream(raw.getOutputStream())
@@ -69,10 +87,17 @@ class AdbClient(
                 error("Connect to adb with TLS requires Android 10+")
             }
             write(A_STLS, A_STLS_VERSION, 0)
-            val ssl = key.sslContext.socketFactory.createSocket(raw, host, port, true) as SSLSocket
+            val ssl = key.sslContext.socketFactory.createSocket(raw, connectedHost, port, true) as SSLSocket
             ssl.soTimeout = timeoutMs
-            ssl.startHandshake()
-            Log.d(TAG, "ADB TLS handshake succeeded on $host:$port")
+            try {
+                ssl.startHandshake()
+            } catch (t: Throwable) {
+                throw AdbException(
+                    "ADB TLS handshake rejected at $connectedHost:$port — complete Wireless ADB Pairing first (${t.message})",
+                    t
+                )
+            }
+            Log.d(TAG, "ADB TLS handshake succeeded on $connectedHost:$port")
             tlsSocket = ssl
             tlsInputStream = DataInputStream(ssl.inputStream)
             tlsOutputStream = DataOutputStream(ssl.outputStream)

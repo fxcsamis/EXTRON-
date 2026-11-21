@@ -62,6 +62,13 @@ class AdbMdns(
 
     private fun onDiscoveryStart() {
         registered = true
+        if (!running) {
+            try {
+                nsdManager?.stopServiceDiscovery(listener)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Deferred stopServiceDiscovery($serviceType) failed: ${t.message}")
+            }
+        }
     }
 
     private fun onDiscoveryStop() {
@@ -101,15 +108,15 @@ class AdbMdns(
             true
         }
 
-        if (matchesLocalHost && isPortBound(port)) {
+        if (matchesLocalHost && (isPortBound("127.0.0.1", port) || isPortBound(resolvedHost, port))) {
             currentServiceName = resolvedService.serviceName
             onEndpointChanged(AdbMdnsEndpoint(resolvedHost, port, resolvedService.serviceName))
         }
     }
 
-    private fun isPortBound(port: Int): Boolean = try {
+    private fun isPortBound(host: String, port: Int): Boolean = try {
         ServerSocket().use {
-            it.bind(InetSocketAddress("127.0.0.1", port), 1)
+            it.bind(InetSocketAddress(host, port), 1)
             false
         }
     } catch (_: IOException) {
@@ -124,6 +131,8 @@ class AdbMdns(
 
         override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
             Log.v(TAG, "onStartDiscoveryFailed: $serviceType, $errorCode")
+            adbMdns.running = false
+            adbMdns.registered = false
         }
 
         override fun onDiscoveryStopped(serviceType: String) {
@@ -133,6 +142,7 @@ class AdbMdns(
 
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
             Log.v(TAG, "onStopDiscoveryFailed: $serviceType, $errorCode")
+            adbMdns.registered = false
         }
 
         override fun onServiceFound(serviceInfo: NsdServiceInfo) {

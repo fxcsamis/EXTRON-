@@ -128,6 +128,8 @@ dependencies {
     // Shizuku: lets ARKITAK run shell-level commands and grant itself permissions
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    // Conscrypt provides RFC 5705 TLSv1.3 exportKeyingMaterial for Android 11+ Wireless ADB Pairing
+    implementation("org.conscrypt:conscrypt-android:2.5.2")
     // Self-hosted Device Owner QR provisioning HTTP server & QR generator
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("com.google.zxing:core:3.5.3")
@@ -136,10 +138,15 @@ dependencies {
     testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.13")
     testImplementation("androidx.test:core-ktx:1.6.1")
+    testImplementation("org.conscrypt:conscrypt-openjdk-uber:2.5.2")
     robolectricSdk("org.robolectric:android-all-instrumented:14-robolectric-10818077-i6")
 
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:core-ktx:1.6.1")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+}
+
+configurations.matching { it.name.contains("UnitTest") }.all {
+    exclude(group = "org.conscrypt", module = "conscrypt-android")
 }

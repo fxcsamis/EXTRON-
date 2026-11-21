@@ -36,7 +36,7 @@ data class PeerInfo(
 
     enum class Type(val value: Byte) {
         ADB_RSA_PUB_KEY(0.toByte()),
-        ADB_DEVICE_GUID(0.toByte())
+        ADB_DEVICE_GUID(1.toByte())
     }
 
     fun writeTo(buffer: ByteBuffer) {
@@ -209,16 +209,37 @@ class AdbPairingClient(
     }
 
     private fun setupTlsConnection() {
-        val tcpSocket = Socket()
-        tcpSocket.tcpNoDelay = true
-        tcpSocket.connect(InetSocketAddress(host, port), 10_000)
+        val candidates = if (host != "127.0.0.1") listOf(host, "127.0.0.1") else listOf(host)
+        var connectedHost = host
+        var tcpSocket: Socket? = null
+        var connectError: Throwable? = null
+        for (targetHost in candidates) {
+            val s = Socket()
+            try {
+                s.tcpNoDelay = true
+                s.connect(InetSocketAddress(targetHost, port), 10_000)
+                tcpSocket = s
+                connectedHost = targetHost
+                break
+            } catch (t: Throwable) {
+                runCatching { s.close() }
+                connectError = t
+            }
+        }
+        if (tcpSocket == null) {
+            throw AdbException(
+                "Unable to connect to Wireless ADB pairing at $host:$port (${connectError?.message ?: "connection refused"}). " +
+                    "Keep the 'Pair with device' popup open on screen.",
+                connectError
+            )
+        }
         socket = tcpSocket
 
-        val ssl = key.sslContext.socketFactory.createSocket(tcpSocket, host, port, true) as SSLSocket
+        val ssl = key.sslContext.socketFactory.createSocket(tcpSocket, connectedHost, port, true) as SSLSocket
         ssl.soTimeout = 10_000
         ssl.startHandshake()
         sslSocket = ssl
-        Log.d(TAG, "TLS handshake succeeded with $host:$port")
+        Log.d(TAG, "TLS handshake succeeded with $connectedHost:$port")
 
         inputStream = DataInputStream(ssl.inputStream)
         outputStream = DataOutputStream(ssl.outputStream)
@@ -302,11 +323,36 @@ class AdbPairingClient(
             context: ByteArray?,
             length: Int
         ): ByteArray {
+            val errors = mutableListOf<String>()
+            // 1. Primary path: bundled org.conscrypt:conscrypt-android public API (works on all Android 11-16+)
+            try {
+                if (org.conscrypt.Conscrypt.isConscrypt(sslSocket)) {
+                    val res = org.conscrypt.Conscrypt.exportKeyingMaterial(sslSocket, label, context, length)
+                    if (res != null && res.size == length) return res
+                }
+            } catch (t: Throwable) {
+                errors += "bundled Conscrypt: ${t.javaClass.simpleName}: ${t.message}"
+            }
+
+            // 2. Fallback: direct method on SSLSocket implementation (e.g. ConscryptEngineSocket / OpenSSLSocketImpl)
+            try {
+                val method = sslSocket.javaClass.getMethod(
+                    "exportKeyingMaterial",
+                    String::class.java,
+                    ByteArray::class.java,
+                    Int::class.javaPrimitiveType
+                )
+                val res = method.invoke(sslSocket, label, context, length) as? ByteArray
+                if (res != null && res.size == length) return res
+            } catch (t: Throwable) {
+                errors += "socket.exportKeyingMaterial: ${t.javaClass.simpleName}: ${t.message}"
+            }
+
+            // 3. Fallback: platform or static Conscrypt reflection
             val candidates = listOf(
-                "com.android.org.conscrypt.Conscrypt",
-                "org.conscrypt.Conscrypt"
+                "org.conscrypt.Conscrypt",
+                "com.android.org.conscrypt.Conscrypt"
             )
-            var lastError: Throwable? = null
             for (clsName in candidates) {
                 try {
                     val cls = Class.forName(clsName)
@@ -320,12 +366,11 @@ class AdbPairingClient(
                     val res = method.invoke(null, sslSocket, label, context, length) as? ByteArray
                     if (res != null && res.size == length) return res
                 } catch (t: Throwable) {
-                    lastError = t
+                    errors += "$clsName: ${t.javaClass.simpleName}: ${t.message}"
                 }
             }
             throw AdbException(
-                "Conscrypt.exportKeyingMaterial unavailable on this device: ${lastError?.message}",
-                lastError
+                "Conscrypt.exportKeyingMaterial unavailable on this device (${errors.joinToString("; ")})"
             )
         }
     }

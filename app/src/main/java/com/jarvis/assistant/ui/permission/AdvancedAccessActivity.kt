@@ -246,6 +246,8 @@ class AdvancedAccessActivity : AppCompatActivity() {
         if (snap.state == ShizukuConnectionState.ERROR && !snap.lastError.isNullOrBlank()) {
             binding.tvPairingError.text = snap.lastError
             binding.tvPairingError.visibility = View.VISIBLE
+        } else if (snap.lastError.isNullOrBlank()) {
+            binding.tvPairingError.visibility = View.GONE
         }
 
         binding.tvWirelessDebuggingStatus.text = buildString {

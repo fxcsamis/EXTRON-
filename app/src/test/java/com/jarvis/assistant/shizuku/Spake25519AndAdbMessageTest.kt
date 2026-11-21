@@ -89,4 +89,16 @@ class Spake25519AndAdbMessageTest {
         )
         assertFalse(badCrc.validate())
     }
+
+    @Test
+    fun peerInfoTypesAndAdbKeySslContext_initializeCleanly() {
+        assertEquals(0.toByte(), com.jarvis.assistant.shizuku.adb.PeerInfo.Type.ADB_RSA_PUB_KEY.value)
+        assertEquals(1.toByte(), com.jarvis.assistant.shizuku.adb.PeerInfo.Type.ADB_DEVICE_GUID.value)
+        val key = com.jarvis.assistant.shizuku.adb.AdbKey(
+            com.jarvis.assistant.shizuku.adb.InMemoryAdbKeyStore(),
+            "ARKITAK"
+        )
+        assertNotNull(key.sslContext)
+        assertNotNull(key.certificate)
+    }
 }
