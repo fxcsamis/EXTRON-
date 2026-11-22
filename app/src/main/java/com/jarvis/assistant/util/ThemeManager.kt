@@ -10,6 +10,8 @@ import com.jarvis.assistant.R
 
 object ThemeManager {
 
+    private val appliedState = java.util.WeakHashMap<Activity, Triple<Int, Int, Boolean>>()
+
     fun isLight(colorInt: Int): Boolean {
         val r = Color.red(colorInt) / 255.0
         val g = Color.green(colorInt) / 255.0
@@ -46,7 +48,14 @@ object ThemeManager {
             else -> Triple(R.style.Theme_JarvisAssistant_Light, true, Color.parseColor("#EEF2F9"))
         }
 
-        activity.setTheme(themeRes)
+        val state = Triple(themeRes, bgColor, isLightStatusBar)
+        val prev = appliedState[activity]
+        if (prev == state) return
+        if (prev?.first != themeRes) {
+            activity.setTheme(themeRes)
+        }
+        appliedState[activity] = state
+
         activity.window.setBackgroundDrawable(ColorDrawable(bgColor))
         activity.window.decorView.setBackgroundColor(bgColor)
         activity.window.statusBarColor = bgColor
@@ -60,6 +69,7 @@ object ThemeManager {
             activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(bgColor)
         } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ThemeManager", e) }
         activity.window.decorView.post {
+            if (appliedState[activity] != state) return@post
             try {
                 activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(bgColor)
             } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ThemeManager", e) }

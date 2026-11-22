@@ -13,10 +13,13 @@ import com.jarvis.assistant.shizuku.adb.PreferenceAdbKeyStore
 import com.jarvis.assistant.shizuku.adb.WirelessDebuggingMonitor
 import com.jarvis.assistant.shizuku.server.ServerLaunchResult
 import com.jarvis.assistant.shizuku.server.ShizukuStarter
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.net.Inet4Address
@@ -42,6 +45,8 @@ object ShizukuCoordinator {
     private const val KEY_LAST_HOST = "last_host"
     private const val KEY_LAST_CONNECT_PORT = "last_connect_port"
     private const val MAX_LOG_LINES = 60
+
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _snapshot = MutableStateFlow(ShizukuStatusSnapshot())
     val snapshot: StateFlow<ShizukuStatusSnapshot> = _snapshot.asStateFlow()
@@ -195,7 +200,11 @@ object ShizukuCoordinator {
         }
 
         if (binderAlive) {
-            ShizukuPermissionManager.syncFromLiveBinder(app)
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                bgScope.launch { ShizukuPermissionManager.syncFromLiveBinder(app) }
+            } else {
+                ShizukuPermissionManager.syncFromLiveBinder(app)
+            }
         }
     }
 
@@ -355,15 +364,17 @@ object ShizukuCoordinator {
         }
 
         // If launch failed on a cached/stale connect port (e.g. Wireless Debugging toggled/restarted),
-        // invalidate stale endpoint caches and re-probe live mDNS once more.
+        // probe live mDNS once and retry if a newer endpoint is advertised. Only drop connectEndpoint
+        // when the port was genuinely unreachable/refused.
         if (!result.launched && adbPort == null && port != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            prefs(app).edit().remove(KEY_LAST_CONNECT_PORT).apply()
-            updateSnapshot { it.copy(connectEndpoint = null) }
             val fresh = discoverConnectEndpointOnce(app, timeoutMs = 1_500L)
             if (fresh != null && (fresh.port != port || fresh.host != host)) {
                 onMdnsConnectDiscovered(app, fresh)
                 appendLog("Retrying server launch on fresh mDNS endpoint ${fresh.host}:${fresh.port}…")
                 result = ShizukuStarter.startViaAdb(app, fresh.host, fresh.port)
+            } else if (result.message.contains("Unable to connect to ADB", ignoreCase = true)) {
+                prefs(app).edit().remove(KEY_LAST_CONNECT_PORT).apply()
+                updateSnapshot { it.copy(connectEndpoint = null) }
             }
         }
 

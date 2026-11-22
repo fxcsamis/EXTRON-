@@ -46,13 +46,21 @@ class AdbClient(
     private var tlsOutputStream: DataOutputStream? = null
     private var useTls = false
 
+    private var stage: String = "init"
+
     private val inputStream: DataInputStream
         get() = if (useTls) tlsInputStream!! else plainInputStream!!
 
     private val outputStream: DataOutputStream
         get() = if (useTls) tlsOutputStream!! else plainOutputStream!!
 
+    private fun updateSoTimeout(timeoutMs: Int) {
+        runCatching { socket?.soTimeout = timeoutMs }
+        runCatching { tlsSocket?.soTimeout = timeoutMs }
+    }
+
     fun connect(timeoutMs: Int = 10_000) {
+        stage = "tcp_connect"
         val candidates = when {
             host == "127.0.0.1" -> listOf("127.0.0.1")
             isLocalInterfaceAddress(host) -> listOf("127.0.0.1", host)
@@ -85,6 +93,7 @@ class AdbClient(
         plainInputStream = DataInputStream(raw.getInputStream())
         plainOutputStream = DataOutputStream(raw.getOutputStream())
 
+        stage = "adb_cnxn"
         write(A_CNXN, A_VERSION, A_MAXDATA, "host::")
         var message = read()
 
@@ -92,6 +101,7 @@ class AdbClient(
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 error("Connect to adb with TLS requires Android 10+")
             }
+            stage = "adb_tls_handshake"
             write(A_STLS, A_STLS_VERSION, 0)
             val ssl = key.sslContext.socketFactory.createSocket(raw, connectedHost, port, true) as SSLSocket
             ssl.soTimeout = timeoutMs
@@ -108,8 +118,10 @@ class AdbClient(
             tlsInputStream = DataInputStream(ssl.inputStream)
             tlsOutputStream = DataOutputStream(ssl.outputStream)
             useTls = true
+            stage = "adb_tls_cnxn"
             message = read()
         } else if (message.command == A_AUTH) {
+            stage = "adb_auth"
             if (message.arg0 != ADB_AUTH_TOKEN) error("Unexpected A_AUTH arg0=${message.arg0}")
             write(A_AUTH, ADB_AUTH_SIGNATURE, 0, key.sign(message.data))
             message = read()
@@ -122,14 +134,18 @@ class AdbClient(
         if (message.command != A_CNXN) {
             error("ADB handshake did not return A_CNXN (got ${message.toStringShort()})")
         }
+        stage = "connected"
     }
 
-    fun shellCommand(command: String, listener: ((ByteArray) -> Unit)? = null) {
+    fun shellCommand(command: String, readTimeoutMs: Int = 20_000, listener: ((ByteArray) -> Unit)? = null) {
+        updateSoTimeout(readTimeoutMs)
         val localId = 1
+        stage = "adb_shell_open"
         write(A_OPEN, localId, 0, "shell:$command")
         var message = read()
         when (message.command) {
             A_OKAY -> {
+                stage = "adb_shell_stream"
                 while (true) {
                     message = read()
                     val remoteId = message.arg0
@@ -140,6 +156,7 @@ class AdbClient(
                         write(A_OKAY, localId, remoteId)
                     } else if (message.command == A_CLSE) {
                         write(A_CLSE, localId, remoteId)
+                        stage = "closed"
                         break
                     } else {
                         error("Unexpected ADB packet in shell stream: ${message.toStringShort()}")
@@ -148,18 +165,21 @@ class AdbClient(
             }
             A_CLSE -> {
                 write(A_CLSE, localId, message.arg0)
+                stage = "closed"
             }
             else -> error("Expected A_OKAY or A_CLSE, got ${message.toStringShort()}")
         }
     }
 
-    fun execCollect(command: String): String {
+    fun execCollect(command: String, readTimeoutMs: Int = 20_000): String {
         val baos = ByteArrayOutputStream()
-        shellCommand(command) { chunk ->
+        shellCommand(command, readTimeoutMs) { chunk ->
             baos.write(chunk)
         }
         return baos.toString(Charsets.UTF_8.name())
     }
+
+    fun currentStage(): String = stage
 
     private fun write(command: Int, arg0: Int, arg1: Int, data: ByteArray? = null) =
         write(AdbMessage(command, arg0, arg1, data))

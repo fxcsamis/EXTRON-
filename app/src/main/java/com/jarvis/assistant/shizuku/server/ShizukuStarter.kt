@@ -36,31 +36,31 @@ object ShizukuStarter {
     }
 
     /**
-     * Safely terminates any previously running Shizuku server processes without EVER
-     * using `pkill -f` (which would match and SIGKILL the outer `sh -c "..."` shell itself
-     * because the command string contains the target main class name).
+     * Fast O(1) cleanup of previous server instances (< 10ms) without EVER using `pkill -f`
+     * (which would SIGKILL the outer `sh -c` shell) and without spawning thousands of
+     * per-PID subshells scanning `/proc/[0-9]*` (which stalls ADB shell streams past timeout).
      */
     internal fun buildCleanupSnippet(): String {
         val niceName = ServerConstants.SERVER_NICE_NAME
         val mainSimple = ArkitakShizukuServerMain::class.java.simpleName
-        return "for p in \$(pidof $niceName 2>/dev/null); do " +
+        return "PID_FILE=\"/data/local/tmp/arkitak_shizuku_\$(id -u).pid\"; " +
+            "if [ -f \"\$PID_FILE\" ]; then " +
+            "OLD_PID=\$(cat \"\$PID_FILE\" 2>/dev/null); " +
+            "if [ -n \"\$OLD_PID\" ] && [ \"\$OLD_PID\" != \"\$\$\" ] && [ \"\$OLD_PID\" != \"\$PPID\" ]; then " +
+            "case \"\$(cat /proc/\$OLD_PID/comm 2>/dev/null)\" in " +
+            "$niceName|app_process*|main) kill -9 \"\$OLD_PID\" 2>/dev/null || true;; " +
+            "esac; fi; fi; " +
+            "for p in \$(pidof $niceName 2>/dev/null); do " +
             "[ \"\$p\" != \"\$\$\" ] && [ \"\$p\" != \"\$PPID\" ] && kill -9 \"\$p\" 2>/dev/null || true; " +
             "done; " +
-            "for d in /proc/[0-9]*; do " +
-            "p=\${d#/proc/}; " +
-            "[ \"\$p\" = \"\$\$\" ] || [ \"\$p\" = \"\$PPID\" ] && continue; " +
-            "c=\$(cat \"\$d/comm\" 2>/dev/null); " +
-            "case \"\$c\" in sh|mksh|ash|bash|su|adbd) continue;; esac; " +
-            "case \"\$(tr '\\0' ' ' < \"\$d/cmdline\" 2>/dev/null)\" in " +
-            "*$mainSimple*) kill -9 \"\$p\" 2>/dev/null || true;; " +
-            "esac; " +
-            "done"
+            ": \"cleanup_$mainSimple\""
     }
 
     fun buildLaunchCommand(context: Context): String {
         val pkg = context.packageName
         val primaryApk = context.applicationInfo.sourceDir.orEmpty()
         val classpath = buildClasspath(context).ifBlank { primaryApk }
+        val hostUserId = Process.myUid() / 100_000
         val appProcess = if (Process.is64Bit()) {
             File("/system/bin/app_process64").takeIf { it.exists() }?.absolutePath ?: "/system/bin/app_process"
         } else {
@@ -71,20 +71,21 @@ object ShizukuStarter {
         val mainClass = ArkitakShizukuServerMain::class.java.name
         val launchArgs = "env CLASSPATH='$escapedCp' $appProcess /system/bin " +
             "--nice-name=${ServerConstants.SERVER_NICE_NAME} " +
-            "$mainClass $pkg '$escapedApk'"
+            "$mainClass $pkg '$escapedApk' $hostUserId"
 
         return "LOG_FILE=\"/data/local/tmp/arkitak_shizuku_\$(id -u).log\"; " +
             "${buildCleanupSnippet()}; " +
-            "rm -f \"\$LOG_FILE\" 2>/dev/null || true; " +
+            "rm -f \"\$PID_FILE\" \"\$LOG_FILE\" 2>/dev/null || true; " +
             "trap '' HUP; " +
-            "(if command -v setsid >/dev/null 2>&1; then exec setsid $launchArgs; " +
-            "else exec nohup $launchArgs; fi) " +
-            "</dev/null >\"\$LOG_FILE\" 2>&1 & " +
-            "PID=\$!; (sleep 0.4 2>/dev/null || sleep 1); " +
+            "((if command -v setsid >/dev/null 2>&1; then exec setsid $launchArgs; " +
+            "else exec nohup $launchArgs; fi) </dev/null >\"\$LOG_FILE\" 2>&1 & " +
+            "echo \$! >\"\$PID_FILE\" 2>/dev/null || true); " +
+            "(sleep 0.4 2>/dev/null || sleep 1); " +
+            "PID=\$(cat \"\$PID_FILE\" 2>/dev/null); " +
             "ALIVE_PIDS=\$(pidof ${ServerConstants.SERVER_NICE_NAME} 2>/dev/null); " +
-            "if kill -0 \$PID 2>/dev/null || [ -n \"\$ALIVE_PIDS\" ]; then " +
-            "echo LAUNCH_OK pid=\$PID active=\$ALIVE_PIDS; " +
-            "else echo LAUNCH_EXITED pid=\$PID; tail -n 30 \"\$LOG_FILE\" 2>/dev/null || true; fi; " +
+            "if [ -n \"\$ALIVE_PIDS\" ] || ([ -n \"\$PID\" ] && kill -0 \"\$PID\" 2>/dev/null); then " +
+            "echo LAUNCH_OK pid=\${PID:-none} active=\$ALIVE_PIDS; " +
+            "else echo LAUNCH_EXITED pid=\${PID:-none}; tail -n 30 \"\$LOG_FILE\" 2>/dev/null || true; fi; " +
             "echo LAUNCHED"
     }
 
@@ -92,10 +93,27 @@ object ShizukuStarter {
         val prefs = context.getSharedPreferences("arkitak_shizuku_adb", Context.MODE_PRIVATE)
         val key = AdbKey.getOrCreate(PreferenceAdbKeyStore(prefs), "ARKITAK")
         val cmd = buildLaunchCommand(context)
+        var lastStage = "init"
+        val partial = java.io.ByteArrayOutputStream()
         return try {
             val out = AdbClient(host, port, key).use { client ->
+                lastStage = "connect"
                 client.connect(10_000)
-                client.execCollect(cmd)
+                lastStage = client.currentStage()
+                try {
+                    client.shellCommand(cmd, readTimeoutMs = 20_000) { chunk ->
+                        partial.write(chunk)
+                    }
+                    partial.toString(Charsets.UTF_8.name())
+                } catch (streamErr: Throwable) {
+                    lastStage = client.currentStage()
+                    val collected = partial.toString(Charsets.UTF_8.name())
+                    if (collected.contains("LAUNCH_OK")) {
+                        collected
+                    } else {
+                        throw streamErr
+                    }
+                }
             }
             val spawned = out.contains("LAUNCH_OK")
             if (!spawned) {
@@ -119,7 +137,8 @@ object ShizukuStarter {
                         c2.connect(5_000)
                         c2.execCollect(
                             "echo pids=\$(pidof ${ServerConstants.SERVER_NICE_NAME} 2>/dev/null); " +
-                                "tail -n 30 /data/local/tmp/arkitak_shizuku_\$(id -u).log 2>/dev/null || true"
+                                "tail -n 30 /data/local/tmp/arkitak_shizuku_\$(id -u).log 2>/dev/null || true",
+                            readTimeoutMs = 8_000
                         )
                     }.trim()
                 }.getOrDefault("")
@@ -133,8 +152,13 @@ object ShizukuStarter {
                 )
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "startViaAdb($host:$port) failed: ${t.message}")
-            ServerLaunchResult(false, false, -1, "ADB server start failed: ${t.message ?: t.javaClass.simpleName}")
+            Log.w(TAG, "startViaAdb($host:$port) failed at $lastStage: ${t.message}")
+            ServerLaunchResult(
+                false,
+                false,
+                -1,
+                "ADB server start failed ($lastStage): ${t.message ?: t.javaClass.simpleName}"
+            )
         }
     }
 

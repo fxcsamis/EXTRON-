@@ -28,6 +28,12 @@ class ShizukuStarterCommandTest {
             "Launch command must NEVER use pkill -f because outer sh -c cmdline contains ArkitakShizukuServerMain",
             cmd.contains("pkill")
         )
+        assertFalse(
+            "Launch command must NEVER scan /proc/[0-9]* in shell (forks ~1500 subshells and causes ADB Read timed out)",
+            cmd.contains("/proc/[0-9]*")
+        )
+        assertTrue(cmd.contains("PID_FILE"))
+        assertTrue(cmd.contains("pidof"))
         assertTrue(cmd.contains("\$\$"))
         assertTrue(cmd.contains("\$PPID"))
         assertTrue(cmd.contains("ArkitakShizukuServerMain"))

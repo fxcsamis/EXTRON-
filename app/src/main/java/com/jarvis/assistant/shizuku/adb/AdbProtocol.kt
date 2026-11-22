@@ -15,7 +15,7 @@ object AdbProtocol {
     const val A_STLS = 0x534C5453
 
     const val A_VERSION = 0x01000000
-    const val A_MAXDATA = 4096
+    const val A_MAXDATA = 1024 * 1024
     const val A_STLS_VERSION = 0x01000000
 
     const val ADB_AUTH_TOKEN = 1

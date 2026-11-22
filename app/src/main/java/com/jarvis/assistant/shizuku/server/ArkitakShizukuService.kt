@@ -46,7 +46,8 @@ import kotlin.system.exitProcess
  */
 class ArkitakShizukuService(
     private val hostPackageName: String,
-    private val hostSourceDir: String
+    private val hostSourceDir: String,
+    private val hostUserId: Int = 0
 ) : IShizukuService.Stub() {
 
     private data class ClientRecord(
@@ -91,14 +92,20 @@ class ArkitakShizukuService(
         // Deliver Binder directly to the host app FIRST without waiting for all-package enumeration.
         thread(isDaemon = true) {
             runCatching {
-                sendBinderToUserApp(hostPackageName, 0)
+                val hostUsers = linkedSetOf(hostUserId, 0)
+                for (uid in hostUsers) {
+                    sendBinderToUserApp(hostPackageName, uid)
+                }
                 if (!isHostAttached()) {
-                    sendBinderBroadcastFallback(hostPackageName, 0)
+                    for (uid in hostUsers) {
+                        sendBinderBroadcastFallback(hostPackageName, uid)
+                    }
                 }
                 sendBinderToAllClients()
             }.onFailure { t ->
                 println("Initial binder delivery thread error: ${t.javaClass.simpleName}: ${t.message}")
                 t.printStackTrace(System.out)
+                System.out.flush()
             }
         }
         mainHandler.post {
@@ -119,7 +126,7 @@ class ArkitakShizukuService(
             if (!isHostAttached()) {
                 println("Retrying Binder delivery to $hostPackageName (attempt $attempt)...")
                 thread(isDaemon = true) {
-                    val userIds = linkedSetOf(0).apply { addAll(getUserIdsViaHiddenApi()) }
+                    val userIds = linkedSetOf(hostUserId, 0).apply { addAll(getUserIdsViaHiddenApi()) }
                     for (uid in userIds) {
                         sendBinderToUserApp(hostPackageName, uid)
                     }
@@ -883,21 +890,33 @@ class ArkitakShizukuService(
                 m.isAccessible = true
                 val p = m.parameterTypes
                 val args = arrayOfNulls<Any?>(p.size)
+                for (i in p.indices) {
+                    args[i] = when (p[i]) {
+                        Int::class.javaPrimitiveType -> 0
+                        Boolean::class.javaPrimitiveType -> false
+                        Long::class.javaPrimitiveType -> 0L
+                        else -> null
+                    }
+                }
                 args[0] = null // IApplicationThread
                 args[1] = pkg
                 var idx = 2
-                if (p[idx] == String::class.java && p.size >= 11) {
-                    args[idx++] = null // attributionTag
+                if (idx < p.size && p[idx] == String::class.java) {
+                    args[idx++] = null // callingFeatureId / attributionTag
                 }
-                args[idx++] = intent
-                args[idx++] = intent.type
-                args[idx++] = null // resultTo
-                args[idx++] = null // resultWho
-                args[idx++] = 0 // requestCode
-                args[idx++] = 0 // flags
-                args[idx++] = null // profilerInfo
-                args[idx++] = null // options
-                args[idx] = userId
+                if (idx < p.size) args[idx++] = intent
+                if (idx < p.size) args[idx++] = intent.type
+                if (idx < p.size) args[idx++] = null // resultTo
+                if (idx < p.size) args[idx++] = null // resultWho
+                if (idx < p.size) args[idx++] = 0 // requestCode
+                if (idx < p.size) args[idx++] = 0 // flags
+                if (idx < p.size) args[idx++] = null // profilerInfo
+                if (idx < p.size) args[idx++] = null // options
+                if (idx < p.size && p[idx] == Int::class.javaPrimitiveType) {
+                    args[idx] = userId
+                } else if (p.lastOrNull() == Int::class.javaPrimitiveType) {
+                    args[p.lastIndex] = userId
+                }
                 m.invoke(am, *args)
             }
         } catch (t: Throwable) {
@@ -921,7 +940,16 @@ class ArkitakShizukuService(
             })
             val method = mWithFeature ?: mLegacy ?: return
             method.isAccessible = true
-            val args = arrayOfNulls<Any?>(method.parameterTypes.size)
+            val p = method.parameterTypes
+            val args = arrayOfNulls<Any?>(p.size)
+            for (i in p.indices) {
+                args[i] = when (p[i]) {
+                    Int::class.javaPrimitiveType -> 0
+                    Boolean::class.javaPrimitiveType -> false
+                    Long::class.javaPrimitiveType -> 0L
+                    else -> null
+                }
+            }
             var idx = 0
             args[idx++] = null // caller
             if (method === mWithFeature) {
@@ -933,24 +961,26 @@ class ArkitakShizukuService(
             args[idx++] = 0 // resultCode
             args[idx++] = null // resultData
             args[idx++] = null // map
-            args[idx++] = null // requiredPermissions
-            if (idx < args.size && method.parameterTypes[idx] == Array<String>::class.java) {
-                args[idx++] = null // excludedPermissions
+            // Skip any String[] parameters: requiredPermissions, excludedPermissions, excludedPackages (API 33+)
+            while (idx < args.size && p[idx] == Array<String>::class.java) {
+                args[idx++] = null
             }
-            if (idx < args.size && method.parameterTypes[idx] == Int::class.javaPrimitiveType) {
+            if (idx < args.size && p[idx] == Int::class.javaPrimitiveType) {
                 args[idx++] = -1 // appOp
             }
-            if (idx < args.size && method.parameterTypes[idx] == Bundle::class.java) {
+            if (idx < args.size && p[idx] == Bundle::class.java) {
                 args[idx++] = null // options
             }
-            if (idx < args.size && method.parameterTypes[idx] == Boolean::class.javaPrimitiveType) {
+            if (idx < args.size && p[idx] == Boolean::class.javaPrimitiveType) {
                 args[idx++] = false // serialized
             }
-            if (idx < args.size && method.parameterTypes[idx] == Boolean::class.javaPrimitiveType) {
+            if (idx < args.size && p[idx] == Boolean::class.javaPrimitiveType) {
                 args[idx++] = false // sticky
             }
-            if (idx < args.size && method.parameterTypes[idx] == Int::class.javaPrimitiveType) {
+            if (idx < args.size && p[idx] == Int::class.javaPrimitiveType) {
                 args[idx] = userId
+            } else if (p.lastOrNull() == Int::class.javaPrimitiveType) {
+                args[p.lastIndex] = userId
             }
             method.invoke(am, *args)
         } catch (t: Throwable) {

@@ -5,6 +5,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.Window
 import android.view.WindowManager
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -14,15 +15,25 @@ object Immersive {
     fun apply(window: Window?) {
         if (window == null) return
         try {
-            val controller = WindowInsetsControllerCompat(window, window.decorView)
-            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
+            val decor = window.decorView
+            val controller = WindowInsetsControllerCompat(window, decor)
+            if (controller.systemBarsBehavior != WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE) {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+            val rootInsets = if (decor.isAttachedToWindow) ViewCompat.getRootWindowInsets(decor) else null
+            val barsVisible = rootInsets == null || rootInsets.isVisible(WindowInsetsCompat.Type.systemBars())
+            if (barsVisible) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val lp = window.attributes
-                lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                val targetMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                window.attributes = lp
+                val lp = window.attributes
+                if (lp.layoutInDisplayCutoutMode != targetMode) {
+                    lp.layoutInDisplayCutoutMode = targetMode
+                    window.attributes = lp
+                }
             }
         } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("Immersive", e) }
     }

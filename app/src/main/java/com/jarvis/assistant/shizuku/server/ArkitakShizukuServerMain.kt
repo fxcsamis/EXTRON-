@@ -18,19 +18,25 @@ object ArkitakShizukuServerMain {
             exemptHiddenApis()
             val hostPkg = args.getOrNull(0)?.takeIf { it.isNotBlank() } ?: "com.arkitak.assistant"
             val hostApk = args.getOrNull(1)?.takeIf { it.isNotBlank() } ?: ""
+            val hostUserId = args.getOrNull(2)?.toIntOrNull()?.takeIf { it >= 0 } ?: 0
+            val uid = Process.myUid()
+            val pid = Process.myPid()
+            runCatching {
+                java.io.File("/data/local/tmp/arkitak_shizuku_$uid.pid").writeText(pid.toString())
+            }
             runCatching {
                 val cls = Class.forName("android.ddm.DdmHandleAppName")
                 val m = cls.getMethod("setAppName", String::class.java, Int::class.javaPrimitiveType)
                 m.isAccessible = true
-                m.invoke(null, ServerConstants.SERVER_NICE_NAME, 0)
+                m.invoke(null, ServerConstants.SERVER_NICE_NAME, uid)
             }
-            val msg = "Starting ARKITAK Shizuku server pid=${Process.myPid()} uid=${Process.myUid()} for $hostPkg"
+            val msg = "Starting ARKITAK Shizuku server pid=$pid uid=$uid for $hostPkg (user=$hostUserId)"
             Log.i(TAG, msg)
             println(msg)
             System.out.flush()
             @Suppress("DEPRECATION")
             Looper.prepareMainLooper()
-            ArkitakShizukuService(hostPkg, hostApk)
+            ArkitakShizukuService(hostPkg, hostApk, hostUserId)
             Looper.loop()
         } catch (t: Throwable) {
             System.err.println("ArkitakShizukuServerMain fatal error: ${t.javaClass.name}: ${t.message}")

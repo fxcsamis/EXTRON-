@@ -30,7 +30,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.lifecycleScope
 import com.airbnb.lottie.LottieAnimationView
+import com.airbnb.lottie.LottieComposition
+import com.airbnb.lottie.LottieCompositionFactory
 import com.airbnb.lottie.LottieDrawable
+import com.airbnb.lottie.LottieListener
+import com.airbnb.lottie.LottieTask
+import com.airbnb.lottie.RenderMode
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.R
 import com.jarvis.assistant.background.KeepAlive
@@ -53,6 +58,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Opens with the app. Native full-screen UI in the app's own theme:
@@ -92,10 +98,19 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var tvPermHint: TextView
     private lateinit var autoBtn: TextView
     private var autoJob: Job? = null
-    private var stCache: Map<String, Boolean> = emptyMap()
-    private var stAt = 0L
+    private var scanJob: Job? = null
+    private var refreshJob: Job? = null
+    private val stLock = Any()
+    @Volatile private var stCache: Map<String, Boolean> = emptyMap()
+    @Volatile private var stAt = 0L
+    private val lastCheckedOk = ConcurrentHashMap<String, Boolean>()
+    private val resumeRefreshRunnable = Runnable { refreshPermissionScreen() }
+    private var lottieTask: LottieTask<LottieComposition>? = null
+    private var lottieListener: LottieListener<LottieComposition>? = null
 
     // ui
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var tvScanTitle: TextView
     private lateinit var tvStatus: TextView
     private lateinit var tvTotal: TextView
     private lateinit var barDone: View
@@ -111,6 +126,8 @@ class SetupActivity : AppCompatActivity() {
     private var badColor = Color.RED
     private var mono: Typeface = Typeface.MONOSPACE
     private var orbitron: Typeface = Typeface.DEFAULT_BOLD
+    private var rajdhani: Typeface = Typeface.DEFAULT
+    @Volatile private var fontsLoaded = false
 
     private val runtimeLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         val item = waiting
@@ -131,25 +148,46 @@ class SetupActivity : AppCompatActivity() {
         ThemeManager.applyTheme(this)
         super.onCreate(savedInstanceState)
         shownThisProcess = true
-        Immersive.apply(window)
         items = buildItems()
         buildUi()
+        Immersive.apply(window)
         startScan()
     }
 
     override fun onResume() {
         super.onResume()
         Immersive.apply(window)
+        if (!permScreen && this::lottie.isInitialized && lottie.composition != null && !lottie.isAnimating) {
+            lottie.resumeAnimation()
+        }
         // Returned from a system settings page: check what the user just did.
         if (permScreen) {
             waiting = null
-            main.postDelayed({ refreshPermissionScreen() }, 300L)
+            main.removeCallbacks(resumeRefreshRunnable)
+            main.postDelayed(resumeRefreshRunnable, 300L)
         }
     }
 
+    override fun onPause() {
+        main.removeCallbacks(resumeRefreshRunnable)
+        if (!permScreen && this::lottie.isInitialized && lottie.isAnimating) {
+            lottie.pauseAnimation()
+        }
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        main.removeCallbacks(resumeRefreshRunnable)
+        scanJob?.cancel()
+        refreshJob?.cancel()
+        autoJob?.cancel()
         try {
-            lottie.cancelAnimation()
+            lottieListener?.let { lottieTask?.removeListener(it) }
+            lottieListener = null
+            lottieTask = null
+            if (this::lottie.isInitialized) {
+                lottie.cancelAnimation()
+            }
         } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("SetupActivity", e) }
         super.onDestroy()
     }
@@ -164,6 +202,15 @@ class SetupActivity : AppCompatActivity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    private fun loadFontsSync() {
+        if (fontsLoaded) return
+        val app = applicationContext
+        mono = try { ResourcesCompat.getFont(app, R.font.share_tech_mono_regular) } catch (_: Exception) { null } ?: Typeface.MONOSPACE
+        orbitron = try { ResourcesCompat.getFont(app, R.font.orbitron_bold) } catch (_: Exception) { null } ?: Typeface.DEFAULT_BOLD
+        rajdhani = try { ResourcesCompat.getFont(app, R.font.rajdhani_semibold) } catch (_: Exception) { null } ?: Typeface.DEFAULT
+        fontsLoaded = true
+    }
+
     private fun buildUi() {
         val prefs = JarvisApp.instance.preferences
         val bg = ThemeManager.getThemeBgColor(prefs.appTheme, prefs.customThemeColor)
@@ -176,25 +223,24 @@ class SetupActivity : AppCompatActivity() {
         okColor = if (light) 0xFF0E8F5F.toInt() else 0xFF24FFB0.toInt()
         warnColor = if (light) 0xFFC77700.toInt() else 0xFFFFB020.toInt()
         badColor = if (light) 0xFFD6203A.toInt() else 0xFFFF5C73.toInt()
-        mono = ResourcesCompat.getFont(this, R.font.share_tech_mono_regular) ?: Typeface.MONOSPACE
-        orbitron = ResourcesCompat.getFont(this, R.font.orbitron_bold) ?: Typeface.DEFAULT_BOLD
 
-        val root = FrameLayout(this)
-        root.setBackgroundColor(bg)
+        rootContainer = FrameLayout(this)
+        rootContainer.setBackgroundColor(bg)
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(44), dp(18), dp(22))
         }
 
-        column.addView(TextView(this).apply {
+        tvScanTitle = TextView(this).apply {
             text = "SYSTEM SCAN"
             typeface = orbitron
             textSize = 19f
             letterSpacing = 0.22f
             setTextColor(accent)
             gravity = Gravity.CENTER
-        })
+        }
+        column.addView(tvScanTitle)
 
         tvStatus = TextView(this).apply {
             text = "Preparing..."
@@ -226,15 +272,23 @@ class SetupActivity : AppCompatActivity() {
         bar.addView(barRest, LinearLayout.LayoutParams(0, dp(5), 0.999f))
         column.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        // lottie in the middle
+        // lottie in the middle (decoded asynchronously so the first frame commits immediately)
         lottie = LottieAnimationView(this).apply {
-            setAnimation(R.raw.face_scanning)
             repeatCount = LottieDrawable.INFINITE
-            playAnimation()
+            renderMode = RenderMode.HARDWARE
         }
         val lottieHolder = FrameLayout(this)
         lottieHolder.addView(lottie, FrameLayout.LayoutParams(dp(250), dp(250), Gravity.CENTER))
         column.addView(lottieHolder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val listener = LottieListener<LottieComposition> { composition ->
+            if (!isFinishing && !isDestroyed && !permScreen) {
+                lottie.setComposition(composition)
+                lottie.playAnimation()
+            }
+        }
+        lottieListener = listener
+        lottieTask = LottieCompositionFactory.fromRawRes(applicationContext, R.raw.face_scanning).addListener(listener)
 
         // glass log
         logBox = LinearLayout(this).apply {
@@ -264,8 +318,8 @@ class SetupActivity : AppCompatActivity() {
         }
         column.addView(tvTotal)
 
-        root.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        setContentView(root)
+        rootContainer.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(rootContainer)
     }
 
     /** Glass panel tinted from the app theme colour (not white). */
@@ -454,14 +508,16 @@ class SetupActivity : AppCompatActivity() {
         }
     }
 
-    /** Cached read of PhoneAccess.statusMap so the list can check many items cheaply. */
+    /** Cached read of PhoneAccess.statusMap so the list can check many items cheaply and thread-safely. */
     private fun st(key: String): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        if (now - stAt > 400L) {
-            stCache = try { PhoneAccess.statusMap(this) } catch (_: Exception) { emptyMap() }
-            stAt = now
+        synchronized(stLock) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - stAt > 400L) {
+                stCache = try { PhoneAccess.statusMap(applicationContext) } catch (_: Exception) { emptyMap() }
+                stAt = now
+            }
+            return stCache[key] == true
         }
-        return stCache[key] == true
     }
 
     /** Runs the real Termux round trip and applies the fix for whatever is wrong. */
@@ -483,7 +539,7 @@ class SetupActivity : AppCompatActivity() {
         }
     }
 
-    private fun isOk(item: Item): Boolean = try { item.check(this) } catch (_: Exception) { false }
+    private fun isOk(item: Item): Boolean = try { item.check(applicationContext) } catch (_: Exception) { false }
 
     /** AUTO-ALLOW EVERYTHING: opens each missing permission in turn and presses Allow for the person. */
     private fun startAuto() {
@@ -544,9 +600,17 @@ class SetupActivity : AppCompatActivity() {
     // ------------------------------------------------------------------ scan
 
     private fun startScan() {
-        lifecycleScope.launch {
+        scanJob?.cancel()
+        scanJob = lifecycleScope.launch {
+            withContext(Dispatchers.IO) { loadFontsSync() }
+            if (!permScreen) {
+                tvScanTitle.typeface = orbitron
+                tvStatus.typeface = mono
+                tvTotal.typeface = orbitron
+            }
             tvStatus.text = "Scanning: phone hardware and system"
-            for (line in ErrorLog.takeSaved(this@SetupActivity).takeLast(4)) {
+            val savedErrors = withContext(Dispatchers.IO) { ErrorLog.takeSaved(applicationContext).takeLast(4) }
+            for (line in savedErrors) {
                 addLog("ERR", "Previous error", line.take(170), null, badColor, true)
             }
             delay(450L)
@@ -574,7 +638,8 @@ class SetupActivity : AppCompatActivity() {
             for (item in items) {
                 tvStatus.text = "Checking permission: ${item.title}"
                 delay(130L)
-                val ok = item.check(this@SetupActivity)
+                val ok = withContext(Dispatchers.IO) { isOk(item) }
+                lastCheckedOk[item.id] = ok
                 if (ok) {
                     okCount++
                     addLog("OK", item.title, "granted", null, okColor, false)
@@ -604,9 +669,19 @@ class SetupActivity : AppCompatActivity() {
 
     private fun showPermissionScreen() {
         permScreen = true
+        scanJob?.cancel()
+        try {
+            lottieListener?.let { lottieTask?.removeListener(it) }
+            lottieListener = null
+            lottieTask = null
+            if (this::lottie.isInitialized) {
+                lottie.cancelAnimation()
+                lottie.clearAnimation()
+            }
+        } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("SetupActivity", e) }
+        if (!fontsLoaded) loadFontsSync()
+
         cardViews.clear()
-        val root = FrameLayout(this)
-        root.setBackgroundColor(themeBg)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(44), dp(18), dp(18))
@@ -654,7 +729,7 @@ class SetupActivity : AppCompatActivity() {
             card.addView(top)
             card.addView(TextView(this).apply {
                 text = item.desc
-                typeface = ResourcesCompat.getFont(this@SetupActivity, R.font.rajdhani_semibold) ?: Typeface.DEFAULT
+                typeface = rajdhani
                 textSize = 13.5f
                 setTextColor(dim)
                 setPadding(0, dp(6), 0, dp(8))
@@ -724,19 +799,41 @@ class SetupActivity : AppCompatActivity() {
         col.addView(cont, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(8)
         })
-        root.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        setContentView(root)
+
+        // Render cached scan statuses on the initial frame with zero blocking Binder/PackageManager IPC,
+        // then swap only the child inside rootContainer (avoids a second setContentView / WMS sync stall).
+        applyPermissionStates(lastCheckedOk)
+        rootContainer.removeAllViews()
+        rootContainer.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         refreshPermissionScreen()
     }
 
     private fun refreshPermissionScreen() {
         if (!permScreen) return
+        refreshJob?.cancel()
+        refreshJob = lifecycleScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                synchronized(stLock) { stAt = 0L }
+                val out = HashMap<String, Boolean>(items.size)
+                for (item in items) {
+                    val ok = try { item.check(applicationContext) } catch (e: Exception) {
+                        ErrorLog.record(applicationContext, "Permission check ${item.id}", "${e.javaClass.simpleName}: ${e.message}")
+                        false
+                    }
+                    out[item.id] = ok
+                    lastCheckedOk[item.id] = ok
+                }
+                out
+            }
+            if (!permScreen || isFinishing || isDestroyed) return@launch
+            applyPermissionStates(snapshot)
+        }
+    }
+
+    private fun applyPermissionStates(results: Map<String, Boolean>) {
         var granted = 0
         for ((item, status, button) in cardViews) {
-            val ok = try { item.check(this) } catch (e: Exception) {
-                ErrorLog.record(this, "Permission check ${item.id}", "${e.javaClass.simpleName}: ${e.message}")
-                false
-            }
+            val ok = results[item.id] == true
             if (ok) granted++
             if (item.id == "advanced_access") {
                 val st = com.jarvis.assistant.shizuku.ShizukuCoordinator.snapshot.value.state
