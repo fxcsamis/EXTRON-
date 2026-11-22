@@ -35,6 +35,28 @@ object ShizukuStarter {
         return apks.joinToString(":")
     }
 
+    /**
+     * Safely terminates any previously running Shizuku server processes without EVER
+     * using `pkill -f` (which would match and SIGKILL the outer `sh -c "..."` shell itself
+     * because the command string contains the target main class name).
+     */
+    internal fun buildCleanupSnippet(): String {
+        val niceName = ServerConstants.SERVER_NICE_NAME
+        val mainSimple = ArkitakShizukuServerMain::class.java.simpleName
+        return "for p in \$(pidof $niceName 2>/dev/null); do " +
+            "[ \"\$p\" != \"\$\$\" ] && [ \"\$p\" != \"\$PPID\" ] && kill -9 \"\$p\" 2>/dev/null || true; " +
+            "done; " +
+            "for d in /proc/[0-9]*; do " +
+            "p=\${d#/proc/}; " +
+            "[ \"\$p\" = \"\$\$\" ] || [ \"\$p\" = \"\$PPID\" ] && continue; " +
+            "c=\$(cat \"\$d/comm\" 2>/dev/null); " +
+            "case \"\$c\" in sh|mksh|ash|bash|su|adbd) continue;; esac; " +
+            "case \"\$(tr '\\0' ' ' < \"\$d/cmdline\" 2>/dev/null)\" in " +
+            "*$mainSimple*) kill -9 \"\$p\" 2>/dev/null || true;; " +
+            "esac; " +
+            "done"
+    }
+
     fun buildLaunchCommand(context: Context): String {
         val pkg = context.packageName
         val primaryApk = context.applicationInfo.sourceDir.orEmpty()
@@ -47,29 +69,28 @@ object ShizukuStarter {
         val escapedApk = primaryApk.replace("'", "'\\''")
         val escapedCp = classpath.replace("'", "'\\''")
         val mainClass = ArkitakShizukuServerMain::class.java.name
-        // Character-class bracket '[A]' ensures pkill -f never matches this outer `sh -c "..."` command line!
-        val bracketedMain = if (mainClass.startsWith("com.")) "[c]${mainClass.removePrefix("c")}" else mainClass
         val launchArgs = "env CLASSPATH='$escapedCp' $appProcess /system/bin " +
             "--nice-name=${ServerConstants.SERVER_NICE_NAME} " +
             "$mainClass $pkg '$escapedApk'"
 
         return "LOG_FILE=\"/data/local/tmp/arkitak_shizuku_\$(id -u).log\"; " +
-            "for p in \$(pidof ${ServerConstants.SERVER_NICE_NAME} 2>/dev/null); do [ \"\$p\" != \"\$\$\" ] && kill -9 \"\$p\" 2>/dev/null || true; done; " +
-            "pkill -9 -f '$bracketedMain' 2>/dev/null || true; " +
+            "${buildCleanupSnippet()}; " +
             "rm -f \"\$LOG_FILE\" 2>/dev/null || true; " +
             "trap '' HUP; " +
             "(if command -v setsid >/dev/null 2>&1; then exec setsid $launchArgs; " +
             "else exec nohup $launchArgs; fi) " +
             "</dev/null >\"\$LOG_FILE\" 2>&1 & " +
-            "PID=\$!; sleep 1; " +
-            "if kill -0 \$PID 2>/dev/null; then echo LAUNCH_OK pid=\$PID; " +
-            "else echo LAUNCH_EXITED pid=\$PID; tail -n 20 \"\$LOG_FILE\" 2>/dev/null || true; fi; " +
+            "PID=\$!; (sleep 0.4 2>/dev/null || sleep 1); " +
+            "ALIVE_PIDS=\$(pidof ${ServerConstants.SERVER_NICE_NAME} 2>/dev/null); " +
+            "if kill -0 \$PID 2>/dev/null || [ -n \"\$ALIVE_PIDS\" ]; then " +
+            "echo LAUNCH_OK pid=\$PID active=\$ALIVE_PIDS; " +
+            "else echo LAUNCH_EXITED pid=\$PID; tail -n 30 \"\$LOG_FILE\" 2>/dev/null || true; fi; " +
             "echo LAUNCHED"
     }
 
     fun startViaAdb(context: Context, host: String, port: Int): ServerLaunchResult {
         val prefs = context.getSharedPreferences("arkitak_shizuku_adb", Context.MODE_PRIVATE)
-        val key = AdbKey(PreferenceAdbKeyStore(prefs), "ARKITAK")
+        val key = AdbKey.getOrCreate(PreferenceAdbKeyStore(prefs), "ARKITAK")
         val cmd = buildLaunchCommand(context)
         return try {
             val out = AdbClient(host, port, key).use { client ->
@@ -83,12 +104,12 @@ object ShizukuStarter {
                     launched = false,
                     binderVerified = false,
                     uid = -1,
-                    message = "Shizuku server process exited on launch: ${cleanOut.take(260)}",
+                    message = "Shizuku server process exited on launch: ${cleanOut.take(320)}",
                     output = out
                 )
             }
 
-            val verified = waitForBinder(timeoutMs = 9_000L)
+            val verified = waitForBinder(timeoutMs = 10_000L)
             val uid = if (verified) runCatching { Shizuku.getUid() }.getOrDefault(-1) else -1
             if (verified) {
                 ServerLaunchResult(true, true, uid, "Shizuku server connected over Wireless ADB (UID $uid).", out)
@@ -96,10 +117,13 @@ object ShizukuStarter {
                 val diagTail = runCatching {
                     AdbClient(host, port, key).use { c2 ->
                         c2.connect(5_000)
-                        c2.execCollect("tail -n 20 /data/local/tmp/arkitak_shizuku_\$(id -u).log 2>/dev/null || true")
+                        c2.execCollect(
+                            "echo pids=\$(pidof ${ServerConstants.SERVER_NICE_NAME} 2>/dev/null); " +
+                                "tail -n 30 /data/local/tmp/arkitak_shizuku_\$(id -u).log 2>/dev/null || true"
+                        )
                     }.trim()
                 }.getOrDefault("")
-                val detailSuffix = if (diagTail.isNotBlank()) " Server log: ${diagTail.take(240)}" else ""
+                val detailSuffix = if (diagTail.isNotBlank()) " Server log: ${diagTail.take(320)}" else ""
                 ServerLaunchResult(
                     launched = true,
                     binderVerified = false,
@@ -153,12 +177,26 @@ object ShizukuStarter {
     }
 
     fun waitForBinder(timeoutMs: Long = 9_000L): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            val alive = try { Shizuku.pingBinder() } catch (_: Throwable) { false }
-            if (alive) return true
-            try { Thread.sleep(120L) } catch (_: InterruptedException) { break }
+        if (try { Shizuku.pingBinder() } catch (_: Throwable) { false }) return true
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val listener = Shizuku.OnBinderReceivedListener {
+            if (try { Shizuku.pingBinder() } catch (_: Throwable) { false }) {
+                latch.countDown()
+            }
         }
-        return false
+        runCatching { Shizuku.addBinderReceivedListener(listener) }
+        try {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                if (try { Shizuku.pingBinder() } catch (_: Throwable) { false }) return true
+                val slice = (deadline - System.currentTimeMillis()).coerceIn(1L, 80L)
+                if (latch.await(slice, TimeUnit.MILLISECONDS)) {
+                    if (try { Shizuku.pingBinder() } catch (_: Throwable) { false }) return true
+                }
+            }
+            return false
+        } finally {
+            runCatching { Shizuku.removeBinderReceivedListener(listener) }
+        }
     }
 }

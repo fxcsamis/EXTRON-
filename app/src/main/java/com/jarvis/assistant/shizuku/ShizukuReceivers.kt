@@ -3,7 +3,11 @@ package com.jarvis.assistant.shizuku
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import com.jarvis.assistant.shizuku.server.ServerConstants
+import moe.shizuku.api.BinderContainer
+import moe.shizuku.server.IShizukuService
+import rikka.shizuku.Shizuku
 
 /**
  * Receives Shizuku IPC permission request events and `rikka.shizuku.intent.action.REQUEST_BINDER`
@@ -32,6 +36,32 @@ class ShizukuReceiver : BroadcastReceiver() {
             "rikka.shizuku.intent.action.REQUEST_BINDER" -> {
                 ShizukuCoordinator.refreshState(context)
             }
+        }
+    }
+}
+
+/**
+ * Fallback privileged Binder delivery receiver protected by
+ * `android.permission.INTERACT_ACROSS_USERS_FULL` (same privilege boundary as `ShizukuProvider`).
+ */
+class ShizukuBinderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action != ServerConstants.ARKITAK_BINDER_ACTION) return
+        if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) return
+        intent.setExtrasClassLoader(BinderContainer::class.java.classLoader)
+        @Suppress("DEPRECATION")
+        val container = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(ServerConstants.EXTRA_BINDER, BinderContainer::class.java)
+        } else {
+            intent.getParcelableExtra(ServerConstants.EXTRA_BINDER)
+        }
+        val binder = container?.binder ?: return
+        if (!runCatching { binder.pingBinder() }.getOrDefault(false)) return
+        val remoteUid = runCatching { IShizukuService.Stub.asInterface(binder).uid }.getOrDefault(-1)
+        if (remoteUid != 0 && remoteUid != 2000) return
+        runCatching {
+            Shizuku.onBinderReceived(binder, context.packageName)
+            ShizukuCoordinator.refreshState(context)
         }
     }
 }

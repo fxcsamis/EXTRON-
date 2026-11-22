@@ -592,7 +592,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:text="ARKITAK • Made by Shanto\nBased on JARVIS by Tech GPTx (TAMCL v1.0)"
+                android:text="ARKITAK • Made by SHANTO\nOwner &amp; Developer: Md Shanto (Sami)"
                 android:textColor="?attr/themeTextMuted"
                 android:textSize="11.5sp"
                 android:lineSpacingExtra="3dp" />

@@ -77,7 +77,7 @@ object TelegramMessageClassifier {
     )
 
     private val GREETING_ONLY_PREFIX = Regex(
-        "^(?:hey|hi|hello|yo|thanks|thank you|thx|ok|okay|lol|haha|gm|gn|bye)(?:\\s+(?:arkitak|jarvis|bro|mate|man|friend|there))?$"
+        "^(?:hey|hi|hello|yo|thanks|thank you|thx|ok|okay|lol|haha|gm|gn|bye)(?:\\s+(?:arkitak|bro|mate|man|friend|there))?$"
     )
 
     private val DEVICE_DATA_TARGET = Regex(
@@ -98,7 +98,7 @@ object TelegramMessageClassifier {
     )
 
     private val POLITE_OR_ADDRESS_PREFIX = Regex(
-        "^(?:(?:hey|hi|hello|yo)\\s+)?(?:arkitak|jarvis)[,:]?\\s+|" +
+        "^(?:(?:hey|hi|hello|yo)\\s+)?arkitak[,:]?\\s+|" +
             "^(?:please|pls|plz|kindly)\\s+|" +
             "^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?|" +
             "^(?:i\\s+need\\s+you\\s+to|i\\s+want\\s+you\\s+to|help\\s+me\\s+to?|tell\\s+arkitak\\s+to)\\s+"

@@ -20,6 +20,7 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -52,7 +53,12 @@ class AdbClient(
         get() = if (useTls) tlsOutputStream!! else plainOutputStream!!
 
     fun connect(timeoutMs: Int = 10_000) {
-        val candidates = if (host != "127.0.0.1") listOf(host, "127.0.0.1") else listOf(host)
+        val candidates = when {
+            host == "127.0.0.1" -> listOf("127.0.0.1")
+            isLocalInterfaceAddress(host) -> listOf("127.0.0.1", host)
+            else -> listOf(host, "127.0.0.1")
+        }
+        val connectTimeout = timeoutMs.coerceAtMost(1_500)
         var connectedHost = host
         var rawSocket: Socket? = null
         var connectError: Throwable? = null
@@ -60,7 +66,7 @@ class AdbClient(
             val s = Socket()
             try {
                 s.tcpNoDelay = true
-                s.connect(InetSocketAddress(targetHost, port), timeoutMs)
+                s.connect(InetSocketAddress(targetHost, port), connectTimeout)
                 s.soTimeout = timeoutMs
                 rawSocket = s
                 connectedHost = targetHost
@@ -193,6 +199,18 @@ class AdbClient(
             runCatching { tlsInputStream?.close() }
             runCatching { tlsOutputStream?.close() }
             runCatching { tlsSocket?.close() }
+        }
+    }
+
+    private fun isLocalInterfaceAddress(host: String): Boolean {
+        return try {
+            NetworkInterface.getNetworkInterfaces()?.toList()?.any { iface ->
+                iface.isUp && iface.inetAddresses?.toList()?.any { addr ->
+                    addr.hostAddress == host
+                } == true
+            } == true
+        } catch (_: Throwable) {
+            false
         }
     }
 }

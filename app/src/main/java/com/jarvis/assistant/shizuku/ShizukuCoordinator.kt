@@ -110,6 +110,10 @@ object ShizukuCoordinator {
                 }.also { it.start() }
             }
         }
+        // Pre-warm ADB RSA key & Conscrypt SSLContext off the main thread so pair/start is instant.
+        Thread {
+            runCatching { AdbKey.getOrCreate(PreferenceAdbKeyStore(prefs(app)), "ARKITAK").sslContext }
+        }.apply { isDaemon = true }.start()
         refreshState(app)
     }
 
@@ -253,7 +257,7 @@ object ShizukuCoordinator {
         appendLog("Starting Wireless ADB pairing to $cleanHost:$port…")
 
         return@withContext try {
-            val key = AdbKey(PreferenceAdbKeyStore(prefs(app)), "ARKITAK")
+            val key = AdbKey.getOrCreate(PreferenceAdbKeyStore(prefs(app)), "ARKITAK")
             val ok = AdbPairingClient(cleanHost, port, cleanCode, key).use { client ->
                 client.start()
             }
@@ -315,10 +319,12 @@ object ShizukuCoordinator {
         }
         appendLog("Starting Shizuku server…")
 
+        val cachedPort = prefs(app).getInt(KEY_LAST_CONNECT_PORT, -1).takeIf { it in 1..65535 }
         val snap = _snapshot.value
         var resolvedEndpoint = snap.connectEndpoint
         if (adbPort == null && resolvedEndpoint == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            resolvedEndpoint = discoverConnectEndpointOnce(app, timeoutMs = 2_500L)
+            val probeTimeout = if (cachedPort != null) 1_000L else 1_500L
+            resolvedEndpoint = discoverConnectEndpointOnce(app, timeoutMs = probeTimeout)
             if (resolvedEndpoint != null) {
                 onMdnsConnectDiscovered(app, resolvedEndpoint)
             }
@@ -329,7 +335,6 @@ object ShizukuCoordinator {
             ?: prefs(app).getString(KEY_LAST_HOST, null)
             ?: detectLocalDeviceIp()
             ?: "127.0.0.1"
-        val cachedPort = prefs(app).getInt(KEY_LAST_CONNECT_PORT, -1).takeIf { it in 1..65535 }
         val port = adbPort?.takeIf { it in 1..65535 }
             ?: resolvedEndpoint?.port
             ?: cachedPort
@@ -349,10 +354,12 @@ object ShizukuCoordinator {
             }
         }
 
-        // If a stale cached connect port failed, clear it and probe live mDNS once more
-        if (!result.launched && adbPort == null && port != null && resolvedEndpoint == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        // If launch failed on a cached/stale connect port (e.g. Wireless Debugging toggled/restarted),
+        // invalidate stale endpoint caches and re-probe live mDNS once more.
+        if (!result.launched && adbPort == null && port != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             prefs(app).edit().remove(KEY_LAST_CONNECT_PORT).apply()
-            val fresh = discoverConnectEndpointOnce(app, timeoutMs = 2_500L)
+            updateSnapshot { it.copy(connectEndpoint = null) }
+            val fresh = discoverConnectEndpointOnce(app, timeoutMs = 1_500L)
             if (fresh != null && (fresh.port != port || fresh.host != host)) {
                 onMdnsConnectDiscovered(app, fresh)
                 appendLog("Retrying server launch on fresh mDNS endpoint ${fresh.host}:${fresh.port}…")
@@ -366,8 +373,11 @@ object ShizukuCoordinator {
             OperationOutcome(true, ShizukuConnectionState.CONNECTED, result.message)
         } else {
             val pairedBefore = prefs(app).getBoolean(KEY_HAS_PAIRED, false)
+            val wirelessOn = WirelessDebuggingMonitor.status(app).wirelessDebuggingEnabled
             val msg = when {
                 result.launched -> result.message
+                !wirelessOn && !ShizukuStarter.isRootAvailable() ->
+                    "Wireless Debugging is OFF. Turn on 'Wireless debugging' in Developer options, then tap Start / Initialize Server."
                 !pairedBefore && !ShizukuStarter.isRootAvailable() ->
                     "${result.message} Pair this device via Wireless ADB Pairing (6-digit code) first, then retry."
                 else -> result.message

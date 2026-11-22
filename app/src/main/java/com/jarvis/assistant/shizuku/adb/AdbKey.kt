@@ -102,6 +102,24 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String = "ARKITAK") {
             0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00,
             0x04, 0x14
         )
+
+        @Volatile
+        private var cachedKey: Pair<String, AdbKey>? = null
+
+        fun getOrCreate(adbKeyStore: AdbKeyStore, name: String = "ARKITAK"): AdbKey {
+            if (adbKeyStore !is PreferenceAdbKeyStore) {
+                return AdbKey(adbKeyStore, name)
+            }
+            val current = cachedKey
+            if (current != null && current.first == name) {
+                return current.second
+            }
+            synchronized(this) {
+                val again = cachedKey
+                if (again != null && again.first == name) return again.second
+                return AdbKey(adbKeyStore, name).also { cachedKey = name to it }
+            }
+        }
     }
 
     private val encryptionKey: Key? = getOrCreateEncryptionKey()

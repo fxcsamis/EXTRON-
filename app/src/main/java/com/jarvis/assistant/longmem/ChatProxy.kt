@@ -345,7 +345,7 @@ object ChatProxy {
     // ------------------------------------------------------------------ the conversation itself (LLM #2)
 
     private fun disclosureLine(ctx: Context, text: String): String {
-        val owner = try { AppPreferences(ctx.applicationContext).userName.ifBlank { "my owner" } } catch (_: Exception) { "my owner" }
+        val owner = try { AppPreferences(ctx.applicationContext).userName.ifBlank { com.jarvis.assistant.security.DeveloperInfo.OWNER_FULL_NAME } } catch (_: Exception) { com.jarvis.assistant.security.DeveloperInfo.OWNER_FULL_NAME }
         val bangla = text.any { it in '\u0980'..'\u09FF' }
         val line = if (bangla) "আমি ARKITAK, $owner-এর AI সহকারী। উনি এখন ব্যস্ত, তাই আমি আপনার সাথে কথা বলছি।" else "Hi, I'm ARKITAK, $owner's AI assistant. $owner is busy right now, so I'm chatting for them."
         return "$line\n$text"
@@ -373,11 +373,13 @@ object ChatProxy {
         s.mutex.withLock {
             if (!s.active(System.currentTimeMillis()) || s.replies >= s.maxReplies) return
             val prefs = AppPreferences(ctx.applicationContext)
-            val owner = prefs.userName.ifBlank { "my owner" }
+            val owner = prefs.userName.ifBlank { com.jarvis.assistant.security.DeveloperInfo.OWNER_FULL_NAME }
             val bangla = incoming.any { it in '\u0980'..'\u09FF' }
             val style = LongMemory.byCat(ctx, Cat.PERSONALITY).filter { it.verified }.take(5).joinToString("; ") { it.text }
             val known = LongMemory.byCat(ctx, Cat.RELATIONSHIP).firstOrNull { it.subject.equals(s.contact, true) }?.text.orEmpty()
-            val system = "You are ARKITAK, the AI assistant of $owner. $owner is busy and asked you to chat with ${s.contact}${if (s.topic.isNotBlank()) " about: ${s.topic}" else ""}. " +
+            val system = "You are ARKITAK (developed by ${com.jarvis.assistant.security.DeveloperInfo.DEVELOPER_BRAND}), the AI assistant of $owner " +
+                "(owner profile: ${com.jarvis.assistant.security.DeveloperInfo.OWNER_FULL_NAME} / ${com.jarvis.assistant.security.DeveloperInfo.OWNER_ALIAS}, ${com.jarvis.assistant.security.DeveloperInfo.OWNER_GENDER}). " +
+                "$owner is busy and asked you to chat with ${s.contact}${if (s.topic.isNotBlank()) " about: ${s.topic}" else ""}. " +
                 "RULES: you are an AI assistant, never pretend to be $owner. Reply short and natural in the language of the other person's message. " +
                 "How $owner usually talks (use this tone, do not copy private details): ${style.ifBlank { "friendly and simple" }}. What $owner told you about ${s.contact}: ${known.ifBlank { "nothing" }}. " +
                 "Never share private information (address, passwords, money, health, secrets, other people's matters). Never promise, agree to, pay, schedule or decide anything for $owner: say you will pass it on. " +

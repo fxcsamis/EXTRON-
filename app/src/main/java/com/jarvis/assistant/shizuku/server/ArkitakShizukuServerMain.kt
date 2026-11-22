@@ -15,6 +15,7 @@ object ArkitakShizukuServerMain {
     @JvmStatic
     fun main(args: Array<String>) {
         try {
+            exemptHiddenApis()
             val hostPkg = args.getOrNull(0)?.takeIf { it.isNotBlank() } ?: "com.arkitak.assistant"
             val hostApk = args.getOrNull(1)?.takeIf { it.isNotBlank() } ?: ""
             runCatching {
@@ -26,6 +27,7 @@ object ArkitakShizukuServerMain {
             val msg = "Starting ARKITAK Shizuku server pid=${Process.myPid()} uid=${Process.myUid()} for $hostPkg"
             Log.i(TAG, msg)
             println(msg)
+            System.out.flush()
             @Suppress("DEPRECATION")
             Looper.prepareMainLooper()
             ArkitakShizukuService(hostPkg, hostApk)
@@ -33,7 +35,47 @@ object ArkitakShizukuServerMain {
         } catch (t: Throwable) {
             System.err.println("ArkitakShizukuServerMain fatal error: ${t.javaClass.name}: ${t.message}")
             t.printStackTrace(System.err)
+            System.err.flush()
             exitProcess(1)
+        }
+    }
+
+    /**
+     * Exempts all hidden API signatures (`"L"`) in the elevated `app_process` VM so
+     * Android 11-15 OEM ROMs never block reflection onto `ServiceManager`, `IActivityManager`,
+     * `IContentProvider`, `ContentProviderHolder`, or `IPackageManager`.
+     */
+    internal fun exemptHiddenApis() {
+        try {
+            val vmRuntimeClass = Class.forName("dalvik.system.VMRuntime")
+            val getRuntime = vmRuntimeClass.getDeclaredMethod("getRuntime").apply { isAccessible = true }
+            val runtime = getRuntime.invoke(null)
+            val setExemptions = vmRuntimeClass.getDeclaredMethod(
+                "setHiddenApiExemptions",
+                Array<String>::class.java
+            ).apply { isAccessible = true }
+            setExemptions.invoke(runtime, arrayOf("L"))
+            return
+        } catch (_: Throwable) {
+        }
+        // Double meta-reflection fallback for stricter ART builds
+        runCatching {
+            val forName = Class::class.java.getDeclaredMethod("forName", String::class.java)
+            val classArrayType = emptyArray<Class<*>>().javaClass
+            val getDeclaredMethod = Class::class.java.getDeclaredMethod(
+                "getDeclaredMethod",
+                String::class.java,
+                classArrayType
+            )
+            val vmRuntimeClass = forName.invoke(null, "dalvik.system.VMRuntime") as Class<*>
+            val getRuntime = getDeclaredMethod.invoke(vmRuntimeClass, "getRuntime", emptyArray<Class<*>>()) as java.lang.reflect.Method
+            val setExemptions = getDeclaredMethod.invoke(
+                vmRuntimeClass,
+                "setHiddenApiExemptions",
+                arrayOf<Class<*>>(Array<String>::class.java)
+            ) as java.lang.reflect.Method
+            val runtime = getRuntime.invoke(null)
+            setExemptions.invoke(runtime, arrayOf("L"))
         }
     }
 }

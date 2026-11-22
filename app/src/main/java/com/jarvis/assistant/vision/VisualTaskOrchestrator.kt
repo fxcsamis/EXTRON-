@@ -90,7 +90,7 @@ class VisualTaskOrchestrator(
             return@withContext TaskActionResult(false, "Spotify is not the foreground app.", verified = false)
         }
         val query = goal
-            .replace(Regex("(?i)\\b((?:jarvis|arkitak|architect)|spotify|please|find|search|look for|play|song|track|music|playlist|bajao|chalao|karo|kar do|do|dhundo|dhoondho|dhoondh|talaash|gaana|gana|meri|mera|par|mein|ko|the|a|an|on|in|my)\\b"), " ")
+            .replace(Regex("(?i)\\b((?:arkitak|architect)|spotify|please|find|search|look for|play|song|track|music|playlist|bajao|chalao|karo|kar do|do|dhundo|dhoondho|dhoondh|talaash|gaana|gana|meri|mera|par|mein|ko|the|a|an|on|in|my)\\b"), " ")
             .replace(Regex("\\s+"), " ").trim(' ', ',', '.', '!', '?', '"', '\'')
         if (query.length < 2) {
             return@withContext TaskActionResult(false, "Could not identify a song title in the request.", verified = false)

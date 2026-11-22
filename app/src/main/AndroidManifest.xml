@@ -234,6 +234,15 @@
         </receiver>
 
         <receiver
+            android:name=".shizuku.ShizukuBinderReceiver"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL">
+            <intent-filter>
+                <action android:name="com.arkitak.assistant.shizuku.BINDER_DELIVERED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name=".shizuku.ShizukuBootReceiver"
             android:exported="true">
             <intent-filter>

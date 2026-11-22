@@ -4008,7 +4008,7 @@ class JarvisConversationService : Service() {
         }
         val openTargetTerms = normalizedGoal.split(Regex("[^\\p{L}\\p{M}\\p{N}]+"))
             .filter { it.length >= 3 }
-            .filterNot { it in expectedAppWords || it in setOf("jarvis", "arkitak", "architect", "please", "open", "launch", "start", "app", "the", "khol", "kholo", "do") }
+            .filterNot { it in expectedAppWords || it in setOf("arkitak", "architect", "please", "open", "launch", "start", "app", "the", "khol", "kholo", "do") }
         if (expectedPackage != null && openIntent) {
             if (openTargetTerms.isEmpty()) return true to "Expected application is foreground: $packageName"
             val destinationMatched = elements.any { item ->
@@ -4020,7 +4020,7 @@ class JarvisConversationService : Service() {
 
         val targetTerms = normalizedGoal.split(Regex("[^\\p{L}\\p{M}\\p{N}]+"))
             .filter { it.length >= 3 }
-            .filterNot { it in setOf("jarvis", "arkitak", "architect", "please", "open", "launch", "start", "spotify", "youtube", "instagram", "playlist", "meri", "mera", "par", "mein", "find", "search", "look", "song", "track", "play", "karo", "kar", "do", "dhundo", "dhoondh", "liked", "reels", "posts", "unlike", "all", "every", "the", "for", "and", "with", "aur", "ko", "pe", "se", "ke", "ki", "ka", "bajao", "wale", "wali") }
+            .filterNot { it in setOf("arkitak", "architect", "please", "open", "launch", "start", "spotify", "youtube", "instagram", "playlist", "meri", "mera", "par", "mein", "find", "search", "look", "song", "track", "play", "karo", "kar", "do", "dhundo", "dhoondh", "liked", "reels", "posts", "unlike", "all", "every", "the", "for", "and", "with", "aur", "ko", "pe", "se", "ke", "ki", "ka", "bajao", "wale", "wali") }
         val matchingVisibleItems = elements.filter { item ->
             !item.isEditable && item.hasTextOrDesc && targetTerms.isNotEmpty() &&
                 targetTerms.all { term -> item.primaryLabel.lowercase(Locale.ROOT).contains(term) }
@@ -4724,8 +4724,8 @@ class JarvisConversationService : Service() {
 
         try {
             standbyActivatedTime = System.currentTimeMillis()
-            // Phrase grammar: allow single-word "jarvis", multi-syllable wake phrases, and [unk]
-            val grammar = "[" + (VALID_WAKE_PHRASES + ARKITAK_WAKE_PHRASES + "[unk]").joinToString(", ") { "\"$it\"" } + "]"
+            // Phrase grammar: allow ARKITAK multi-syllable wake phrases and [unk]
+            val grammar = "[" + (ARKITAK_WAKE_PHRASES + "[unk]").joinToString(", ") { "\"$it\"" } + "]"
             val rec = Recognizer(model, 16000.0f, grammar)
             rec.setWords(true)
             val spkModel = VoskModelManager.speakerModel
@@ -4784,25 +4784,12 @@ class JarvisConversationService : Service() {
     }
 
     // ARKITAK is not in the small offline English vocabulary, so it is matched through close
-    // phonetic word sequences ("ark it tack"). The original single-word wake phrases stay as a fallback.
+    // phonetic word sequences ("ark it tack" / "architect").
     private val ARKITAK_WAKE_PHRASES = setOf(
         "ark it tack", "arc it tack", "are kit tack",
         "hey ark it tack", "hey arc it tack", "hey are kit tack",
         "hi ark it tack", "ok ark it tack", "hello ark it tack",
         "architect", "hey architect", "ok architect", "hi architect", "hello architect"
-    )
-
-    private val VALID_WAKE_PHRASES = setOf(
-        "jarvis",
-        "hey jarvis",
-        "hi jarvis",
-        "hello jarvis",
-        "ok jarvis",
-        "okay jarvis",
-        "wake up jarvis",
-        "sun jarvis",
-        "suno jarvis",
-        "jarvis jarvis"
     )
 
     private fun checkVoskHypothesis(hypothesisJson: String?) {
@@ -4846,12 +4833,8 @@ class JarvisConversationService : Service() {
 
             val cleanPhrase = wordList.joinToString(" ")
             val isArkitakPhrase = ARKITAK_WAKE_PHRASES.any { cleanPhrase.contains(it) }
-            val isMatch = isArkitakPhrase ||
-                    cleanPhrase in VALID_WAKE_PHRASES ||
-                    VALID_WAKE_PHRASES.any { cleanPhrase.contains(it) } ||
-                    wordList.contains("jarvis")
 
-            if (!isMatch) {
+            if (!isArkitakPhrase) {
                 wakeLog("WAKE REJECTED: '$cleanPhrase' is not an exact valid wake phrase.")
                 return
             }
@@ -4864,34 +4847,10 @@ class JarvisConversationService : Service() {
             wakeLog("Vosk candidate hypothesis: '$cleanPhrase' (words=$wordList, avgConf=$avgConf, duration=${duration}s)")
 
             // 4. Acoustic Verification:
-            // 4. Acoustic Verification:
-            // "jarvis" must be specifically recognized with confidence
-            if (isArkitakPhrase && !wordList.contains("jarvis")) {
-                if (avgConf < 0.70) {
-                    wakeLog("WAKE REJECTED: ARKITAK phrase confidence too low ($avgConf < 0.70). Ignored.")
-                    return
-                }
-            } else {
-            val jarvisConf = wordConfMap["jarvis"] ?: 0.0
-            if (jarvisConf < 0.70) {
-                wakeLog("WAKE REJECTED: 'jarvis' word confidence too low ($jarvisConf < 0.70). Ignored.")
+            val minConf = if (wordList.size == 1) 0.75 else 0.70
+            if (avgConf < minConf) {
+                wakeLog("WAKE REJECTED: ARKITAK phrase confidence too low ($avgConf < $minConf). Ignored.")
                 return
-            }
-
-            if (wordList.size == 1 && wordList[0] == "jarvis") {
-                // Standalone single-word "jarvis"
-                if (avgConf < 0.75) {
-                    wakeLog("WAKE REJECTED: Standalone 'jarvis' failed checks (conf=$avgConf). Ignored.")
-                    return
-                }
-            } else {
-                // Multi-word phrases like "hey jarvis", "hello jarvis", "ok jarvis"
-                if (avgConf < 0.65) {
-                    wakeLog("WAKE REJECTED: Wake phrase failed checks (conf=$avgConf). Ignored.")
-                    return
-                }
-            }
-
             }
 
             // 5. Owner Voice Verification (if enabled)
@@ -5132,7 +5091,7 @@ class JarvisConversationService : Service() {
             "go to background", "go background", "go in background", "go in the background",
             "background me jao", "background mein jao", "send to background", "move to background",
             "minimize", "go home", "go to home", "go to home screen",
-            "go to sleep", "sleep jarvis", "sleep arkitak", "sleep architect", "enter standby", "standby mode", "go to standby",
+            "go to sleep", "sleep arkitak", "sleep architect", "enter standby", "standby mode", "go to standby",
             "take a break", "so jao"
         )
         return patterns.any { containsPhrase(clean, it) }

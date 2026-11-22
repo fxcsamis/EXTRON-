@@ -13,6 +13,7 @@ object ServerConstants {
     const val REQUEST_PERMISSION_ACTION = "$MANAGER_APPLICATION_ID.intent.action.REQUEST_PERMISSION"
     const val ARKITAK_REQUEST_PERMISSION_ACTION = "com.arkitak.assistant.shizuku.REQUEST_PERMISSION"
     const val ARKITAK_PERMISSION_EVENT_ACTION = "com.arkitak.assistant.shizuku.PERMISSION_EVENT"
+    const val ARKITAK_BINDER_ACTION = "com.arkitak.assistant.shizuku.BINDER_DELIVERED"
     const val BINDER_TRANSACTION_getApplications = 10001
     const val BINDER_TRANSACTION_transact = ShizukuApiConstants.BINDER_TRANSACTION_transact
     const val EXTRA_BINDER = "moe.shizuku.privileged.api.intent.extra.BINDER"

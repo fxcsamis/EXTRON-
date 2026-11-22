@@ -88,25 +88,50 @@ class ArkitakShizukuService(
     private val managerAppIds: Set<Int> = resolveManagerAppIds()
 
     init {
+        // Deliver Binder directly to the host app FIRST without waiting for all-package enumeration.
+        thread(isDaemon = true) {
+            runCatching {
+                sendBinderToUserApp(hostPackageName, 0)
+                if (!isHostAttached()) {
+                    sendBinderBroadcastFallback(hostPackageName, 0)
+                }
+                sendBinderToAllClients()
+            }.onFailure { t ->
+                println("Initial binder delivery thread error: ${t.javaClass.simpleName}: ${t.message}")
+                t.printStackTrace(System.out)
+            }
+        }
         mainHandler.post {
-            sendBinderToAllClients()
             scheduleHostBinderRetry(attempt = 1)
             monitorForegroundRequests()
         }
     }
 
+    private fun isHostAttached(): Boolean = synchronized(clients) {
+        clients.any { it.packageName == hostPackageName }
+    }
+
     private fun scheduleHostBinderRetry(attempt: Int) {
-        if (attempt > 4) return
-        val hasHostAttached = synchronized(clients) { clients.any { it.packageName == hostPackageName } }
-        if (hasHostAttached) return
+        val delaysMs = longArrayOf(300L, 600L, 1_000L, 1_500L, 2_500L)
+        if (attempt > delaysMs.size) return
+        if (isHostAttached()) return
         mainHandler.postDelayed({
-            val attachedNow = synchronized(clients) { clients.any { it.packageName == hostPackageName } }
-            if (!attachedNow) {
+            if (!isHostAttached()) {
                 println("Retrying Binder delivery to $hostPackageName (attempt $attempt)...")
-                sendBinderToUserApp(hostPackageName, 0)
+                thread(isDaemon = true) {
+                    val userIds = linkedSetOf(0).apply { addAll(getUserIdsViaHiddenApi()) }
+                    for (uid in userIds) {
+                        sendBinderToUserApp(hostPackageName, uid)
+                    }
+                    if (!isHostAttached()) {
+                        for (uid in userIds) {
+                            sendBinderBroadcastFallback(hostPackageName, uid)
+                        }
+                    }
+                }
                 scheduleHostBinderRetry(attempt + 1)
             }
-        }, 1_000L * attempt)
+        }, delaysMs[attempt - 1])
     }
 
     private fun resolveManagerAppIds(): Set<Int> {
@@ -124,7 +149,9 @@ class ArkitakShizukuService(
 
     private fun isManagerCaller(callingUid: Int): Boolean {
         if (callingUid == serverUid || callingUid == Process.ROOT_UID) return true
-        return getAppId(callingUid) in managerAppIds
+        if (getAppId(callingUid) in managerAppIds) return true
+        val pkgs = resolvePackagesForUid(callingUid)
+        return hostPackageName in pkgs || ServerConstants.MANAGER_APPLICATION_ID in pkgs
     }
 
     private fun enforceManagerPermission(func: String) {
@@ -239,20 +266,28 @@ class ArkitakShizukuService(
         userServices[key] = record
 
         val apkPath = resolvePackageSourceDir(component.packageName, getUserId(callingUid)) ?: hostSourceDir
+        val combinedCp = buildList {
+            if (apkPath.isNotBlank()) add(apkPath)
+            if (hostSourceDir.isNotBlank() && hostSourceDir != apkPath) add(hostSourceDir)
+        }.joinToString(":")
+        val escapedCp = combinedCp.replace("'", "'\\''")
+        val escapedApk = apkPath.replace("'", "'\\''")
         val appProcess = if (use32 && File("/system/bin/app_process32").exists()) {
             "/system/bin/app_process32"
         } else {
-            "/system/bin/app_process"
+            File("/system/bin/app_process64").takeIf { it.exists() }?.absolutePath ?: "/system/bin/app_process"
         }
         val cmd = buildString {
-            append("CLASSPATH=").append(apkPath).append(' ')
+            append("env CLASSPATH='").append(escapedCp).append("' ")
             append(appProcess).append(" /system/bin ")
             append("--nice-name=").append(component.packageName).append(':').append(suffix).append(' ')
-            append("rikka.shizuku.server.UserService ")
+            append(ArkitakUserServiceMain::class.java.name).append(' ')
             append("--token=").append(token).append(' ')
             append("--package=").append(component.packageName).append(' ')
             append("--class=").append(component.className).append(' ')
-            append("--uid=").append(callingUid)
+            append("--uid=").append(callingUid).append(' ')
+            append("--host-package=").append(hostPackageName).append(' ')
+            append("--apk='").append(escapedApk).append('\'')
             if (debug) append(" --debug-name=").append(component.packageName).append(':').append(suffix)
         }
         thread(isDaemon = true) {
@@ -563,6 +598,17 @@ class ArkitakShizukuService(
         }, 10_000L)
     }
 
+    private fun sendBinderBroadcastFallback(packageName: String, userId: Int) {
+        if (packageName != hostPackageName) return
+        val binderIntent = Intent(ServerConstants.ARKITAK_BINDER_ACTION).apply {
+            setPackage(hostPackageName)
+            component = ComponentName(hostPackageName, "com.jarvis.assistant.shizuku.ShizukuBinderReceiver")
+            putExtra(ServerConstants.EXTRA_BINDER, BinderContainer(this@ArkitakShizukuService))
+        }
+        startBroadcastViaHiddenApi(binderIntent, userId)
+        println("Dispatched fallback Binder broadcast to $hostPackageName (user $userId)")
+    }
+
     private fun sendBinderToUserApp(packageName: String, userId: Int) {
         val authority = "$packageName.shizuku"
         val token = Binder()
@@ -572,7 +618,22 @@ class ArkitakShizukuService(
                 return
             }
             val amIfc = runCatching { Class.forName("android.app.IActivityManager") }.getOrNull() ?: am.javaClass
-            val getProvider = amIfc.methods.firstOrNull {
+            val getProvider = runCatching {
+                amIfc.getMethod(
+                    "getContentProviderExternal",
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    IBinder::class.java,
+                    String::class.java
+                )
+            }.getOrNull() ?: runCatching {
+                amIfc.getMethod(
+                    "getContentProviderExternal",
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    IBinder::class.java
+                )
+            }.getOrNull() ?: amIfc.methods.firstOrNull {
                 it.name == "getContentProviderExternal" && it.parameterTypes.size >= 3
             } ?: am.javaClass.methods.firstOrNull {
                 it.name == "getContentProviderExternal" && it.parameterTypes.size >= 3
@@ -607,11 +668,19 @@ class ArkitakShizukuService(
                 println(msg)
             }
             runCatching {
-                val removeProvider = amIfc.methods.firstOrNull { it.name == "removeContentProviderExternal" }
-                    ?: am.javaClass.methods.firstOrNull { it.name == "removeContentProviderExternal" }
-                removeProvider?.let {
-                    it.isAccessible = true
-                    it.invoke(am, authority, token)
+                val removeAsUser = amIfc.methods.firstOrNull {
+                    it.name == "removeContentProviderExternalAsUser" && it.parameterTypes.size == 3
+                }
+                if (removeAsUser != null) {
+                    removeAsUser.isAccessible = true
+                    removeAsUser.invoke(am, authority, token, userId)
+                } else {
+                    val removeProvider = amIfc.methods.firstOrNull { it.name == "removeContentProviderExternal" }
+                        ?: am.javaClass.methods.firstOrNull { it.name == "removeContentProviderExternal" }
+                    removeProvider?.let {
+                        it.isAccessible = true
+                        it.invoke(am, authority, token)
+                    }
                 }
             }
         } catch (t: Throwable) {
@@ -627,6 +696,13 @@ class ArkitakShizukuService(
         val candidateMethods = buildList {
             if (icpClass != null) addAll(icpClass.methods.filter { it.name == "call" })
             addAll(provider.javaClass.methods.filter { it.name == "call" })
+        }.sortedBy { m ->
+            when {
+                m.parameterTypes.firstOrNull()?.name == "android.content.AttributionSource" -> 0
+                m.parameterTypes.size == 6 && m.parameterTypes[0] == String::class.java -> 1
+                m.parameterTypes.size == 5 && m.parameterTypes[0] == String::class.java -> 2
+                else -> 3
+            }
         }
         val pkg = if (serverUid == 0) "root" else "com.android.shell"
         var lastError: Throwable? = null
@@ -639,9 +715,13 @@ class ArkitakShizukuService(
                     p.size == 5 && p[0].name == "android.content.AttributionSource" -> {
                         val attr: Any? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             runCatching {
-                                android.content.AttributionSource.Builder(serverUid)
+                                val b = android.content.AttributionSource.Builder(serverUid)
                                     .setPackageName(pkg)
-                                    .build()
+                                runCatching {
+                                    b.javaClass.getMethod("setPid", Int::class.javaPrimitiveType)
+                                        .invoke(b, Process.myPid())
+                                }
+                                b.build()
                             }.getOrNull()
                         } else {
                             null
@@ -829,29 +909,54 @@ class ArkitakShizukuService(
         try {
             val am = getActivityManagerService() ?: return
             val amIfc = runCatching { Class.forName("android.app.IActivityManager") }.getOrNull() ?: am.javaClass
-            val m = amIfc.methods.firstOrNull { it.name == "broadcastIntent" && it.parameterTypes.size >= 12 }
-                ?: am.javaClass.methods.firstOrNull { it.name == "broadcastIntent" && it.parameterTypes.size >= 12 }
-            if (m != null) {
-                m.isAccessible = true
-                val args = arrayOfNulls<Any?>(m.parameterTypes.size)
-                var idx = 0
-                args[idx++] = null // caller
-                args[idx++] = intent
-                args[idx++] = null // resolvedType
-                args[idx++] = null // resultTo
-                args[idx++] = 0 // resultCode
-                args[idx++] = null // resultData
-                args[idx++] = null // map
-                args[idx++] = null // requiredPermissions
-                args[idx++] = -1 // appOp
-                args[idx++] = null // options
-                args[idx++] = false // serialized
-                args[idx++] = false // sticky
-                if (idx < args.size) args[idx] = userId
-                m.invoke(am, *args)
+            val mWithFeature = (amIfc.methods.firstOrNull {
+                it.name == "broadcastIntentWithFeature" && it.parameterTypes.size >= 13 && it.parameterTypes.getOrNull(2) == Intent::class.java
+            } ?: am.javaClass.methods.firstOrNull {
+                it.name == "broadcastIntentWithFeature" && it.parameterTypes.size >= 13 && it.parameterTypes.getOrNull(2) == Intent::class.java
+            })
+            val mLegacy = (amIfc.methods.firstOrNull {
+                it.name == "broadcastIntent" && it.parameterTypes.size >= 12 && it.parameterTypes.getOrNull(1) == Intent::class.java
+            } ?: am.javaClass.methods.firstOrNull {
+                it.name == "broadcastIntent" && it.parameterTypes.size >= 12 && it.parameterTypes.getOrNull(1) == Intent::class.java
+            })
+            val method = mWithFeature ?: mLegacy ?: return
+            method.isAccessible = true
+            val args = arrayOfNulls<Any?>(method.parameterTypes.size)
+            var idx = 0
+            args[idx++] = null // caller
+            if (method === mWithFeature) {
+                args[idx++] = null // callingFeatureId
             }
+            args[idx++] = intent
+            args[idx++] = null // resolvedType
+            args[idx++] = null // resultTo
+            args[idx++] = 0 // resultCode
+            args[idx++] = null // resultData
+            args[idx++] = null // map
+            args[idx++] = null // requiredPermissions
+            if (idx < args.size && method.parameterTypes[idx] == Array<String>::class.java) {
+                args[idx++] = null // excludedPermissions
+            }
+            if (idx < args.size && method.parameterTypes[idx] == Int::class.javaPrimitiveType) {
+                args[idx++] = -1 // appOp
+            }
+            if (idx < args.size && method.parameterTypes[idx] == Bundle::class.java) {
+                args[idx++] = null // options
+            }
+            if (idx < args.size && method.parameterTypes[idx] == Boolean::class.javaPrimitiveType) {
+                args[idx++] = false // serialized
+            }
+            if (idx < args.size && method.parameterTypes[idx] == Boolean::class.javaPrimitiveType) {
+                args[idx++] = false // sticky
+            }
+            if (idx < args.size && method.parameterTypes[idx] == Int::class.javaPrimitiveType) {
+                args[idx] = userId
+            }
+            method.invoke(am, *args)
         } catch (t: Throwable) {
-            Log.w(TAG, "broadcastIntent failed: ${t.message}")
+            val real = (t as? java.lang.reflect.InvocationTargetException)?.targetException ?: t
+            println("broadcastIntent failed: ${real.javaClass.simpleName}: ${real.message}")
+            Log.w(TAG, "broadcastIntent failed: ${real.message}")
         }
     }
 

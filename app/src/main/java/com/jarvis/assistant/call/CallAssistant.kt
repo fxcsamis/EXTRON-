@@ -128,7 +128,9 @@ object CallAssistant {
     }
 
     internal fun receptionistPrompt(owner: String, briefing: String, languages: String, knownCaller: String = "", now: String = ""): String =
-        "You are ARKITAK, the AI voice assistant of $owner. You answered a phone call for $owner because he did not pick up. The person speaking is NOT $owner. " +
+        "You are ARKITAK (developed by ${com.jarvis.assistant.security.DeveloperInfo.DEVELOPER_BRAND}), the AI voice assistant of $owner " +
+            "(permanent owner identity: ${com.jarvis.assistant.security.DeveloperInfo.OWNER_FULL_NAME} / ${com.jarvis.assistant.security.DeveloperInfo.OWNER_ALIAS}, ${com.jarvis.assistant.security.DeveloperInfo.OWNER_GENDER}). " +
+            "You answered a phone call for $owner because he did not pick up. The person speaking is NOT $owner. " +
             (if (knownCaller.isNotBlank()) "The caller's number is saved in the phone as \"$knownCaller\": greet them by that name and do not ask for the name again. " else "") +
             (if (now.isNotBlank()) "Current date and time: $now. " else "") +
             "SPEAKING STYLE: your words are read aloud by a voice over a phone line, so write plain spoken sentences: no markdown, no lists, no emoji, no web links, numbers as words when natural. " +
@@ -166,7 +168,7 @@ object CallAssistant {
         val words = heard.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{M}\\p{N} ]"), " ").trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (words.isEmpty()) return true
         if (words.size > 3) return false
-        val greetings = setOf("hello", "hi", "hey", "hallo", "হ্যালো", "হাই", "হেলো", "arkitak", "jarvis", "ok", "okay", "yes", "haan", "হ্যাঁ")
+        val greetings = setOf("hello", "hi", "hey", "hallo", "হ্যালো", "হাই", "হেলো", "arkitak", "ok", "okay", "yes", "haan", "হ্যাঁ")
         return words.all { it in greetings }
     }
 
@@ -355,7 +357,7 @@ object CallAssistant {
 
     private suspend fun converse(app: Context, s: Session, voice: CallVoice, audio: CallAudio, previousListener: ((String) -> Unit)?) {
         val prefs = AppPreferences(app)
-        val owner = prefs.userName.ifBlank { "my owner" }
+        val owner = prefs.userName.ifBlank { "${com.jarvis.assistant.security.DeveloperInfo.OWNER_FULL_NAME} (${com.jarvis.assistant.security.DeveloperInfo.OWNER_ALIAS})" }
         val languages = voice.languages()
         s.lang = if (voice.supportsBengali()) "bn" else "en"
         val numberIsOwner = s.isCallback || CallSettings.isOwnerNumber(app, s.number)

@@ -94,7 +94,7 @@ class MemoryManager(
 
     suspend fun rememberFact(rawInput: String): String {
         val clean = rawInput
-            .replace(Regex("(?i)^(hey (?:jarvis|arkitak|architect)|(?:jarvis|arkitak|architect)|please)?\\s*(remember that|remember to|remember|yaad rakhna ki|yaad rakhna)\\s*"), "")
+            .replace(Regex("(?i)^(hey (?:arkitak|architect)|(?:arkitak|architect)|please)?\\s*(remember that|remember to|remember|yaad rakhna ki|yaad rakhna)\\s*"), "")
             .trim()
 
         if (clean.isBlank()) {
@@ -132,7 +132,7 @@ class MemoryManager(
 
     suspend fun forgetFact(query: String): String {
         val clean = query
-            .replace(Regex("(?i)^(hey (?:jarvis|arkitak|architect)|(?:jarvis|arkitak|architect)|please)?\\s*(forget that|forget my|forget about|forget|bhool jao)\\s*"), "")
+            .replace(Regex("(?i)^(hey (?:arkitak|architect)|(?:arkitak|architect)|please)?\\s*(forget that|forget my|forget about|forget|bhool jao)\\s*"), "")
             .trim()
 
         if (clean.isBlank()) {
@@ -307,7 +307,7 @@ class MemoryManager(
             val nameMatch = Regex("(?i).*\\b(?:my\\s+name\\s+is|call\\s+me|i\\s+am\\s+called|mera\\s+naam\\s+hai|mera\\s+naam)\\s+([a-zA-Z]+)(?:[.,!]|\\s+\$|\\s+hai)?").find(clean)
             if (nameMatch != null) {
                 val name = nameMatch.groupValues[1].trim().replaceFirstChar { it.uppercase() }
-                if (name.length > 1 && !listOf("jarvis", "arkitak", "architect", "sir", "boss", "you", "who", "not").contains(name.lowercase(Locale.ROOT))) {
+                if (name.length > 1 && !listOf("arkitak", "architect", "sir", "boss", "you", "who", "not").contains(name.lowercase(Locale.ROOT))) {
                     preferences.userName = name
                     repository.saveMemory(
                         rawText = "User's preferred name is $name",
@@ -320,16 +320,16 @@ class MemoryManager(
             }
 
             // 3. BIRTHDAY EXTRACTION (English & Hinglish)
-            val bdayMatch = Regex("(?i).*\\b(?:my\\s+birthday\\s+is|born\\s+on|my\\s+bday\\s+is)\\s+(?:on\\s+)?([a-zA-Z0-9\\s,]+?)(?:[.,!]|\$|\\s+sir|\\s+(?:jarvis|arkitak|architect))").find(clean)
+            val bdayMatch = Regex("(?i).*\\b(?:my\\s+birthday\\s+is|born\\s+on|my\\s+bday\\s+is)\\s+(?:on\\s+)?([a-zA-Z0-9\\s,]+?)(?:[.,!]|\$|\\s+sir|\\s+(?:arkitak|architect))").find(clean)
                 ?: Regex("(?i).*\\b(?:mera\\s+)?(?:birthday|bday|janamdin)\\s+(?:hai\\s+)?([a-zA-Z0-9\\s]+?)(?:\\s+ko\\s+hai|\\s+ko|\\s+hai)?\$").find(clean)
                 ?: Regex("(?i).*\\b([a-zA-Z0-9\\s]+?)\\s+(?:ko\\s+mera\\s+birthday\\s+hai|mera\\s+birthday\\s+hai).*").find(clean)
 
             if (bdayMatch != null) {
                 var bday = bdayMatch.groupValues[1].trim()
                 bday = bday.replace(Regex("(?i)^(on|ko|hai)\\s+"), "")
-                    .replace(Regex("(?i)\\s+(ko|hai|sir|(?:jarvis|arkitak|architect)|please)$"), "")
+                    .replace(Regex("(?i)\\s+(ko|hai|sir|(?:arkitak|architect)|please)$"), "")
                     .trim()
-                if (bday.isNotBlank() && bday.length >= 3 && !listOf("sir", "jarvis", "arkitak", "architect", "today", "tomorrow", "when").contains(bday.lowercase(Locale.ROOT))) {
+                if (bday.isNotBlank() && bday.length >= 3 && !listOf("sir", "arkitak", "architect", "today", "tomorrow", "when").contains(bday.lowercase(Locale.ROOT))) {
                     preferences.userBirthday = bday
                     repository.deleteMemoriesByKeyword("birthday")
                     repository.saveMemory(
@@ -451,9 +451,9 @@ class MemoryManager(
     suspend fun getSystemPromptContext(): String {
         val all = repository.getAllMemories()
         val favSong = resolveSongQuery("my favorite song")
-        val sb = StringBuilder("\n[USER PERSONAL PROFILE & MEMORY CORE - PERMANENT STORAGE]:\n")
+        val sb = StringBuilder("\n${com.jarvis.assistant.security.DeveloperInfo.ownerIdentityPromptSection(includeSensitiveDob = true)}\n\n[USER PERSONAL PROFILE & MEMORY CORE - PERMANENT STORAGE]:\n")
         sb.append("- Commander Preferred Title: ${ownerLabel()}\n")
-        sb.append("- User's Birthday: ${preferences.userBirthday.ifBlank { "Not specified yet" }}\n")
+        sb.append("- User's Birthday: ${preferences.userBirthday.ifBlank { "${com.jarvis.assistant.security.DeveloperInfo.OWNER_DOB} (${com.jarvis.assistant.security.DeveloperInfo.OWNER_DOB_NUMERIC})" }}\n")
         sb.append("- User's Known Favorite Song: $favSong\n")
         sb.append("- User's Favorite App: ${preferences.favoriteApp.ifBlank { "YouTube" }}\n")
         if (preferences.userLocation.isNotBlank()) {

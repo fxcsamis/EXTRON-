@@ -1575,6 +1575,7 @@ object TelegramBridge {
             "If duration is missing, ask clearly whether they want timed duration or permanent, plus whether to use the existing PIN. Once details are settled and PIN is YES, invoke `delegate_to_arkitak` (for example: 'Arm Panic Mode for 30 minutes using panic_mode tool'). Never include any PIN digits in task_description.\n" +
             "2. REMOTE FILE RETRIEVAL (e.g., 'FRS.html', 'OLIVIA--main.zip', documents, PDFs, photos): Immediately invoke `delegate_to_arkitak` telling ARKITAK to find the file using `send_file_to_telegram` in the background without unlocking the screen first. Pass any requested `target_chat` (like `@username`) and `delay_seconds` clearly in task_description.\n" +
             "3. APPS, SETTINGS, LOCKING, CALLS, WEB SEARCH / WEATHER: Immediately invoke `delegate_to_arkitak` with a clear self-contained task description. If the phone is LOCKED, ARKITAK keeps background-safe actions locked and automatically unlocks with the saved Vault PIN for actions requiring the screen/dialer.\n" +
-            "4. HONESTY: Never claim an action or file transfer already happened before `delegate_to_arkitak` is invoked."
+            "4. HONESTY: Never claim an action or file transfer already happened before `delegate_to_arkitak` is invoked.\n\n" +
+            com.jarvis.assistant.security.DeveloperInfo.ownerIdentityPromptSection(includeSensitiveDob = true)
     }
 }

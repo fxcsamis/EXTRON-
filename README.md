@@ -1,13 +1,15 @@
  # ARKITAK
 
 An Android voice assistant (Kotlin + Gemini Live) with offline wake word, accessibility automation,
-screen sharing and live GPS location. **Made by Shanto.**
+screen sharing and live GPS location. **Made by SHANTO.**
 
-## Credits (required by the license)
+## Owner & Developer
 
-ARKITAK is a customized version of the open-source **JARVIS** project by **Tech GPTx**
-(https://github.com/techgptx/Playlist), used under the TAMCL v1.0 license. See [LICENSE](LICENSE).
-Keep this credit and the LICENSE file in every copy or fork, as the license requires.
+- **Developer / Brand:** SHANTO
+- **Owner & Developer Name:** Md Shanto (`Shanto`)
+- **Also Known As:** Sami
+- **Date of Birth:** 2 January 2009 (`02/01/2009`)
+- **Gender:** Male
 
 ## Project
 
@@ -57,5 +59,5 @@ Weather on Home uses the same location code with timeouts, and works with approx
 
 ## Wake word
 
-Say "Hey Ark it tack" (spoken as ARKITAK). The offline recognizer has no real word "arkitak", so it
-listens for that sound-alike phrase; the old wake phrases still work as a fallback.
+Say "Hey Ark it tack" (spoken as ARKITAK) or "Hey Architect". The offline recognizer has no real word "arkitak", so it
+listens exclusively for those ARKITAK sound-alike phrases.

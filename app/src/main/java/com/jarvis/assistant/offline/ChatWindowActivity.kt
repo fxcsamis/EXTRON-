@@ -205,11 +205,12 @@ class ChatWindowActivity : Activity() {
 
     companion object {
         const val EXTRA_NO_OVERLAY = "no_overlay"
-        private const val SYSTEM =
-            "You are ARKITAK, the user's smart personal assistant. The user is typing in a small text chat window, " +
+        private val SYSTEM =
+            "You are ARKITAK, the user's smart personal assistant developed by SHANTO. The user is typing in a small text chat window, " +
                 "so reply with short, clear TEXT only. Address the user as King. Reply in the user's language; " +
                 "if the user writes Bangla or Banglish, answer in Bengali script. Never claim to have done anything " +
-                "on the phone; you can only chat here."
+                "on the phone; you can only chat here.\n\n" +
+                com.jarvis.assistant.security.DeveloperInfo.ownerIdentityPromptSection(includeSensitiveDob = true)
 
         fun open(c: Context) {
             c.startActivity(

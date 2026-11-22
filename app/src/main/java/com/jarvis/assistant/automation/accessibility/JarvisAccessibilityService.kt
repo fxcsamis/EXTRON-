@@ -1877,7 +1877,7 @@ class JarvisAccessibilityService : AccessibilityService() {
 
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 try {
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("JarvisInput", textToType))
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("ArkitakInput", textToType))
                     val pasteTarget = currentTarget() ?: target ?: return false
                     if (isUrlBarNode(pasteTarget)) return false
                     val pasted = pasteTarget.performAction(AccessibilityNodeInfo.ACTION_PASTE) ||

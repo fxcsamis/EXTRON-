@@ -12,7 +12,7 @@ internal object NicknameText {
         "play", "plays", "playing", "chalao", "chalaw", "chalaao", "chalo", "chala", "bajao", "baja", "sunao", "suno", "shunao", "shono",
         "koro", "kor", "kore", "korun", "dao", "din", "de", "do", "den", "ta", "ti", "tar", "tai", "gan", "gaan", "gana", "gane", "gaan", "ganta", "gantar",
         "song", "songs", "music", "audio", "mp3", "track", "my", "amar", "amader", "mera", "meri", "the", "a", "an", "please", "plz", "pls",
-        "ekta", "ekti", "ke", "from", "phone", "local", "offline", "sd", "card", "on", "in", "to", "vai", "bhai", "bro", "arkitak", "jarvis",
+        "ekta", "ekti", "ke", "from", "phone", "local", "offline", "sd", "card", "on", "in", "to", "vai", "bhai", "bro", "arkitak",
         "file", "faile", "ei", "oi", "oita", "eita", "shuru", "suru", "start", "open", "khulo", "kholo",
         "গান", "গানটি", "গানটা", "গানের", "চালাও", "চালিয়ে", "চালান", "বাজাও", "শোনাও", "শোনান", "করো", "কর", "দাও", "দিন", "আমার", "আমাকে", "একটা", "একটি",
         "টা", "টি", "মিউজিক", "সং", "অডিও", "প্লে", "ফাইল", "খোলো", "ওই", "এই"

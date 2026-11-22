@@ -30,6 +30,7 @@ class AdbPairingService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pairingMdns: AdbMdns? = null
+    private var connectMdns: AdbMdns? = null
 
     @Volatile
     private var discoveredEndpoint: AdbMdnsEndpoint? = null
@@ -90,6 +91,15 @@ class AdbPairingService : Service() {
                     notifyResult("Waiting for Wireless Debugging 'Pair device with pairing code'…", ready = false)
                 }
             }.apply { start() }
+        }
+        if (connectMdns == null) {
+            connectMdns = AdbMdns(this, AdbMdns.TLS_CONNECT) { endpoint ->
+                ShizukuCoordinator.onMdnsConnectDiscovered(applicationContext, endpoint)
+            }.apply { start() }
+        }
+        scope.launch {
+            val prefs = getSharedPreferences("arkitak_shizuku_adb", Context.MODE_PRIVATE)
+            runCatching { AdbKey.getOrCreate(PreferenceAdbKeyStore(prefs), "ARKITAK").sslContext }
         }
     }
 
@@ -163,6 +173,8 @@ class AdbPairingService : Service() {
     override fun onDestroy() {
         runCatching { pairingMdns?.stop() }
         pairingMdns = null
+        runCatching { connectMdns?.stop() }
+        connectMdns = null
         scope.cancel()
         super.onDestroy()
     }

@@ -7,6 +7,7 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -209,7 +210,11 @@ class AdbPairingClient(
     }
 
     private fun setupTlsConnection() {
-        val candidates = if (host != "127.0.0.1") listOf(host, "127.0.0.1") else listOf(host)
+        val candidates = when {
+            host == "127.0.0.1" -> listOf("127.0.0.1")
+            isLocalInterfaceAddress(host) -> listOf("127.0.0.1", host)
+            else -> listOf(host, "127.0.0.1")
+        }
         var connectedHost = host
         var tcpSocket: Socket? = null
         var connectError: Throwable? = null
@@ -217,7 +222,7 @@ class AdbPairingClient(
             val s = Socket()
             try {
                 s.tcpNoDelay = true
-                s.connect(InetSocketAddress(targetHost, port), 10_000)
+                s.connect(InetSocketAddress(targetHost, port), 2_500)
                 tcpSocket = s
                 connectedHost = targetHost
                 break
@@ -311,6 +316,18 @@ class AdbPairingClient(
         runCatching { sslSocket?.close() }
         runCatching { socket?.close() }
         pairingContext?.close()
+    }
+
+    private fun isLocalInterfaceAddress(host: String): Boolean {
+        return try {
+            NetworkInterface.getNetworkInterfaces()?.toList()?.any { iface ->
+                iface.isUp && iface.inetAddresses?.toList()?.any { addr ->
+                    addr.hostAddress == host
+                } == true
+            } == true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     companion object {

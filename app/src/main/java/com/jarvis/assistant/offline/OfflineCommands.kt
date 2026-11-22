@@ -37,6 +37,7 @@ object OfflineCommands {
     val HELP = """
 ARKITAK অফলাইন কমান্ড (LLM/ইন্টারনেট লাগে না):
 • status — ফোনের সব তথ্য একসাথে
+• owner — ARKITAK ওনার ও ডেভেলপার প্রোফাইল
 • battery, storage, network, time, device
 • torch on / torch off
 • volume up / down / max / mute
@@ -133,6 +134,10 @@ SMS দিয়ে: ARK <password> <কমান্ড>   যেমন: ARK akt
         if (has(t, "network", "wifi", "internet", "net", "নেট", "ইন্টারনেট", "নেটওয়ার্ক")) return network(c)
         if (has(t, "time", "date", "সময়", "তারিখ", "কয়টা")) return timeNow()
         if (has(t, "device", "model", "android version", "ডিভাইস")) return device()
+
+        if (has(t, "owner", "creator", "developer", "about", "shanto", "sami", "মালিক", "ওনার", "ডেভেলপার")) {
+            return com.jarvis.assistant.security.DeveloperInfo.offlineOwnerCard()
+        }
 
         return null
     }

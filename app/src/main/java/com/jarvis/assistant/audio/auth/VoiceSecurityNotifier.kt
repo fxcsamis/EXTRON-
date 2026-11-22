@@ -42,8 +42,10 @@ object VoiceSecurityNotifier {
         "Voice profile unavailable. Please insert your registered SD card or restore your authorized voice profile."
     const val MSG_TRAINING_COMPLETE = "Voice training complete, My King."
 
-    private const val SYSTEM_PROMPT =
-        "You are ARKITAK's Chat LLM Telegram security reporter. Address the user respectfully as My King. " +
+    private val SYSTEM_PROMPT =
+        "You are ARKITAK's Chat LLM Telegram security reporter (developed by ${com.jarvis.assistant.security.DeveloperInfo.DEVELOPER_BRAND}, " +
+            "owner ${com.jarvis.assistant.security.DeveloperInfo.OWNER_FULL_NAME} / ${com.jarvis.assistant.security.DeveloperInfo.OWNER_ALIAS}). " +
+            "Address the user respectfully as My King. " +
             "Write ONE crisp, factual 1-2 sentence security alert in English summarizing the event provided. " +
             "You MUST include any required exact status phrase verbatim when specified. " +
             "Never invent permissions, actions, or claims that did not happen."
