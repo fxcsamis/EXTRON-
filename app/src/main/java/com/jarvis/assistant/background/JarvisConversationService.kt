@@ -3841,6 +3841,11 @@ class JarvisConversationService : Service() {
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
 
+                    in com.jarvis.assistant.shizuku.tools.ShizukuSkillTools.ALL_TOOL_NAMES -> {
+                        val r = com.jarvis.assistant.shizuku.tools.ShizukuSkillTools.handle(name, applicationContext, args)
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
                     "nickname_finder" -> {
                         audioPlayer?.flush()
                         val r = com.jarvis.assistant.automation.nickname.NicknameFinder.handle(applicationContext, args)
@@ -4121,7 +4126,9 @@ class JarvisConversationService : Service() {
     private val strictOwnerTools = setOf(
         "send_sms", "read_sms", "read_call_log", "add_contact", "call_control",
         "file_manager", "send_file_to_telegram", "permission_center", "unlock_phone", "unlock_app",
-        "vault_list", "open_vault", "shizuku", "grant_shizuku_access", "deny_shizuku_access"
+        "vault_list", "open_vault", "shizuku", "grant_shizuku_access", "deny_shizuku_access",
+        "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
+        "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation"
     )
     private val strictVoiceOnlyTools = setOf("unlock_phone", "unlock_app", "vault_list", "open_vault")
 

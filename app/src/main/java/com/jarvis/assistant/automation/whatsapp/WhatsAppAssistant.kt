@@ -171,8 +171,21 @@ class WhatsAppAssistant(
                 return "NOT SENT: could not open WhatsApp for $recipient."
             }
 
-            val a11y = JarvisAccessibilityService.instance
-                ?: return "AWAITING USER ACTION: WhatsApp opened for $recipient with the message typed in, but Accessibility is off so I could not press Send. NOT sent yet: the user must tap Send."
+            var a11y = JarvisAccessibilityService.instance
+            if (a11y == null && com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                com.jarvis.assistant.shizuku.ShizukuGrant.ensureAccessibilityConnected(context, 1_800L)
+                a11y = JarvisAccessibilityService.instance
+            }
+            if (a11y == null) {
+                if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                    kotlinx.coroutines.delay(900L)
+                    val tapped = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.findAndTap(targetName = "Send")
+                    if (tapped.optBoolean("success", false)) {
+                        return "SENT: WhatsApp message to $recipient via Shizuku UIAutomator."
+                    }
+                }
+                return "AWAITING USER ACTION: WhatsApp opened for $recipient with the message typed in, but Accessibility is off so I could not press Send. NOT sent yet: the user must tap Send."
+            }
 
             val o = a11y.sendWhatsAppDraftAndVerify(message)
             when (o.status) {

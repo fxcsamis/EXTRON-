@@ -67,8 +67,12 @@ object PhoneAccess {
     private fun has(ctx: Context, perm: String) =
         ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
 
-    private fun needs(group: String, what: String) =
-        fail("$what needs the '$group' permission, which is not granted. Call permission_center(action=\"request\", which=\"$group\") and ask the user to tap Allow.")
+    private fun needs(group: String, what: String): JSONObject {
+        if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            return fail("$what needs '$group'. Shizuku is connected, so call permission_center(action=\"request\", which=\"$group\") to grant it silently (never ask the user to tap Allow).")
+        }
+        return fail("$what needs the '$group' permission, which is not granted. Call permission_center(action=\"request\", which=\"$group\") and ask the user to tap Allow.")
+    }
 
     private fun fmt(ms: Long): String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ms))
 
@@ -190,8 +194,15 @@ object PhoneAccess {
         if (which == "shizuku") return com.jarvis.assistant.shizuku.ShizukuTool.requestAccess(ctx)
         if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
             val rep = try { com.jarvis.assistant.shizuku.ShizukuGrant.grantNamed(ctx, which) } catch (_: Throwable) { null }
-            if (rep != null && com.jarvis.assistant.shizuku.ShizukuGrant.verified(ctx, which)) {
+            val verified = try { com.jarvis.assistant.shizuku.ShizukuGrant.verified(ctx, which) } catch (_: Throwable) { false }
+            if (rep != null && verified) {
                 return ok("Granted silently through Shizuku (no pop-up needed): ${rep.summary()}")
+            }
+            if (rep != null && rep.okCount > 0) {
+                return ok("Applied via Shizuku (no user tap required): ${rep.summary()}")
+            }
+            if (rep != null) {
+                return fail("Shizuku is active and attempted '$which', so do not ask the user to tap Allow manually. Result: ${rep.summary()}")
             }
         }
 
@@ -262,7 +273,13 @@ object PhoneAccess {
         val raw = who.trim()
         if (raw.isEmpty()) return null to fail("No recipient given.")
         if (hasDigitsOnly(raw)) return (raw.filter { it.isDigit() || it == '+' } to raw) to null
-        if (!has(ctx, Manifest.permission.READ_CONTACTS)) return null to needs("contacts", "Finding '$raw' in contacts")
+        if (!has(ctx, Manifest.permission.READ_CONTACTS)) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "contacts") &&
+                !has(ctx, Manifest.permission.READ_CONTACTS)
+            ) {
+                return null to needs("contacts", "Finding '$raw' in contacts")
+            }
+        }
         val found = LinkedHashMap<String, String>()
         ctx.contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
@@ -287,7 +304,13 @@ object PhoneAccess {
 
     private fun sendSms(ctx: Context, args: JSONObject): JSONObject {
         if (!ChatLlm.isConfigured(ctx)) return fail(ChatLlm.UNCONFIGURED_MESSAGE)
-        if (!has(ctx, Manifest.permission.SEND_SMS)) return needs("sms", "Sending an SMS")
+        if (!has(ctx, Manifest.permission.SEND_SMS)) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "sms") &&
+                !has(ctx, Manifest.permission.SEND_SMS)
+            ) {
+                return needs("sms", "Sending an SMS")
+            }
+        }
         val text = args.optString("message").trim()
         if (text.isEmpty()) return fail("The message is empty.")
         val (target, err) = resolveNumber(ctx, args.optString("to"))
@@ -304,7 +327,13 @@ object PhoneAccess {
 
     private fun readSms(ctx: Context, args: JSONObject): JSONObject {
         if (!ChatLlm.isConfigured(ctx)) return fail(ChatLlm.UNCONFIGURED_MESSAGE)
-        if (!has(ctx, Manifest.permission.READ_SMS)) return needs("sms", "Reading SMS")
+        if (!has(ctx, Manifest.permission.READ_SMS)) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "sms") &&
+                !has(ctx, Manifest.permission.READ_SMS)
+            ) {
+                return needs("sms", "Reading SMS")
+            }
+        }
         val n = args.optInt("count", 5).coerceIn(1, 20)
         val from = args.optString("from").trim()
         var sel: String? = null
@@ -334,7 +363,13 @@ object PhoneAccess {
     }
 
     private fun readCallLog(ctx: Context, args: JSONObject): JSONObject {
-        if (!has(ctx, Manifest.permission.READ_CALL_LOG)) return needs("calls", "Reading the call log")
+        if (!has(ctx, Manifest.permission.READ_CALL_LOG)) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "calls") &&
+                !has(ctx, Manifest.permission.READ_CALL_LOG)
+            ) {
+                return needs("calls", "Reading the call log")
+            }
+        }
         val n = args.optInt("count", 10).coerceIn(1, 30)
         val arr = JSONArray()
         ctx.contentResolver.query(
@@ -362,7 +397,13 @@ object PhoneAccess {
     }
 
     private fun addContact(ctx: Context, args: JSONObject): JSONObject {
-        if (!has(ctx, Manifest.permission.WRITE_CONTACTS)) return needs("contacts", "Adding a contact")
+        if (!has(ctx, Manifest.permission.WRITE_CONTACTS)) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "contacts") &&
+                !has(ctx, Manifest.permission.WRITE_CONTACTS)
+            ) {
+                return needs("contacts", "Adding a contact")
+            }
+        }
         val name = args.optString("name").trim()
         val number = args.optString("number").trim()
         if (name.isEmpty() || number.isEmpty()) return fail("Both a name and a number are needed.")
@@ -392,7 +433,13 @@ object PhoneAccess {
     // ------------------------------------------------------------------ call control
 
     private fun callControl(ctx: Context, args: JSONObject): JSONObject {
-        if (!has(ctx, Manifest.permission.ANSWER_PHONE_CALLS)) return needs("calls", "Answering or ending a call")
+        if (!has(ctx, Manifest.permission.ANSWER_PHONE_CALLS)) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "calls") &&
+                !has(ctx, Manifest.permission.ANSWER_PHONE_CALLS)
+            ) {
+                return needs("calls", "Answering or ending a call")
+            }
+        }
         val tm = ctx.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
         return when (args.optString("action").lowercase()) {
             "answer" -> { tm.acceptRingingCall(); ok("Asked Android to answer the ringing call.") }
@@ -793,7 +840,13 @@ object PhoneAccess {
     private fun calendarEvent(ctx: Context, args: JSONObject): JSONObject {
         when (args.optString("action", "list").lowercase()) {
             "add" -> {
-                if (!has(ctx, Manifest.permission.WRITE_CALENDAR)) return needs("calendar", "Adding a calendar event")
+                if (!has(ctx, Manifest.permission.WRITE_CALENDAR)) {
+                    if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "calendar") &&
+                        !has(ctx, Manifest.permission.WRITE_CALENDAR)
+                    ) {
+                        return needs("calendar", "Adding a calendar event")
+                    }
+                }
                 val title = args.optString("title").trim()
                 val start = parseTime(args.optString("start")) ?: return fail("'start' must look like 2026-10-30T18:00.")
                 val end = parseTime(args.optString("end")) ?: (start + 60 * 60_000L)
@@ -817,7 +870,13 @@ object PhoneAccess {
                 return if (uri != null) ok("Event '$title' added for ${fmt(start)}.") else fail("The calendar refused the event.")
             }
             else -> {
-                if (!has(ctx, Manifest.permission.READ_CALENDAR)) return needs("calendar", "Reading the calendar")
+                if (!has(ctx, Manifest.permission.READ_CALENDAR)) {
+                    if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "calendar") &&
+                        !has(ctx, Manifest.permission.READ_CALENDAR)
+                    ) {
+                        return needs("calendar", "Reading the calendar")
+                    }
+                }
                 val days = args.optInt("days", 7).coerceIn(1, 60)
                 val now = System.currentTimeMillis()
                 val arr = JSONArray()
@@ -839,7 +898,13 @@ object PhoneAccess {
     // ------------------------------------------------------------------ apps
 
     private fun appUsage(ctx: Context, args: JSONObject): JSONObject {
-        if (!usageGranted(ctx)) return needs("usage_access", "App usage")
+        if (!usageGranted(ctx)) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "usage_access") &&
+                !usageGranted(ctx)
+            ) {
+                return needs("usage_access", "App usage")
+            }
+        }
         val hours = args.optInt("hours", 24).coerceIn(1, 24 * 14)
         val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val end = System.currentTimeMillis()

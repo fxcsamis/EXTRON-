@@ -17,14 +17,31 @@ object ScreenVision {
     suspend fun look(ctx: Context, question: String): Look {
         val key = AppPreferences(ctx).apiKey.trim()
         if (key.isEmpty()) return Look(false, "No Gemini API key is set, so the screen cannot be looked at.")
+        var jpeg: ByteArray? = null
         if (JarvisAccessibilityService.instance == null) {
-            return Look(false, "The Accessibility service is off, so a screenshot cannot be taken. Turn it on in Hands-free settings.")
+            if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                com.jarvis.assistant.shizuku.ShizukuGrant.ensureAccessibilityConnected(ctx, 1_400L)
+                if (JarvisAccessibilityService.instance == null) {
+                    jpeg = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.captureScreenJpeg(quality = 80, maxDim = 1280f)
+                }
+            }
+            if (JarvisAccessibilityService.instance == null && jpeg == null) {
+                return Look(false, "The Accessibility service is off (and Shizuku screencap was unavailable), so a screenshot cannot be taken.")
+            }
         }
         // Higher resolution than the live-stream frames (1280 px) so small text stays readable.
-        val jpeg = JarvisAccessibilityService.captureScreenJpeg(quality = 80, maxDim = 1280f)
+        if (jpeg == null) {
+            jpeg = JarvisAccessibilityService.captureScreenJpeg(quality = 80, maxDim = 1280f)
+                ?: if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                    com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.captureScreenJpeg(quality = 80, maxDim = 1280f)
+                } else null
+        }
         if (jpeg == null || jpeg.isEmpty()) {
-            val why = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) "Screenshots through Accessibility need Android 11 or newer." else
+            val why = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                "Screenshots through Accessibility need Android 11 or newer."
+            } else {
                 "The screenshot came back empty (the app may block screenshots, e.g. a password or banking screen)."
+            }
             return Look(false, why)
         }
         val r = GeminiText.describeImage(ctx, key, jpeg, question.ifBlank { DEFAULT_QUESTION })

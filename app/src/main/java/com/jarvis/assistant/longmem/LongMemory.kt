@@ -101,7 +101,9 @@ object LongMemory {
         "unlock_phone", "unlock_app", "set_alarm", "set_timer", "ringer_mode", "do_not_disturb", "close_app", "set_system_setting",
         "device_action", "clipboard_set", "memory_forget", "memory_export", "chat_proxy", "control_device_setting", "lock_screen",
         "camera_look", "screen_monitor", "open_facebook_story", "add_contact", "calendar_event", "go_offline_mode", "snooze_arkitak",
-        "notifications_list", "open_telegram_chat", "ask_claude_code"
+        "notifications_list", "open_telegram_chat", "ask_claude_code",
+        "shizuku", "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
+        "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation"
     )
 
     // ------------------------------------------------------------------ storage

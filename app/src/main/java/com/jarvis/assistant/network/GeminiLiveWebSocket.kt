@@ -1090,6 +1090,7 @@ class GeminiLiveWebSocket(
                         put(com.jarvis.assistant.shizuku.ShizukuTool.declaration())
                         put(com.jarvis.assistant.shizuku.ShizukuTool.grantAccessDeclaration())
                         put(com.jarvis.assistant.shizuku.ShizukuTool.denyAccessDeclaration())
+                        com.jarvis.assistant.shizuku.tools.ShizukuSkillTools.declarations().forEach { put(it) }
                         put(com.jarvis.assistant.powerguard.PowerGuard.declaration())
                         put(com.jarvis.assistant.panic.PanicController.declaration())
 

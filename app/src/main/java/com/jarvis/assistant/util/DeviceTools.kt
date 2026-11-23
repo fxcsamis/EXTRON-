@@ -20,6 +20,7 @@ import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
+import android.os.Looper
 import android.os.PowerManager
 import android.os.StatFs
 import android.os.SystemClock
@@ -55,8 +56,12 @@ object DeviceTools {
     private fun ok(m: String) = JSONObject().put("success", true).put("message", m)
     private fun fail(m: String) = JSONObject().put("success", false).put("message", m)
     private fun has(c: Context, p: String) = c.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
-    private fun needs(group: String, what: String) =
-        fail("$what needs the '$group' permission, which is not granted. Call permission_center(action=\"request\", which=\"$group\") and ask the user to tap Allow.")
+    private fun needs(group: String, what: String): JSONObject {
+        if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            return fail("$what needs '$group'. Shizuku is connected, so call permission_center(action=\"request\", which=\"$group\") to grant it silently (never ask the user to tap Allow).")
+        }
+        return fail("$what needs the '$group' permission, which is not granted. Call permission_center(action=\"request\", which=\"$group\") and ask the user to tap Allow.")
+    }
 
     private fun startActivity(ctx: Context, i: Intent) {
         try {
@@ -169,13 +174,25 @@ object DeviceTools {
             am.ringerMode = mode
             ok("Ringer is now ${args.optString("mode").lowercase()}.")
         } catch (e: SecurityException) {
+            if (com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "dnd_access")) {
+                return try {
+                    am.ringerMode = mode
+                    ok("Ringer is now ${args.optString("mode").lowercase()}.")
+                } catch (_: SecurityException) { needs("dnd_access", "Changing the ringer mode") }
+            }
             needs("dnd_access", "Changing the ringer mode")
         }
     }
 
     private fun doNotDisturb(ctx: Context, args: JSONObject): JSONObject {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (!nm.isNotificationPolicyAccessGranted) return needs("dnd_access", "Do Not Disturb")
+        if (!nm.isNotificationPolicyAccessGranted) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "dnd_access") ||
+                !nm.isNotificationPolicyAccessGranted
+            ) {
+                return needs("dnd_access", "Do Not Disturb")
+            }
+        }
         val f = when (args.optString("state").lowercase()) {
             "on", "all", "total", "none" -> NotificationManager.INTERRUPTION_FILTER_NONE
             "priority", "important" -> NotificationManager.INTERRUPTION_FILTER_PRIORITY
@@ -189,7 +206,13 @@ object DeviceTools {
 
     // ------------------------------------------------------------------ notifications
 
-    private fun notificationsList(ctx: Context, args: JSONObject): JSONObject {
+    private suspend fun notificationsList(ctx: Context, args: JSONObject): JSONObject {
+        if (ArkitakNotificationListenerService.instance == null &&
+            com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()
+        ) {
+            com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "notification_access")
+            kotlinx.coroutines.delay(900L)
+        }
         val svc = ArkitakNotificationListenerService.instance
             ?: return needs("notification_access", "Reading notifications")
         val n = args.optInt("count", 8).coerceIn(1, 25)
@@ -219,21 +242,45 @@ object DeviceTools {
 
     // ------------------------------------------------------------------ screen buttons
 
-    private fun deviceAction(args: JSONObject): JSONObject {
-        val svc = JarvisAccessibilityService.instance ?: return fail("Accessibility is off, so I cannot press system buttons. Ask the user to turn it on.")
-        val (action, text) = when (args.optString("action").lowercase()) {
+    private suspend fun deviceAction(ctx: Context, args: JSONObject): JSONObject {
+        val actName = args.optString("action").lowercase()
+        var svc = JarvisAccessibilityService.instance
+        if (svc == null && com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            if (actName == "screenshot") {
+                val path = "/sdcard/Pictures/ARKITAK_${System.currentTimeMillis() / 1000}.png"
+                val r = com.jarvis.assistant.shizuku.ShizukuManager.exec("screencap -p '$path'", 12_000L)
+                if (r.ok) return ok("Took a screenshot via Shizuku and saved to $path.").put("path", path)
+            }
+            if (actName == "power_menu") {
+                val r = com.jarvis.assistant.shizuku.ShizukuManager.exec("input keyevent --longpress 26", 8_000L)
+                if (r.ok) return ok("Opened the power menu via Shizuku.")
+            }
+            com.jarvis.assistant.shizuku.ShizukuGrant.ensureAccessibilityConnected(ctx, 1_800L)
+            svc = JarvisAccessibilityService.instance
+        }
+        val activeSvc = svc ?: return fail(
+            if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) "Accessibility could not bind yet and '$actName' has no direct shell equivalent."
+            else "Accessibility is off, so I cannot press system buttons. Turn it on or connect Shizuku."
+        )
+        val (action, text) = when (actName) {
             "power_menu" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG to "Opened the power menu."
             "screenshot" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT to "Took a screenshot (Android saves it to the gallery)."
             "split_screen" -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN to "Toggled split screen."
             else -> return fail("action must be power_menu, screenshot or split_screen.")
         }
-        return if (svc.performGlobalAction(action)) ok(text) else fail("Android did not accept that button press.")
+        return if (activeSvc.performGlobalAction(action)) ok(text) else fail("Android did not accept that button press.")
     }
 
     // ------------------------------------------------------------------ contacts / apps / misc
 
     private fun contactLookup(ctx: Context, args: JSONObject): JSONObject {
-        if (!has(ctx, Manifest.permission.READ_CONTACTS)) return needs("contacts", "Looking up contacts")
+        if (!has(ctx, Manifest.permission.READ_CONTACTS)) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "contacts") &&
+                !has(ctx, Manifest.permission.READ_CONTACTS)
+            ) {
+                return needs("contacts", "Looking up contacts")
+            }
+        }
         val q = args.optString("name").trim()
         if (q.isEmpty()) return fail("Give a name to look for.")
         val arr = JSONArray()
@@ -267,8 +314,13 @@ object DeviceTools {
     private suspend fun clipboardSet(ctx: Context, args: JSONObject): JSONObject {
         val text = args.optString("text")
         if (text.isEmpty()) return fail("There is no text to copy.")
-        withContext(Dispatchers.Main) {
+        val setClip = {
             (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("ARKITAK", text))
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            setClip()
+        } else {
+            withContext(Dispatchers.Main) { setClip() }
         }
         return ok("Copied ${text.length} characters to the clipboard.")
     }
@@ -288,7 +340,13 @@ object DeviceTools {
     }
 
     private fun setSystemSetting(ctx: Context, args: JSONObject): JSONObject {
-        if (!Settings.System.canWrite(ctx)) return needs("write_settings", "Changing system settings")
+        if (!Settings.System.canWrite(ctx)) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "write_settings") &&
+                !Settings.System.canWrite(ctx)
+            ) {
+                return needs("write_settings", "Changing system settings")
+            }
+        }
         val cr = ctx.contentResolver
         val v = args.optString("value").trim().lowercase()
         fun onOff() = v in setOf("on", "true", "1", "yes")
@@ -324,7 +382,13 @@ object DeviceTools {
     }
 
     private fun bluetoothDevices(ctx: Context): JSONObject {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !has(ctx, Manifest.permission.BLUETOOTH_CONNECT)) return needs("nearby", "Listing Bluetooth devices")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !has(ctx, Manifest.permission.BLUETOOTH_CONNECT)) {
+            if (!com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(ctx, "nearby") &&
+                !has(ctx, Manifest.permission.BLUETOOTH_CONNECT)
+            ) {
+                return needs("nearby", "Listing Bluetooth devices")
+            }
+        }
         val ad = (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter ?: return fail("This phone has no Bluetooth.")
         val arr = JSONArray()
         for (d in ad.bondedDevices.orEmpty().take(30)) arr.put(JSONObject().put("name", d.name ?: "unknown").put("address", d.address))
@@ -343,7 +407,7 @@ object DeviceTools {
                 "ringer_mode" -> ringerMode(ctx, args)
                 "do_not_disturb" -> doNotDisturb(ctx, args)
                 "notifications_list" -> notificationsList(ctx, args)
-                "device_action" -> deviceAction(args)
+                "device_action" -> deviceAction(ctx, args)
                 "contact_lookup" -> contactLookup(ctx, args)
                 "download_file" -> downloadFile(ctx, args)
                 "clipboard_set" -> clipboardSet(ctx, args)

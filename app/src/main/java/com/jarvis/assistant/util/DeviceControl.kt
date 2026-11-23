@@ -36,12 +36,14 @@ object DeviceControl {
             return out
         }
 
-        if (!RootShell.hasRootAccess()) {
+        val hasRoot = RootShell.hasRootAccess()
+        val hasShizuku = !hasRoot && com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()
+        if (!hasRoot && !hasShizuku) {
             out.put("success", false)
             out.put("method", "none")
             out.put(
                 "message",
-                "This phone is not rooted (or root was denied), so '$key' cannot be switched silently. " +
+                "Neither Root nor Shizuku is connected right now, so '$key' cannot be switched silently. " +
                     "Use the quick settings panel instead: call press_key('quick_settings'), call inspect_screen, " +
                     "click_ui_element on the tile for this setting, then press_key('back')."
             )
@@ -56,14 +58,19 @@ object DeviceControl {
             else -> "cmd location set-location-enabled ${if (enabled) "true" else "false"} || " +
                 "settings put secure location_mode ${if (enabled) 3 else 0}"
         }
-        RootShell.run(cmd)
-        delay(1_500L)
+        val shizukuOk = if (hasRoot) {
+            RootShell.run(cmd)
+            true
+        } else {
+            com.jarvis.assistant.shizuku.ShizukuManager.exec(cmd, 10_000L).ok
+        }
+        delay(1_200L)
 
         val actual = currentState(app, key)
-        out.put("method", "root")
+        out.put("method", if (hasRoot) "root" else "shizuku")
         if (actual == null) {
-            out.put("success", true)
-            out.put("message", "Command sent to switch $key ${if (enabled) "on" else "off"}.")
+            out.put("success", shizukuOk)
+            out.put("message", if (shizukuOk) "Switched $key ${if (enabled) "on" else "off"} via ${if (hasRoot) "root" else "Shizuku"}." else "Failed to switch $key ${if (enabled) "on" else "off"} via Shizuku.")
         } else {
             out.put("success", actual == enabled)
             out.put("actual_state", if (actual) "on" else "off")

@@ -41,7 +41,8 @@ object ShizukuGrant {
         "MANAGE_EXTERNAL_STORAGE" to "all files", "GET_USAGE_STATS" to "usage access", "SYSTEM_ALERT_WINDOW" to "overlay",
         "WRITE_SETTINGS" to "write settings", "REQUEST_INSTALL_PACKAGES" to "install apps", "SCHEDULE_EXACT_ALARM" to "exact alarms",
         "RUN_IN_BACKGROUND" to "run in background", "RUN_ANY_IN_BACKGROUND" to "run any in background", "PROJECT_MEDIA" to "screen capture",
-        "ACCESS_RESTRICTED_SETTINGS" to "restricted settings", "POST_NOTIFICATION" to "notifications"
+        "ACCESS_RESTRICTED_SETTINGS" to "restricted settings", "POST_NOTIFICATION" to "notifications",
+        "USE_FULL_SCREEN_INTENT" to "full-screen alerts"
     )
 
     /** Keys of PhoneAccess.statusMap that matter for "everything works". */
@@ -71,6 +72,18 @@ object ShizukuGrant {
 
     private fun has(ctx: Context, p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
+    /**
+     * Android 13+ (API 33+) marks sideloaded APKs as restricted until ACCESS_RESTRICTED_SETTINGS is allowed.
+     * Granting this FIRST allows SMS, Call Log, Notification Listener, and Accessibility to activate silently.
+     */
+    fun ensureRestrictedSettings(ctx: Context): Line {
+        val pkg = ctx.packageName
+        var r = run("cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow", 6_000L)
+        if (!r.ok) r = run("appops set $pkg ACCESS_RESTRICTED_SETTINGS allow", 6_000L)
+        val unknown = r.out.contains("Unknown operation", true) || r.out.contains("unknown op", true) || r.out.contains("No operations", true)
+        return if (r.ok || unknown) Line("restricted settings", true) else Line("restricted settings", false, r.out.take(60))
+    }
+
     fun grantRuntime(ctx: Context): List<Line> {
         val pkg = ctx.packageName
         val lines = ArrayList<Line>()
@@ -94,8 +107,8 @@ object ShizukuGrant {
         val lines = ArrayList<Line>()
         for ((op, label) in APPOPS) {
             if (only != null && op !in only) continue
-            var r = run("appops set $pkg $op allow", 6_000L)
-            if (!r.ok) r = run("cmd appops set $pkg $op allow", 6_000L)
+            var r = run("cmd appops set $pkg $op allow", 6_000L)
+            if (!r.ok) r = run("appops set $pkg $op allow", 6_000L)
             val unknown = r.out.contains("Unknown operation", true) || r.out.contains("unknown op", true) || r.out.contains("No operations", true)
             lines.add(if (r.ok && !unknown) Line(label, true) else Line(label, false, if (unknown) "n/a on this Android" else r.out.take(50)))
         }
@@ -105,21 +118,69 @@ object ShizukuGrant {
 
     fun enableNotificationListener(ctx: Context): Line {
         if (NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)) return Line("notification access", true)
+        ensureRestrictedSettings(ctx)
         val flat = ComponentName(ctx, ArkitakNotificationListenerService::class.java).flattenToString()
         val r = run("cmd notification allow_listener $flat", 8_000L)
         val on = NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
         return Line("notification access", on || r.ok, if (on || r.ok) "" else r.out.take(50))
     }
 
-    fun enableAccessibility(ctx: Context): Line {
-        val flat = ComponentName(ctx, JarvisAccessibilityService::class.java).flattenToString()
+    fun enableAccessibility(ctx: Context, forceRebindIfUnbound: Boolean = true, waitBindMs: Long = 1_500L): Line {
+        if (JarvisAccessibilityService.isRunning()) return Line("accessibility", true)
+        ensureRestrictedSettings(ctx)
+        val me = ComponentName(ctx, JarvisAccessibilityService::class.java)
+        val flat = me.flattenToString()
         val cur = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
-        val already = cur.split(':').any { it.equals(flat, true) }
-        val merged = if (already) cur else if (cur.isBlank()) flat else "$cur:$flat"
-        val r1 = run("settings put secure enabled_accessibility_services '$merged'", 8_000L)
+        val existingEntries = cur.split(':').map { it.trim() }.filter { it.isNotEmpty() }
+        val withoutMe = existingEntries.filter { ComponentName.unflattenFromString(it) != me }
+        val alreadyListed = withoutMe.size != existingEntries.size
+        val targetList = (withoutMe + flat).joinToString(":")
+
+        // On Android 13-15, if already listed while unbound, toggle off then back on so AccessibilityManagerService rebinds.
+        if (alreadyListed && forceRebindIfUnbound && !JarvisAccessibilityService.isRunning()) {
+            val cleaned = withoutMe.joinToString(":")
+            run("settings put secure enabled_accessibility_services '$cleaned'", 6_000L)
+            try { Thread.sleep(150L) } catch (_: InterruptedException) { }
+        }
+        val r1 = run("settings put secure enabled_accessibility_services '$targetList'", 8_000L)
         val r2 = run("settings put secure accessibility_enabled 1", 8_000L)
-        val ok = r1.ok && r2.ok
-        return Line("accessibility", ok, if (ok) "" else (r1.out + " " + r2.out).trim().take(60))
+        if (waitBindMs > 0L) {
+            val deadline = System.currentTimeMillis() + waitBindMs
+            while (!JarvisAccessibilityService.isRunning() && System.currentTimeMillis() < deadline) {
+                try { Thread.sleep(100L) } catch (_: InterruptedException) { break }
+            }
+        }
+        val bound = JarvisAccessibilityService.isRunning()
+        val ok = bound || (r1.ok && r2.ok)
+        val note = when {
+            bound -> ""
+            ok -> "enabled in settings (binding pending)"
+            else -> (r1.out + " " + r2.out).trim().take(60)
+        }
+        return Line("accessibility", ok, note)
+    }
+
+    /**
+     * Ensures ARKITAK's Accessibility service is connected when Shizuku is available.
+     * Returns true if JarvisAccessibilityService is live & bound.
+     */
+    suspend fun ensureAccessibilityConnected(ctx: Context, timeoutMs: Long = 2_200L): Boolean {
+        if (JarvisAccessibilityService.isRunning()) return true
+        val app = ctx.applicationContext
+        if (!ShizukuManager.hasPermission()) return false
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            enableAccessibility(app, forceRebindIfUnbound = true, waitBindMs = timeoutMs)
+            JarvisAccessibilityService.isRunning()
+        }
+    }
+
+    /** Silently grants a named permission group/special access via Shizuku if connected. */
+    fun ensurePermissionIfShizuku(ctx: Context, which: String): Boolean {
+        val app = ctx.applicationContext
+        if (verified(app, which)) return true
+        if (!ShizukuManager.hasPermission()) return false
+        grantNamed(app, which)
+        return verified(app, which)
     }
 
     fun enableBatteryWhitelist(ctx: Context): Line {
@@ -151,8 +212,10 @@ object ShizukuGrant {
         val lines = ArrayList<Line>()
         if (!ShizukuManager.hasPermission()) return Report(emptyList(), missingNow(app))
         try {
-            lines.addAll(grantRuntime(app))
+            // Order matters on Android 13+: unlock restricted settings BEFORE runtime/special/accessibility grants.
+            lines.add(ensureRestrictedSettings(app))
             lines.addAll(grantAppOps(app))
+            lines.addAll(grantRuntime(app))
             lines.add(enableBatteryWhitelist(app))
             lines.add(enableDnd(app))
             lines.add(enableNotificationListener(app))
@@ -173,19 +236,41 @@ object ShizukuGrant {
         when (which) {
             "all" -> return grantAll(app)
             "all_files" -> {
+                lines.add(ensureRestrictedSettings(app))
                 lines.addAll(grantAppOps(app, setOf("MANAGE_EXTERNAL_STORAGE")))
                 lines.addAll(grantRuntime(app))
             }
-            "write_settings" -> lines.addAll(grantAppOps(app, setOf("WRITE_SETTINGS")))
-            "overlay" -> lines.addAll(grantAppOps(app, setOf("SYSTEM_ALERT_WINDOW")))
-            "usage_access" -> lines.addAll(grantAppOps(app, setOf("GET_USAGE_STATS")))
+            "write_settings" -> {
+                lines.add(ensureRestrictedSettings(app))
+                lines.addAll(grantAppOps(app, setOf("WRITE_SETTINGS")))
+            }
+            "overlay" -> {
+                lines.add(ensureRestrictedSettings(app))
+                lines.addAll(grantAppOps(app, setOf("SYSTEM_ALERT_WINDOW")))
+            }
+            "usage_access" -> {
+                lines.add(ensureRestrictedSettings(app))
+                lines.addAll(grantAppOps(app, setOf("GET_USAGE_STATS")))
+            }
             "exact_alarm" -> lines.addAll(grantAppOps(app, setOf("SCHEDULE_EXACT_ALARM")))
+            "notifications" -> {
+                lines.add(ensureRestrictedSettings(app))
+                lines.addAll(grantRuntime(app))
+                lines.addAll(grantAppOps(app, setOf("POST_NOTIFICATION")))
+            }
             "notification_access" -> lines.add(enableNotificationListener(app))
-            "accessibility" -> { lines.addAll(grantRuntime(app)); lines.add(enableAccessibility(app)) }
+            "accessibility" -> {
+                lines.add(ensureRestrictedSettings(app))
+                lines.addAll(grantRuntime(app))
+                lines.add(enableAccessibility(app))
+            }
             "battery" -> lines.add(enableBatteryWhitelist(app))
             "dnd_access" -> lines.add(enableDnd(app))
             "device_admin" -> lines.add(enableDeviceAdmin(app))
-            else -> lines.addAll(grantRuntime(app)) // microphone, camera, contacts, sms, calls, calendar, location, storage, secure_settings, dump ...
+            else -> {
+                lines.add(ensureRestrictedSettings(app))
+                lines.addAll(grantRuntime(app)) // microphone, camera, contacts, sms, calls, calendar, location, storage, secure_settings, dump ...
+            }
         }
         return Report(lines, missingNow(app))
     }
@@ -197,14 +282,18 @@ object ShizukuGrant {
 
     @Volatile private var lastAuto = 0L
 
+    fun resetAutoCooldown() {
+        lastAuto = 0L
+    }
+
     /** Runs by itself when Shizuku becomes ready (also after a reinstall): fixes only what is missing, at most every 10 minutes. */
     fun autoOnReady(ctx: Context) {
+        if (!ShizukuManager.hasPermission()) return
         val now = System.currentTimeMillis()
         if (now - lastAuto < 600_000L) return
-        lastAuto = now
         val app = ctx.applicationContext
-        if (!ShizukuManager.hasPermission()) return
         if (missingNow(app).isEmpty()) return
+        lastAuto = now
         val rep = grantAll(app)
         Log.i(TAG, "auto grant: ${rep.summary()}")
     }

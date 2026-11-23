@@ -213,6 +213,54 @@ object UnlockEngine {
 
     private fun noteSuccess(key: String) { failures.remove(key); blockedUntil.remove(key) }
 
+    private suspend fun shizukuSwipeUp() {
+        val m = com.jarvis.assistant.JarvisApp.instance.resources.displayMetrics
+        val x = m.widthPixels / 2
+        val y1 = (m.heightPixels * 0.85f).toInt()
+        val y2 = (m.heightPixels * 0.25f).toInt()
+        com.jarvis.assistant.shizuku.ShizukuManager.exec("input swipe $x $y1 $x $y2 280", 6_000L)
+        delay(500)
+    }
+
+    private fun shizukuFindDigit(nodes: List<com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.DumpNode>, d: Char): com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.DumpNode? {
+        return nodes.firstOrNull { n ->
+            val t = n.text.trim()
+            val c = n.contentDesc.trim()
+            val id = n.resourceId.lowercase()
+            t == d.toString() || c == d.toString() ||
+                (c.length > 1 && c[0] == d && c[1] == ' ' && c.substring(2).all { it.isUpperCase() || it == ' ' }) ||
+                id.endsWith("/key$d") || id.endsWith("/digit$d") || id.endsWith("/key_$d") || id.endsWith("/digit_$d")
+        }
+    }
+
+    private suspend fun enterPinViaShizuku(secret: CharArray): String? {
+        if (secret.any { it !in '0'..'9' }) {
+            return "Lock-screen PIN pad via Shizuku supports numeric PINs only."
+        }
+        val (_, nodes) = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.dumpNodes()
+        if (nodes.isEmpty()) return "Could not read lock-screen UI hierarchy via Shizuku."
+        val digitsPresent = ('0'..'9').count { d -> shizukuFindDigit(nodes, d) != null }
+        if (digitsPresent < 9) {
+            return "No numeric PIN pad was detected via Shizuku UIAutomator (found $digitsPresent/10 keys)."
+        }
+        for (ch in secret) {
+            val k = shizukuFindDigit(nodes, ch) ?: return "Could not locate key '$ch' on PIN pad."
+            if (k.bounds.isEmpty) return "Key '$ch' has empty screen bounds."
+            com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.tap(x = k.bounds.centerX(), y = k.bounds.centerY())
+            delay(160)
+        }
+        val enterNode = nodes.firstOrNull { n ->
+            val id = n.resourceId.lowercase()
+            val c = n.contentDesc.lowercase()
+            id.endsWith("key_enter") || id.endsWith("/enter") || c == "enter" || c == "done" || c == "ok"
+        }
+        if (enterNode != null && !enterNode.bounds.isEmpty) {
+            delay(180)
+            com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.tap(x = enterNode.bounds.centerX(), y = enterNode.bounds.centerY())
+        }
+        return null
+    }
+
     // ------------------------------------------------------------------ public actions
 
     suspend fun unlockPhone(ctx: Context): Result {
@@ -220,11 +268,37 @@ object UnlockEngine {
         if (!SecretVault.hasPhone(app)) {
             return Result(false, "No phone password is saved yet. Call open_vault so the user can type it on the Vault screen (it must not be spoken).")
         }
-        val svc = JarvisAccessibilityService.instance
-            ?: return Result(false, "Accessibility is off, so the lock screen cannot be operated. Ask the user to turn it on.")
+        var svc = JarvisAccessibilityService.instance
+        if (svc == null && com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            com.jarvis.assistant.shizuku.ShizukuGrant.ensureAccessibilityConnected(app, 2_000L)
+            svc = JarvisAccessibilityService.instance
+        }
         val km = app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         if (!km.isKeyguardLocked) return Result(true, "The phone is already unlocked.")
         blockMessage("phone")?.let { return Result(false, it) }
+
+        if (svc == null) {
+            if (!com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                return Result(false, "Accessibility is off (and Shizuku is not connected), so the lock screen cannot be operated.")
+            }
+            ScreenPowerController.wakeScreen(app)
+            delay(400)
+            shizukuSwipeUp()
+            delay(500)
+            val secret = SecretVault.phoneChars(app)
+            val problem = if (secret == null) "No phone password is saved." else try { enterPinViaShizuku(secret) } finally { secret.fill('\u0000') }
+            if (problem != null) return Result(false, "$problem Nothing was submitted.")
+            for (i in 0 until 10) {
+                delay(300)
+                if (!km.isKeyguardLocked) {
+                    delay(300)
+                    noteSuccess("phone")
+                    return Result(true, "The phone is unlocked via Shizuku.")
+                }
+            }
+            noteFailure("phone")
+            return Result(false, "Entered the saved PIN via Shizuku but the phone is still locked. Check the saved PIN in the Vault.")
+        }
 
         ScreenPowerController.wakeScreen(app)
         val pm = app.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
@@ -264,10 +338,26 @@ object UnlockEngine {
         val app = ctx.applicationContext
         val label = SecretVault.findAppLabel(app, spokenName)
             ?: return Result(false, "No saved app-lock password matches '$spokenName'. Saved: ${SecretVault.appLabels(app).joinToString().ifBlank { "none" }}. Call open_vault to add one.")
-        val svc = JarvisAccessibilityService.instance
-            ?: return Result(false, "Accessibility is off, so the app lock cannot be operated. Ask the user to turn it on.")
+        var svc = JarvisAccessibilityService.instance
+        if (svc == null && com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            com.jarvis.assistant.shizuku.ShizukuGrant.ensureAccessibilityConnected(app, 2_000L)
+            svc = JarvisAccessibilityService.instance
+        }
         val key = "app:${label.lowercase()}"
         blockMessage(key)?.let { return Result(false, it) }
+
+        if (svc == null) {
+            if (!com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                return Result(false, "Accessibility is off (and Shizuku is not connected), so the app lock cannot be operated.")
+            }
+            AppLauncher.openApp(app, spokenName)
+            delay(1_000)
+            val secret = SecretVault.appChars(app, label)
+            val problem = if (secret == null) "No password is saved for '$label'." else try { enterPinViaShizuku(secret) } finally { secret.fill('\u0000') }
+            if (problem != null) return Result(false, "$problem Nothing was submitted.")
+            noteSuccess(key)
+            return Result(true, "Submitted app-lock PIN for '$label' via Shizuku.")
+        }
 
         var entry = detect(svc)
         if (entry == null) {

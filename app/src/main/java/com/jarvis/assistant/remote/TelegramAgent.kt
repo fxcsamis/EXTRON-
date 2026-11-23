@@ -634,7 +634,10 @@ object TelegramAgent {
 
     private suspend fun shot(token: String, chatId: String): String {
         val jpeg = JarvisAccessibilityService.captureScreenJpeg(80, 1280f)
-            ?: return "Could not capture the screen (Accessibility is off, Android is older than 11, or the screen is locked/secure)."
+            ?: (if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.captureScreenJpeg(quality = 80, maxDim = 1280f)
+            } else null)
+            ?: return "Could not capture the screen (Accessibility and Shizuku screenshot failed, or the screen is secure)."
         val r = TelegramBridge.sendPhoto(token, chatId, jpeg, "Phone screen now")
         return if (r.ok) "Screenshot sent." else "Screenshot could not be sent: ${r.error}"
     }

@@ -422,8 +422,22 @@ class SetupActivity : AppCompatActivity() {
                 { PermissionHelper.hasOverlayPermission(it) }, emptyArray(), { a -> PermissionHelper.requestOverlayPermission(a) })
         )
         list.add(
-            Item("a11y", "Accessibility (screen control)", "Lets ARKITAK tap, type and scroll for you. If the switch is greyed out: App info > menu (three dots) > Allow restricted settings, then try again.",
-                { PermissionHelper.isAccessibilityServiceEnabled(it) }, emptyArray(), { a -> PermissionHelper.openAccessibilitySettings(a) })
+            Item("a11y", "Accessibility (screen control)", "Lets ARKITAK tap, type and scroll for you. If Shizuku is connected, ARKITAK turns this on automatically.",
+                { PermissionHelper.isAccessibilityServiceEnabled(it) }, emptyArray(), { a ->
+                    if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                        lifecycleScope.launch {
+                            val line = withContext(Dispatchers.IO) {
+                                com.jarvis.assistant.shizuku.ShizukuGrant.enableAccessibility(a)
+                            }
+                            refreshPermissionScreen()
+                            if (!line.ok && !PermissionHelper.isAccessibilityServiceEnabled(a)) {
+                                PermissionHelper.openAccessibilitySettings(a)
+                            }
+                        }
+                    } else {
+                        PermissionHelper.openAccessibilitySettings(a)
+                    }
+                })
         )
         list.add(
             Item("sys", "Modify system settings", "Needed to change brightness, volume and other phone settings by voice.",
@@ -541,17 +555,30 @@ class SetupActivity : AppCompatActivity() {
 
     private fun isOk(item: Item): Boolean = try { item.check(applicationContext) } catch (_: Exception) { false }
 
-    /** AUTO-ALLOW EVERYTHING: opens each missing permission in turn and presses Allow for the person. */
+    /** AUTO-ALLOW EVERYTHING: silently grants via Shizuku when ready, or uses Accessibility to press Allow. */
     private fun startAuto() {
         if (autoJob?.isActive == true) {
             autoJob?.cancel()
             autoBtn.text = "AUTO-ALLOW EVERYTHING"
             return
         }
+        if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            autoJob = lifecycleScope.launch {
+                autoBtn.text = "⏳ Granting silently via Shizuku…"
+                val rep = withContext(Dispatchers.IO) {
+                    com.jarvis.assistant.shizuku.ShizukuGrant.grantAll(this@SetupActivity)
+                }
+                refreshPermissionScreen()
+                autoBtn.text = "AUTO-ALLOW EVERYTHING"
+                tvPermHint.text = "Shizuku silent grant complete: ${rep.summary()}"
+                tvPermHint.setTextColor(dim)
+            }
+            return
+        }
         val svc = JarvisAccessibilityService.instance
         if (svc == null) {
             PermissionHelper.openAccessibilitySettings(this)
-            tvPermHint.text = "Accessibility is off. Android only lets you switch that one on by hand: turn ARKITAK on, come back here and press AUTO-ALLOW again."
+            tvPermHint.text = "Accessibility is off. Android only lets you switch that one on by hand (or connect Shizuku in Advanced Access): turn ARKITAK on, come back here and press AUTO-ALLOW again."
             return
         }
         autoJob = lifecycleScope.launch {

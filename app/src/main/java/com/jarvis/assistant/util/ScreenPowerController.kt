@@ -51,11 +51,15 @@ object ScreenPowerController {
     }
 
     private fun lockViaAccessibility(app: Context): Outcome {
+        if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            val res = com.jarvis.assistant.shizuku.ShizukuManager.exec("input keyevent 223", 6_000L)
+            if (res.ok) return Outcome(true, "Screen locked via Shizuku.")
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             return Outcome(false, "Locking the screen needs Device Admin on this Android version. Ask the user to turn it on: Settings -> ARKITAK Terminal/Tools -> Screen lock.")
         }
         val a11y = JarvisAccessibilityService.instance
-            ?: return Outcome(false, "Could not lock the screen: neither Device Admin nor Accessibility is available. Ask the user to enable one of them.")
+            ?: return Outcome(false, "Could not lock the screen: Device Admin and Accessibility are off (and Shizuku could not send sleep). Enable Device Admin or Accessibility.")
         val ok = a11y.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
         return if (ok) Outcome(true, "Screen locked.") else Outcome(false, "The system did not lock the screen. Ask the user to try the power button, or enable Device Admin for ARKITAK.")
     }

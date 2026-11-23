@@ -51,7 +51,11 @@ object ScreenMonitorTool {
         }
         delay(600)
         // leave ARKITAK's own screen so the monitor shows what the user was looking at
-        try { svc?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ScreenMonitorTool", e) }
+        if (svc != null) {
+            try { svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ScreenMonitorTool", e) }
+        } else if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.pressKey(key = "back")
+        }
         delay(700)
         return ok("The screen monitor is on. I can see your screen now.")
     }

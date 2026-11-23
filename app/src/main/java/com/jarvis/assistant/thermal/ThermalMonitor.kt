@@ -214,8 +214,17 @@ object ThermalMonitor {
     }
 
     private fun foregroundApp(app: Context): List<HeatApp> {
-        val pkg = JarvisAccessibilityService.instance?.getActiveRootNode()?.packageName?.toString() ?: return emptyList()
-        if (pkg == app.packageName) return emptyList()
+        var pkg = JarvisAccessibilityService.instance?.getActiveRootNode()?.packageName?.toString()
+        if (pkg.isNullOrBlank() && com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            val res = com.jarvis.assistant.shizuku.ShizukuManager.exec(
+                "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 1",
+                4_000L
+            )
+            if (res.ok) {
+                pkg = Regex("""([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)/""").find(res.out)?.groupValues?.getOrNull(1)
+            }
+        }
+        if (pkg.isNullOrBlank() || pkg == app.packageName) return emptyList()
         val label = labelOf(app.packageManager, pkg) ?: pkg
         return listOf(HeatApp(pkg, label, "on screen now"))
     }

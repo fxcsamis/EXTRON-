@@ -73,7 +73,10 @@ object VoicePermissionPolicy {
         "telegram_remote", "chat_proxy" -> VoicePermission.SENSITIVE_REMOTE_BOT
         "panic_mode" -> VoicePermission.PANIC_CONTROL
         "voice_auth_admin" -> VoicePermission.VOICE_AUTH_ADMIN
-        "shizuku", "grant_shizuku_access", "deny_shizuku_access" -> VoicePermission.SYSTEM_ADMIN
+        "shizuku", "grant_shizuku_access", "deny_shizuku_access",
+        "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
+        "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media",
+        "shizuku_automation" -> VoicePermission.SYSTEM_ADMIN
         else -> VoicePermission.BASIC_TOOLS
     }
 
@@ -92,7 +95,14 @@ object VoicePermissionPolicy {
         "telegram_remote",
         "shizuku",
         "grant_shizuku_access",
-        "deny_shizuku_access"
+        "deny_shizuku_access",
+        "shizuku_system_control",
+        "shizuku_app_intelligence",
+        "shizuku_permissions_audit",
+        "shizuku_hardware_battery",
+        "shizuku_storage_network",
+        "shizuku_diagnostics_ui_media",
+        "shizuku_automation"
     )
 
     fun requiresChallengeResponse(toolName: String): Boolean =

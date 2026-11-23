@@ -73,6 +73,17 @@ class VisualTaskOrchestrator(
     private suspend fun mutateUi(name: String, operation: () -> Boolean): Boolean =
         AgentTaskEngine.executeUiMutation(name) { operation() }
 
+    private suspend fun resolveAccessibilityService(): JarvisAccessibilityService? {
+        JarvisAccessibilityService.instance?.let { return it }
+        if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            val ctx = runCatching { com.jarvis.assistant.JarvisApp.instance.applicationContext }.getOrNull()
+            if (ctx != null) {
+                com.jarvis.assistant.shizuku.ShizukuGrant.ensureAccessibilityConnected(ctx, 1_800L)
+            }
+        }
+        return JarvisAccessibilityService.instance
+    }
+
     private fun recordObservation(service: JarvisAccessibilityService, summary: String? = null) {
         val root = service.getActiveRootNode()
         AgentTaskEngine.observe(
@@ -521,11 +532,33 @@ class VisualTaskOrchestrator(
         if (taskGoal.isNotBlank()) AgentTaskEngine.begin(taskGoal)
         AgentTaskEngine.setState(AgentTaskEngine.State.OBSERVING)
         resetScrollCount()
-        val service = JarvisAccessibilityService.instance
+        val service = resolveAccessibilityService()
         if (service == null) {
+            if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                if (isSensitiveTarget(targetName, description)) {
+                    return@withContext TaskActionResult(
+                        success = false,
+                        message = "Sensitive action detected ('$targetName'). Please ask the user for explicit confirmation before proceeding.",
+                        requiresUserConfirmation = true
+                    )
+                }
+                val r = if (x != null && y != null) {
+                    com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.tap(x = x, y = y)
+                } else {
+                    com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.findAndTap(targetName = targetName, elementId = elementId)
+                }
+                delay(400)
+                val updated = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.inspectScreen().optString("screen_summary")
+                return@withContext TaskActionResult(
+                    success = r.optBoolean("success", false),
+                    message = r.optString("message", "Tapped via Shizuku."),
+                    currentStateSummary = updated,
+                    verified = r.optBoolean("success", false)
+                )
+            }
             return@withContext TaskActionResult(
                 success = false,
-                message = "Accessibility Service is not enabled. Please enable it in Settings."
+                message = "Accessibility Service is not enabled (and Shizuku is disconnected)."
             )
         }
 
@@ -1036,8 +1069,25 @@ class VisualTaskOrchestrator(
         y: Int? = null
     ): TaskActionResult = withContext(Dispatchers.IO) {
         resetScrollCount()
-        val service = JarvisAccessibilityService.instance
+        val service = resolveAccessibilityService()
         if (service == null) {
+            if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                val appCtx = runCatching { com.jarvis.assistant.JarvisApp.instance.applicationContext }.getOrNull()
+                    ?: return@withContext TaskActionResult(false, "App context unavailable.")
+                if (x != null && y != null) {
+                    com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.tap(x = x, y = y)
+                    delay(200)
+                }
+                val r = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.typeText(appCtx, text = text, targetInputName = targetInputName, submit = submit)
+                delay(350)
+                val updated = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.inspectScreen().optString("screen_summary")
+                return@withContext TaskActionResult(
+                    success = r.optBoolean("success", false),
+                    message = r.optString("message", "Entered text via Shizuku."),
+                    currentStateSummary = updated,
+                    verified = r.optBoolean("success", false)
+                )
+            }
             return@withContext TaskActionResult(false, "Accessibility Service is not running.")
         }
 
@@ -1306,8 +1356,19 @@ class VisualTaskOrchestrator(
      */
     suspend fun handleScroll(direction: String, distance: String = "small"): TaskActionResult = withContext(Dispatchers.IO) {
         AgentTaskEngine.setState(AgentTaskEngine.State.OBSERVING)
-        val service = JarvisAccessibilityService.instance
+        val service = resolveAccessibilityService()
         if (service == null) {
+            if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                val r = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.scroll(direction = direction, distance = distance)
+                delay(350)
+                val updated = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.inspectScreen().optString("screen_summary")
+                return@withContext TaskActionResult(
+                    success = r.optBoolean("success", false),
+                    message = r.optString("message", "Scrolled $direction via Shizuku."),
+                    currentStateSummary = updated,
+                    verified = r.optBoolean("success", false)
+                )
+            }
             return@withContext TaskActionResult(false, "Accessibility Service not running.")
         }
 
@@ -1377,8 +1438,19 @@ class VisualTaskOrchestrator(
      */
     suspend fun handleKey(key: String): TaskActionResult = withContext(Dispatchers.IO) {
         resetScrollCount()
-        val service = JarvisAccessibilityService.instance
+        val service = resolveAccessibilityService()
         if (service == null) {
+            if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                val r = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.pressKey(key = key)
+                delay(350)
+                val updated = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.inspectScreen().optString("screen_summary")
+                return@withContext TaskActionResult(
+                    success = r.optBoolean("success", false),
+                    message = r.optString("message", "Pressed '$key' via Shizuku."),
+                    currentStateSummary = updated,
+                    verified = r.optBoolean("success", false)
+                )
+            }
             return@withContext TaskActionResult(false, "Accessibility Service not running.")
         }
 
@@ -1397,8 +1469,14 @@ class VisualTaskOrchestrator(
      * of the active foreground app, screen title, and visible content/elements.
      */
     suspend fun inspectScreen(waitForContent: Boolean = false): String = withContext(Dispatchers.IO) {
-        val service = JarvisAccessibilityService.instance
-            ?: return@withContext "Screen context unavailable: Accessibility Service is not active."
+        val service = resolveAccessibilityService()
+        if (service == null) {
+            if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                val r = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.inspectScreen()
+                return@withContext r.optString("screen_summary", r.optString("message"))
+            }
+            return@withContext "Screen context unavailable: Accessibility Service is not active."
+        }
         var root = service.getActiveRootNode()
         var elements = if (root != null) groundingEngine.scanScreen(root) else emptyList()
 

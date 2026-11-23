@@ -115,7 +115,19 @@ class PermissionActivity : AppCompatActivity() {
         }
 
         binding.btnGrantAccessibility.setOnClickListener {
-            PermissionHelper.openAccessibilitySettings(this)
+            if (ShizukuManager.hasPermission()) {
+                lifecycleScope.launch {
+                    val line = withContext(Dispatchers.IO) { ShizukuGrant.enableAccessibility(this@PermissionActivity) }
+                    updatePermissionStates()
+                    if (!line.ok && !PermissionHelper.isAccessibilityServiceEnabled(this@PermissionActivity)) {
+                        PermissionHelper.openAccessibilitySettings(this@PermissionActivity)
+                    } else {
+                        Toast.makeText(this@PermissionActivity, "Accessibility enabled via Shizuku.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } else {
+                PermissionHelper.openAccessibilitySettings(this)
+            }
         }
 
         binding.btnGrantAll.setOnClickListener {
@@ -300,6 +312,11 @@ class PermissionActivity : AppCompatActivity() {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
             missing.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+
+        if (ShizukuManager.hasPermission()) {
+            shizukuTap()
+            return
         }
 
         if (missing.isNotEmpty()) {

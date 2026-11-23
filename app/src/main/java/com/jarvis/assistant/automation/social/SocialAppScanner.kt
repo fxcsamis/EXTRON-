@@ -43,29 +43,42 @@ object SocialAppScanner {
             try { ctx.packageManager.getPackageInfo(pkg, 0); true } catch (_: Exception) { false }
         }
 
-    // ------------------------------------------------------------------ shared helpers
+    // ------------------------------------------------------------------ shared helpers & Shizuku bridge
 
-    /** Returns null when Accessibility is really connected; otherwise an Outcome that says exactly which state it is in. */
-    private suspend fun requireAccessibility(ctx: Context): Outcome? {
+    private enum class UiBackend { ACCESSIBILITY, SHIZUKU_SHELL }
+
+    /**
+     * Ensures Accessibility is running, auto-enabling via Shizuku if connected.
+     * If AMS still hasn't bound Accessibility and Shizuku is connected, falls back seamlessly to UIAutomator shell driver.
+     */
+    private suspend fun resolveBackend(ctx: Context): Pair<UiBackend?, Outcome?> {
+        if (JarvisAccessibilityService.isRunning()) return UiBackend.ACCESSIBILITY to null
+        if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            com.jarvis.assistant.shizuku.ShizukuGrant.ensureAccessibilityConnected(ctx, 2_200L)
+            if (JarvisAccessibilityService.isRunning()) return UiBackend.ACCESSIBILITY to null
+            return UiBackend.SHIZUKU_SHELL to null
+        }
         var st = PermissionHelper.accessibilityState(ctx)
         if (st == PermissionHelper.A11yState.ENABLED_NOT_CONNECTED) {
-            repeat(12) { // Android may be about to bind it: wait up to 3s
+            repeat(10) {
                 if (st == PermissionHelper.A11yState.CONNECTED) return@repeat
                 delay(250); st = PermissionHelper.accessibilityState(ctx)
             }
         }
-        return when (st) {
+        val err = when (st) {
             PermissionHelper.A11yState.CONNECTED -> null
             PermissionHelper.A11yState.ENABLED_NOT_CONNECTED -> Outcome(
                 false,
-                "Settings-এ Accessibility ON দেখাচ্ছে, কিন্তু ARKITAK-এর সার্ভিস এখনো connect হয়নি (Android সেটা ঘুম পাড়িয়ে রেখেছে)। Settings-এ গিয়ে ARKITAK একবার OFF করে আবার ON করুন।",
+                "Settings-এ Accessibility ON দেখাচ্ছে, কিন্তু ARKITAK-এর সার্ভিস এখনো connect হয়নি (Android সেটা ঘুম পাড়িয়ে রেখেছে)। Settings-এ গিয়ে ARKITAK একবার OFF করে আবার ON করুন (অথবা Advanced Access থেকে Shizuku কানেক্ট করুন)।",
                 fix = PermissionFix.Kind.ACCESSIBILITY
             )
             PermissionHelper.A11yState.OFF -> Outcome(
-                false, "Accessibility সত্যিই OFF, তাই ARKITAK অন্য অ্যাপের স্ক্রিনে ট্যাপ বা পড়তে পারছে না।",
+                false,
+                "Accessibility সত্যিই OFF (এবং Shizuku কানেক্টেড নয়), তাই ARKITAK অন্য অ্যাপের স্ক্রিনে ট্যাপ বা পড়তে পারছে না।",
                 fix = PermissionFix.Kind.ACCESSIBILITY
             )
         }
+        return if (err == null) UiBackend.ACCESSIBILITY to null else null to err
     }
 
     private fun launch(ctx: Context, pkg: String): Boolean = try {
@@ -84,14 +97,19 @@ object SocialAppScanner {
         } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("SocialAppScanner", e) }
     }
 
-    private suspend fun waitForApp(pkg: String, timeoutMs: Long): AccessibilityNodeInfo? {
+    private suspend fun waitForApp(pkg: String, backend: UiBackend, timeoutMs: Long): Boolean {
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
-            val root = JarvisAccessibilityService.instance?.getActiveRootNode()
-            if (root != null && root.packageName?.toString() == pkg && root.childCount > 0) return root
-            delay(120)
+            if (backend == UiBackend.ACCESSIBILITY) {
+                val root = JarvisAccessibilityService.instance?.getActiveRootNode()
+                if (root != null && root.packageName?.toString() == pkg && root.childCount > 0) return true
+            } else {
+                val (_, nodes) = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.dumpNodes()
+                if (nodes.any { it.pkg == pkg }) return true
+            }
+            delay(200)
         }
-        return null
+        return false
     }
 
     private fun label(n: AccessibilityNodeInfo): String =
@@ -108,15 +126,25 @@ object SocialAppScanner {
 
     private fun freshRoot(): AccessibilityNodeInfo? = JarvisAccessibilityService.instance?.getActiveRootNode()
 
+    private fun visibleLabels(backend: UiBackend): List<String> {
+        return if (backend == UiBackend.ACCESSIBILITY) {
+            val root = freshRoot() ?: return emptyList()
+            allNodes(root).map { label(it) }.filter { it.isNotBlank() }.distinct()
+        } else {
+            val (_, nodes) = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.dumpNodes()
+            nodes.map { listOf(it.text, it.contentDesc).filter { s -> s.isNotBlank() }.joinToString(" | ") }
+                .filter { it.isNotBlank() }.distinct()
+        }
+    }
+
     // ------------------------------------------------------------------ Facebook Story
 
     private val CREATE_STORY_BTN_RX = Regex("(create|add)( a| to)?( your)? story|^story$|your story|স্টোরি|গল্প", RegexOption.IGNORE_CASE)
     private val STORY_TILES = listOf("text", "music", "collage")
 
     /** True when the screen on display is the Create-story screen (it shows the Text / Music / Collage tiles). */
-    private fun onCreateStoryScreen(): Boolean {
-        val root = freshRoot() ?: return false
-        val labels = allNodes(root).map { label(it).lowercase() }
+    private fun onCreateStoryScreen(backend: UiBackend): Boolean {
+        val labels = visibleLabels(backend).map { it.lowercase() }
         return STORY_TILES.count { t -> labels.any { it == t || it.startsWith("$t |") || it.endsWith("| $t") } } >= 2
     }
 
@@ -130,10 +158,9 @@ object SocialAppScanner {
         val app = ctx.applicationContext
         val pkg = installedPackage(app, FACEBOOK_PKGS)
             ?: return Outcome(false, "Facebook বা Facebook Lite কোনোটাই ইনস্টল করা নেই।")
-        requireAccessibility(app)?.let { return it }
+        val (backend, err) = resolveBackend(app)
+        if (err != null || backend == null) return err ?: Outcome(false, "UI backend unavailable.")
 
-        // 1) direct deep links, each verified by looking at the screen. The link that worked last time goes first,
-        //    and links that already failed twice in this app version are skipped (no more wasted seconds).
         val remembered = AppProfiles.rememberedLink(app, pkg, "story")
         val candidates = (listOfNotNull(remembered) + STORY_LINKS.filter { it != remembered })
             .filter { it == remembered || !AppProfiles.shouldSkipLink(app, pkg, "story", it) }
@@ -143,38 +170,58 @@ object SocialAppScanner {
                     Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
             } catch (_: ActivityNotFoundException) { AppProfiles.markLinkFailed(app, pkg, "story", link); continue } catch (_: Exception) { continue }
-            waitForApp(pkg, 3_000)
+            waitForApp(pkg, backend, 3_000)
             delay(700)
-            if (onCreateStoryScreen()) {
+            if (onCreateStoryScreen(backend)) {
                 AppProfiles.markLinkWorked(app, pkg, "story", link)
                 return Outcome(true, "সরাসরি লিংক ($link) দিয়ে Create story স্ক্রিনে পৌঁছেছি।")
             }
             AppProfiles.markLinkFailed(app, pkg, "story", link)
         }
 
-        // 2) open the app and tap the Create story button
+        // Open Facebook app and tap Create story button
         if (!launch(app, pkg)) return Outcome(false, "$pkg খুলতে পারিনি।")
-        var root = waitForApp(pkg, 6_000)
-            ?: return Outcome(false, "$pkg খুলেছে কিন্তু ৬ সেকেন্ডে স্ক্রিন পড়তে পারিনি (অ্যাপটি Accessibility ব্লক করছে হতে পারে)।")
+        val ready = waitForApp(pkg, backend, 6_000)
+        if (!ready) {
+            return Outcome(false, "$pkg খুলেছে কিন্তু ৬ সেকেন্ডে স্ক্রিন পড়তে পারিনি।")
+        }
+
         var seen = emptyList<String>()
-        val a11y = JarvisAccessibilityService.instance ?: return Outcome(false, "Accessibility সার্ভিস হঠাৎ বন্ধ হয়ে গেছে।", fix = PermissionFix.Kind.ACCESSIBILITY)
         repeat(6) {
-            if (onCreateStoryScreen()) return Outcome(true, "Create story স্ক্রিনে আছি (ফিডের বাটন ট্যাপ করে)।")
-            val nodes = allNodes(root)
-            seen = nodes.map { label(it) }.filter { it.isNotBlank() }.distinct().take(25)
-            val target = nodes.firstOrNull { n ->
-                val l = label(n)
-                l.isNotBlank() && l.length < 40 &&
-                    (CREATE_STORY_BTN_RX.containsMatchIn(l) || AppProfiles.aliasesFor(pkg, "story").any { a -> l.contains(a, ignoreCase = true) }) &&
-                    (n.isClickable || n.parent?.isClickable == true)
-            }
-            if (target != null) {
-                a11y.clickNodeAndTap(target)
-                delay(900)
-                if (onCreateStoryScreen()) return Outcome(true, "\"${label(target)}\" বাটন ট্যাপ করে Create story স্ক্রিনে পৌঁছেছি।")
+            if (onCreateStoryScreen(backend)) return Outcome(true, "Create story স্ক্রিনে আছি (ফিডের বাটন ট্যাপ করে)।")
+            if (backend == UiBackend.ACCESSIBILITY) {
+                val a11y = JarvisAccessibilityService.instance
+                val root = freshRoot()
+                if (a11y != null && root != null) {
+                    val nodes = allNodes(root)
+                    seen = nodes.map { label(it) }.filter { it.isNotBlank() }.distinct().take(25)
+                    val target = nodes.firstOrNull { n ->
+                        val l = label(n)
+                        l.isNotBlank() && l.length < 40 &&
+                            (CREATE_STORY_BTN_RX.containsMatchIn(l) || AppProfiles.aliasesFor(pkg, "story").any { a -> l.contains(a, ignoreCase = true) }) &&
+                            (n.isClickable || n.parent?.isClickable == true)
+                    }
+                    if (target != null) {
+                        a11y.clickNodeAndTap(target)
+                        delay(900)
+                        if (onCreateStoryScreen(backend)) return Outcome(true, "\"${label(target)}\" বাটন ট্যাপ করে Create story স্ক্রিনে পৌঁছেছি।")
+                    }
+                }
+            } else {
+                val (_, nodes) = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.dumpNodes()
+                seen = nodes.map { it.primaryLabel }.filter { it.isNotBlank() }.distinct().take(25)
+                val target = nodes.firstOrNull { n ->
+                    val l = n.primaryLabel
+                    l.isNotBlank() && l.length < 40 && !n.bounds.isEmpty &&
+                        (CREATE_STORY_BTN_RX.containsMatchIn(l) || AppProfiles.aliasesFor(pkg, "story").any { a -> l.contains(a, ignoreCase = true) })
+                }
+                if (target != null) {
+                    com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.tap(x = target.bounds.centerX(), y = target.bounds.centerY())
+                    delay(900)
+                    if (onCreateStoryScreen(backend)) return Outcome(true, "\"${target.primaryLabel}\" বাটন ট্যাপ করে Create story স্ক্রিনে পৌঁছেছি (via Shizuku)।")
+                }
             }
             delay(500)
-            root = freshRoot() ?: root
         }
         return Outcome(false, "কোনো সরাসরি লিংক কাজ করেনি আর 'Create story' বাটনও পাইনি। স্ক্রিনে দেখা লেবেল: ${seen.joinToString("; ")}", seen)
     }
@@ -183,31 +230,66 @@ object SocialAppScanner {
     suspend fun openFacebookStory(ctx: Context, text: String? = null, publish: Boolean = false): Outcome {
         val opened = openStoryScreen(ctx)
         if (!opened.success || text.isNullOrBlank()) return opened
-        val a11y = JarvisAccessibilityService.instance ?: return opened.copy(success = false, message = opened.message + " কিন্তু লেখার আগেই Accessibility বন্ধ হয়ে গেল।")
 
-        // tap the "Text" tile
-        val tile = allNodes(freshRoot() ?: return opened).firstOrNull {
-            val l = label(it).lowercase(); (l == "text" || l.startsWith("text |") || l.endsWith("| text")) && (it.isClickable || it.parent?.isClickable == true)
-        } ?: return opened.copy(success = false, message = opened.message + " কিন্তু 'Text' টাইল খুঁজে পাইনি।")
-        a11y.clickNodeAndTap(tile)
+        val a11y = JarvisAccessibilityService.instance
+        if (a11y != null) {
+            val tile = allNodes(freshRoot() ?: return opened).firstOrNull {
+                val l = label(it).lowercase(); (l == "text" || l.startsWith("text |") || l.endsWith("| text")) && (it.isClickable || it.parent?.isClickable == true)
+            } ?: return opened.copy(success = false, message = opened.message + " কিন্তু 'Text' টাইল খুঁজে পাইনি।")
+            a11y.clickNodeAndTap(tile)
+            delay(1_100)
+
+            val typed = withContext(Dispatchers.Default) { a11y.smartTypeText(text) }
+            if (!typed) return Outcome(false, "Create story-তে 'Text' খুলেছি, কিন্তু লেখার ঘরে লেখা বসাতে পারিনি। হাতে একবার ঘরটা ট্যাপ করে আবার বলুন।")
+            if (!publish) return Outcome(true, "Text story-তে লেখা বসিয়েছি, শেয়ার করিনি। আপনি দেখে নিন, শেয়ার করতে বললে করব।")
+
+            val shareRx = Regex("share to story|^share$|^post$|^next$|^done$|শেয়ার", RegexOption.IGNORE_CASE)
+            repeat(3) {
+                delay(900)
+                val btn = allNodes(freshRoot() ?: return@repeat).firstOrNull {
+                    val l = label(it); l.isNotBlank() && l.length < 25 && shareRx.containsMatchIn(l) && (it.isClickable || it.parent?.isClickable == true)
+                }
+                if (btn != null) {
+                    val name = label(btn)
+                    a11y.clickNodeAndTap(btn)
+                    if (name.contains("share", true) || name.contains("post", true) || name.contains("শেয়ার")) {
+                        return Outcome(true, "\"$name\" ট্যাপ করেছি। Facebook-এ সত্যি পোস্ট হয়েছে কিনা স্ক্রিনে নিজে দেখে নিন।")
+                    }
+                }
+            }
+            return Outcome(false, "লেখা বসেছে, কিন্তু Share বাটন পাইনি। স্ক্রিন থেকে হাতে Share চাপুন।")
+        }
+
+        // Shizuku fallback path for Text tile + typing + Share
+        if (!com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            return opened.copy(success = false, message = opened.message + " কিন্তু লেখার আগেই Accessibility বন্ধ হয়ে গেল।")
+        }
+        val (_, nodes) = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.dumpNodes()
+        val textTile = nodes.firstOrNull { n ->
+            val l = n.primaryLabel.lowercase()
+            (l == "text" || l.startsWith("text |") || l.endsWith("| text")) && !n.bounds.isEmpty
+        } ?: return opened.copy(success = false, message = opened.message + " কিন্তু Shizuku দিয়ে 'Text' টাইল পাইনি।")
+        com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.tap(x = textTile.bounds.centerX(), y = textTile.bounds.centerY())
         delay(1_100)
 
-        // type through the accessibility bridge (SET_TEXT first, clipboard paste as fallback)
-        val typed = withContext(Dispatchers.Default) { a11y.smartTypeText(text) }
-        if (!typed) return Outcome(false, "Create story-তে 'Text' খুলেছি, কিন্তু লেখার ঘরে লেখা বসাতে পারিনি। হাতে একবার ঘরটা ট্যাপ করে আবার বলুন।")
-        if (!publish) return Outcome(true, "Text story-তে লেখা বসিয়েছি, শেয়ার করিনি। আপনি দেখে নিন, শেয়ার করতে বললে করব।")
+        val typeRes = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.typeText(ctx, text = text, submit = false)
+        if (!typeRes.optBoolean("success", false)) {
+            return Outcome(false, "Shizuku দিয়ে Text story খুলেছি, কিন্তু লেখা বসাতে পারিনি: ${typeRes.optString("message")}")
+        }
+        if (!publish) return Outcome(true, "Text story-তে লেখা বসিয়েছি (via Shizuku), শেয়ার করিনি। শেয়ার করতে বললে করব।")
 
         val shareRx = Regex("share to story|^share$|^post$|^next$|^done$|শেয়ার", RegexOption.IGNORE_CASE)
         repeat(3) {
             delay(900)
-            val btn = allNodes(freshRoot() ?: return@repeat).firstOrNull {
-                val l = label(it); l.isNotBlank() && l.length < 25 && shareRx.containsMatchIn(l) && (it.isClickable || it.parent?.isClickable == true)
+            val (_, curNodes) = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.dumpNodes()
+            val btn = curNodes.firstOrNull { n ->
+                val l = n.primaryLabel
+                l.isNotBlank() && l.length < 25 && shareRx.containsMatchIn(l) && !n.bounds.isEmpty
             }
             if (btn != null) {
-                val name = label(btn)
-                a11y.clickNodeAndTap(btn)
-                if (name.contains("share", true) || name.contains("post", true) || name.contains("শেয়ার")) {
-                    return Outcome(true, "\"$name\" ট্যাপ করেছি। Facebook-এ সত্যি পোস্ট হয়েছে কিনা স্ক্রিনে নিজে দেখে নিন, আমি নিশ্চিত যাচাই করতে পারি না।")
+                com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.tap(x = btn.bounds.centerX(), y = btn.bounds.centerY())
+                if (btn.primaryLabel.contains("share", true) || btn.primaryLabel.contains("post", true) || btn.primaryLabel.contains("শেয়ার")) {
+                    return Outcome(true, "\"${btn.primaryLabel}\" ট্যাপ করেছি (via Shizuku)।")
                 }
             }
         }
@@ -234,26 +316,42 @@ object SocialAppScanner {
 
     /**
      * Opens Messenger, reads the visible chat list plus two moderate scrolls, then brings ARKITAK back to the front.
-     * It runs quickly (short polling, no long waits) so it feels like a background job.
      */
     suspend fun scanMessengerUnread(ctx: Context): Outcome {
         val app = ctx.applicationContext
         val pkg = installedPackage(app, MESSENGER_PKGS)
             ?: return Outcome(false, "Messenger (বা Messenger Lite) ইনস্টল করা নেই।")
-        requireAccessibility(app)?.let { return it }
+        val (backend, err) = resolveBackend(app)
+        if (err != null || backend == null) return err ?: Outcome(false, "UI backend unavailable.")
         if (!launch(app, pkg)) return Outcome(false, "$pkg খুলতে পারিনি।")
         try {
-            var root = waitForApp(pkg, 5_000)
-                ?: return Outcome(false, "Messenger খুলেছে কিন্তু ৫ সেকেন্ডে স্ক্রিন পড়তে পারিনি (লগইন/লক স্ক্রিন বা Accessibility ব্লক হতে পারে)।")
-            delay(450) // let the list finish drawing
+            val ready = waitForApp(pkg, backend, 5_000)
+            if (!ready) return Outcome(false, "Messenger খুলেছে কিন্তু ৫ সেকেন্ডে স্ক্রিন পড়তে পারিনি (লগইন/লক স্ক্রিন বা স্ক্রিন ব্লক হতে পারে)।")
+            delay(450)
             val rows = LinkedHashSet<String>()
-            repeat(3) { page ->
-                root = freshRoot() ?: root
-                rows.addAll(chatRows(root))
-                if (page < 2) { if (!scrollList(root)) return@repeat; delay(420) }
+            if (backend == UiBackend.ACCESSIBILITY) {
+                var root = freshRoot()
+                repeat(3) { page ->
+                    root = freshRoot() ?: root
+                    if (root != null) {
+                        rows.addAll(chatRows(root!!))
+                        if (page < 2 && scrollList(root!!)) delay(420)
+                    }
+                }
+            } else {
+                repeat(3) { page ->
+                    val (_, nodes) = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.dumpNodes()
+                    nodes.filter { it.clickable && it.primaryLabel.length >= 12 }
+                        .sortedBy { it.bounds.top }
+                        .forEach { rows.add(it.primaryLabel.replace('\n', ' ')) }
+                    if (page < 2) {
+                        com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.scroll(direction = "down", distance = "medium")
+                        delay(450)
+                    }
+                }
             }
             if (rows.isEmpty()) {
-                val labels = allNodes(freshRoot() ?: root).map { label(it) }.filter { it.isNotBlank() }.distinct().take(20)
+                val labels = visibleLabels(backend).take(20)
                 return Outcome(false, "Messenger খুলেছে কিন্তু কোনো চ্যাট সারি পড়া যায়নি। স্ক্রিনের লেবেল: ${labels.joinToString("; ")}", labels)
             }
             val all = rows.toList()
@@ -263,7 +361,7 @@ object SocialAppScanner {
             } else {
                 Outcome(
                     false,
-                    "${all.size}টি চ্যাট সারি পড়েছি, কিন্তু Messenger unread অবস্থা Accessibility-তে দেখায় না (unread state not exposed), তাই কোনটা unread বলতে পারছি না। সারিগুলো দেখার জন্য দিলাম।",
+                    "${all.size}টি চ্যাট সারি পড়েছি, কিন্তু Messenger unread অবস্থা দেখায় না, তাই কোনটা unread বলতে পারছি না।",
                     all.take(15)
                 )
             }

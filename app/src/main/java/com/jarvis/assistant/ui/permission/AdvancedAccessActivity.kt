@@ -34,6 +34,7 @@ import com.jarvis.assistant.shizuku.ShizukuCoordinator
 import com.jarvis.assistant.shizuku.ShizukuPermissionManager
 import com.jarvis.assistant.shizuku.ShizukuStatusSnapshot
 import com.jarvis.assistant.shizuku.SystemAccessService
+import com.jarvis.assistant.shizuku.tools.ShizukuAutomationEngine
 import com.jarvis.assistant.shizuku.adb.AdbPairingService
 import com.jarvis.assistant.shizuku.adb.WirelessDebuggingMonitor
 import com.jarvis.assistant.ui.popup.HudPopup
@@ -467,6 +468,8 @@ class AdvancedAccessActivity : AppCompatActivity() {
     private fun renderCapabilitiesAudit() {
         val caps = SystemAccessService.getInstance().auditCapabilities(this)
         val available = caps.count { it.availability == CapabilityAvailability.AVAILABLE }
+        val extCaps = ShizukuAutomationEngine.buildCapabilityMatrix()
+        val extAvail = extCaps.count { it.status == "AVAILABLE" }
         binding.tvCapabilitiesSummary.text = buildString {
             appendLine("System Capabilities Ready: $available / ${caps.size}")
             for (c in caps) {
@@ -476,6 +479,17 @@ class AdvancedAccessActivity : AppCompatActivity() {
                     CapabilityAvailability.UNAVAILABLE_DISCONNECTED -> "•"
                 }
                 appendLine("$mark ${c.title}: ${c.note}")
+            }
+            appendLine()
+            appendLine("Extended Skill Domains Ready: $extAvail / ${extCaps.size}")
+            for (ec in extCaps) {
+                val mark = when (ec.status) {
+                    "AVAILABLE" -> "✓"
+                    "ROOT_REQUIRED" -> "ROOT"
+                    "SDK_UNSUPPORTED" -> "SDK"
+                    else -> "•"
+                }
+                appendLine("$mark [${ec.category}] ${ec.name}: ${ec.detail}")
             }
         }.trim()
     }

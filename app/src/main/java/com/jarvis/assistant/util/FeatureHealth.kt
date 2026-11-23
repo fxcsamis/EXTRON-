@@ -24,12 +24,15 @@ object FeatureHealth {
         items += Item("Microphone permission", PermissionHelper.hasRecordAudioPermission(app), "Settings > Apps > ARKITAK > Permissions > Microphone", PermissionFix.Kind.MICROPHONE)
         items += Item("Display over other apps", Settings.canDrawOverlays(app), "needed for popups AND for starting the mic service from the background (Android 14+)", PermissionFix.Kind.OVERLAY)
         val a11y = PermissionHelper.accessibilityState(app)
+        val shizukuReady = com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()
         items += Item(
-            "Accessibility (hands-free)", a11y == PermissionHelper.A11yState.CONNECTED,
-            when (a11y) {
-                PermissionHelper.A11yState.CONNECTED -> "connected"
-                PermissionHelper.A11yState.ENABLED_NOT_CONNECTED -> "ON in Settings but not connected: switch it OFF then ON"
-                PermissionHelper.A11yState.OFF -> "OFF: Settings > Accessibility > ARKITAK"
+            "Accessibility (hands-free)",
+            a11y == PermissionHelper.A11yState.CONNECTED || shizukuReady,
+            when {
+                a11y == PermissionHelper.A11yState.CONNECTED -> "connected"
+                shizukuReady -> "unbound, Shizuku UIAutomator fallback ACTIVE"
+                a11y == PermissionHelper.A11yState.ENABLED_NOT_CONNECTED -> "ON in Settings but not connected: switch it OFF then ON"
+                else -> "OFF: Settings > Accessibility > ARKITAK"
             }, PermissionFix.Kind.ACCESSIBILITY
         )
         items += Item("Notification access", ArkitakNotificationListenerService.isEnabled(app), "Settings > Special access > Notification access", PermissionFix.Kind.NOTIFICATION_ACCESS)

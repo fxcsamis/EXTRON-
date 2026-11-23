@@ -80,12 +80,14 @@ object ShizukuCoordinator {
                 Shizuku.addBinderReceivedListenerSticky {
                     appendLog("Binder received from Shizuku server.")
                     refreshState(app)
+                    bgScope.launch { ShizukuGrant.autoOnReady(app) }
                 }
                 Shizuku.addBinderDeadListener {
                     onBinderDead(app)
                 }
                 Shizuku.addRequestPermissionResultListener { _, _ ->
                     refreshState(app)
+                    bgScope.launch { ShizukuGrant.autoOnReady(app) }
                 }
             } catch (t: Throwable) {
                 appendLog("Binder listener setup note: ${t.message}")
@@ -209,6 +211,7 @@ object ShizukuCoordinator {
     }
 
     private fun onBinderDead(context: Context) {
+        ShizukuGrant.resetAutoCooldown()
         val wasConnected = _snapshot.value.state == ShizukuConnectionState.CONNECTED
         appendLog("Shizuku server Binder died.")
         updateSnapshot {
@@ -381,6 +384,7 @@ object ShizukuCoordinator {
         if (result.launched && result.binderVerified) {
             appendLog("Server verified live! Binder ping OK (UID ${result.uid}).")
             refreshState(app)
+            bgScope.launch { ShizukuGrant.autoOnReady(app) }
             OperationOutcome(true, ShizukuConnectionState.CONNECTED, result.message)
         } else {
             val pairedBefore = prefs(app).getBoolean(KEY_HAS_PAIRED, false)
@@ -428,6 +432,7 @@ object ShizukuCoordinator {
     }
 
     fun disconnect(context: Context) {
+        ShizukuGrant.resetAutoCooldown()
         val app = context.applicationContext
         if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
             runCatching { Shizuku.exit() }

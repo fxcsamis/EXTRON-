@@ -376,7 +376,14 @@ object SensitiveRemoteToolPolicy {
         "permission_center",
         "shizuku",
         "grant_shizuku_access",
-        "deny_shizuku_access"
+        "deny_shizuku_access",
+        "shizuku_system_control",
+        "shizuku_app_intelligence",
+        "shizuku_permissions_audit",
+        "shizuku_hardware_battery",
+        "shizuku_storage_network",
+        "shizuku_diagnostics_ui_media",
+        "shizuku_automation"
     )
 
     val SENSITIVE_PREFIXES = listOf("unlock_", "vault_")

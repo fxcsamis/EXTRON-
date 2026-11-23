@@ -100,6 +100,22 @@ object CoolingActions {
         return pkgs.filter { p -> names.any { it == p || it.startsWith("$p:") } }
     }
 
+    private fun runningOnlyShizuku(pkgs: List<String>): List<String> {
+        val ps = com.jarvis.assistant.shizuku.ShizukuManager.exec("ps -A -o NAME", 6_000L)
+        if (!ps.ok) return pkgs
+        val names = ps.out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        return pkgs.filter { p -> names.any { it == p || it.startsWith("$p:") } }
+    }
+
+    private fun forceStopShizuku(pkgs: List<String>): Int {
+        var n = 0
+        for (chunk in pkgs.filter { PKG_OK.matches(it) }.chunked(25)) {
+            val cmd = chunk.joinToString("; ") { "am force-stop $it" }
+            if (com.jarvis.assistant.shizuku.ShizukuManager.exec(cmd, 20_000L).ok) n += chunk.size
+        }
+        return n
+    }
+
     // ------------------------------------------------------------------ tier 1: cooling mode
 
     suspend fun lightCooling(context: Context): List<String> = withContext(Dispatchers.IO) {
@@ -182,8 +198,12 @@ object CoolingActions {
             val running = runningOnly(all)
             val n = forceStopRoot(running)
             done += "force-stopped $n running apps (root)"
+        } else if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            val running = runningOnlyShizuku(all)
+            val n = forceStopShizuku(running)
+            done += "force-stopped $n running apps (Shizuku)"
         } else {
-            done += "force-stop of other apps needs root, so only background processes were cleared"
+            done += "force-stop of other apps needs root or Shizuku, so only background processes were cleared"
         }
         done
     }
@@ -194,6 +214,7 @@ object CoolingActions {
         withContext(Dispatchers.IO) {
             val app = context.applicationContext
             val done = mutableListOf<String>()
+            val shizukuReady = com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()
             if (RootShell.hasRootAccess()) {
                 val prot = protectedSet(app, emptySet())
                 val targets = heat.map { it.packageName }.filter { PKG_OK.matches(it) && !isProtected(it, prot) }
@@ -204,12 +225,25 @@ object CoolingActions {
                 try { DeviceControl.apply(app, "bluetooth", false) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("CoolingActions", e) }
                 try { DeviceControl.apply(app, "location", false) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("CoolingActions", e) }
                 done += "bluetooth and location switched off (root)"
+            } else if (shizukuReady) {
+                val prot = protectedSet(app, emptySet())
+                val targets = heat.map { it.packageName }.filter { PKG_OK.matches(it) && !isProtected(it, prot) }
+                val n = forceStopShizuku(targets)
+                if (n > 0) {
+                    done += "force-stopped the heaviest apps (Shizuku): " + heat.filter { it.packageName in targets }.joinToString { it.label }
+                }
+                try { DeviceControl.apply(app, "bluetooth", false) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("CoolingActions", e) }
+                try { DeviceControl.apply(app, "location", false) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("CoolingActions", e) }
+                done += "bluetooth and location switched off (Shizuku)"
             } else {
-                done += "force-stop and radio switch-off need root, skipped"
+                done += "force-stop and radio switch-off need root or Shizuku, skipped"
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val locked = JarvisAccessibilityService.instance
+                var locked = JarvisAccessibilityService.instance
                     ?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true
+                if (!locked && shizukuReady) {
+                    locked = com.jarvis.assistant.shizuku.ShizukuManager.exec("input keyevent 223", 4_000L).ok
+                }
                 if (locked) done += "screen locked so the phone can rest"
             }
             done
@@ -231,19 +265,39 @@ object CoolingActions {
             RootShell.run("svc power shutdown || reboot -p", 5_000L)
             return@withContext true
         }
-        val a11y = JarvisAccessibilityService.instance ?: return@withContext false
-        a11y.performGlobalAction(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG)
-        delay(1_500L)
-        var clicked = false
-        repeat(2) {
-            if (clickAnyText(a11y, listOf("Power off", "Shut down", "Shutdown", "Switch off", "পাওয়ার অফ", "বন্ধ করুন"))) {
-                clicked = true
-                delay(1_500L)
-            } else {
-                delay(800L)
+        val a11y = JarvisAccessibilityService.instance
+        if (a11y != null) {
+            a11y.performGlobalAction(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG)
+            delay(1_500L)
+            var clicked = false
+            repeat(2) {
+                if (clickAnyText(a11y, listOf("Power off", "Shut down", "Shutdown", "Switch off", "পাওয়ার অফ", "বন্ধ করুন"))) {
+                    clicked = true
+                    delay(1_500L)
+                } else {
+                    delay(800L)
+                }
             }
+            return@withContext clicked
         }
-        clicked
+        if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            val openPower = com.jarvis.assistant.shizuku.ShizukuManager.exec("input keyevent --longpress 26", 4_000L)
+            if (!openPower.ok) return@withContext false
+            delay(1_500L)
+            val labels = listOf("Power off", "Shut down", "Shutdown", "Switch off", "পাওয়ার অফ", "বন্ধ করুন")
+            var clicked = false
+            for (lbl in labels) {
+                if (com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.findAndTap(targetName = lbl).optBoolean("success", false)) {
+                    clicked = true
+                    delay(1_200L)
+                    // Some OEMs require a confirmation tap on Power off
+                    com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.findAndTap(targetName = lbl)
+                    break
+                }
+            }
+            return@withContext clicked
+        }
+        false
     }
 
     private fun clickAnyText(a11y: AccessibilityService, texts: List<String>): Boolean {

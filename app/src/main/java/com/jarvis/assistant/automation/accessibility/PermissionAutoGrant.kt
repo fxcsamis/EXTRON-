@@ -66,10 +66,15 @@ object PermissionAutoGrant {
     }
 
     private suspend fun runAll(app: Context): String {
+        if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+            _progress.value = "Granting all permissions silently via Shizuku..."
+            val rep = com.jarvis.assistant.shizuku.ShizukuGrant.grantAll(app)
+            return "Granted silently via Shizuku: ${rep.summary()}"
+        }
         val svc = JarvisAccessibilityService.instance
         if (svc == null) {
             PermissionHelper.openAccessibilitySettings(app)
-            return "Accessibility is off. Android only lets you turn that one on by hand: switch ARKITAK on in the screen that just opened, then press the button again."
+            return "Accessibility is off. Turn ARKITAK on in the screen that just opened (or connect Shizuku in Advanced Access), then press the button again."
         }
         val granted = ArrayList<String>()
         val failed = ArrayList<String>()

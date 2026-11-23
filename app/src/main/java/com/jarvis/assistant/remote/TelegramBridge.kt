@@ -787,7 +787,7 @@ object TelegramBridge {
             }
         }
 
-        if (JarvisAccessibilityService.instance == null) {
+        if (JarvisAccessibilityService.instance == null && !ShizukuManager.hasPermission()) {
             val offlineNote = TelegramAgent.applyDeferredOfflineResumeIfAny(app)
             return "Accessibility permission could not be connected automatically. Please enable ARKITAK under Settings > Accessibility and send your request again.$offlineNote"
         }

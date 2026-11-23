@@ -47,37 +47,43 @@ object NativeAuthHelper {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bm = activity.getSystemService(BiometricManager::class.java)
-            val canAuth = bm?.canAuthenticate(
-                BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            )
-            if (canAuth == BiometricManager.BIOMETRIC_SUCCESS) {
-                val prompt = BiometricPrompt.Builder(activity)
-                    .setTitle(title)
-                    .setSubtitle(subtitle)
-                    .setAllowedAuthenticators(
-                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                    )
-                    .build()
-                prompt.authenticate(
-                    CancellationSignal(),
-                    ContextCompat.getMainExecutor(activity),
-                    object : BiometricPrompt.AuthenticationCallback() {
-                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                            onResult(true, "Device credential verified.")
-                        }
-
-                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                            onResult(false, errString?.toString() ?: "Authentication cancelled.")
-                        }
-
-                        override fun onAuthenticationFailed() {
-                            // Keep waiting for retry inside system dialog
-                        }
-                    }
+            try {
+                val bm = activity.getSystemService(BiometricManager::class.java)
+                val canAuth = bm?.canAuthenticate(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
                 )
-                return
+                if (canAuth == BiometricManager.BIOMETRIC_SUCCESS) {
+                    val prompt = BiometricPrompt.Builder(activity)
+                        .setTitle(title)
+                        .setSubtitle(subtitle)
+                        .setAllowedAuthenticators(
+                            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                        )
+                        .build()
+                    prompt.authenticate(
+                        CancellationSignal(),
+                        ContextCompat.getMainExecutor(activity),
+                        object : BiometricPrompt.AuthenticationCallback() {
+                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                                onResult(true, "Device credential verified.")
+                            }
+
+                            override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                                onResult(false, errString?.toString() ?: "Authentication cancelled.")
+                            }
+
+                            override fun onAuthenticationFailed() {
+                                // Keep waiting for retry inside system dialog
+                            }
+                        }
+                    )
+                    return
+                }
+            } catch (_: SecurityException) {
+                // Fall through cleanly to keyguard confirm-credential / Owner PIN fallback
+            } catch (_: Throwable) {
+                // Fall through cleanly
             }
         }
 

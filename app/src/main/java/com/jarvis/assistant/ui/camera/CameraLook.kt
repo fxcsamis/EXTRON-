@@ -38,7 +38,15 @@ object CameraLook {
     suspend fun look(ctx: Context, args: JSONObject): JSONObject {
         val app = ctx.applicationContext
         if (app.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            return result(false, "The camera permission is not granted. Call permission_center(action=\"request\", which=\"camera\") and ask the user to tap Allow.")
+            val granted = com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(app, "camera")
+            if (!granted && app.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                val msg = if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
+                    "The camera permission could not be granted via Shizuku."
+                } else {
+                    "The camera permission is not granted. Call permission_center(action=\"request\", which=\"camera\") and ask the user to tap Allow."
+                }
+                return result(false, msg)
+            }
         }
         val key = AppPreferences(app).apiKey.trim()
         if (key.isEmpty()) return result(false, "No Gemini API key is set, so I cannot understand the picture.")
