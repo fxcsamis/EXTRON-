@@ -40,7 +40,7 @@ class PersonaActivity : AppCompatActivity() {
         val initialPersona = when (current) {
             GeminiConstants.PERSONALITY_GIRLFRIEND -> GeminiConstants.PERSONALITY_GIRLFRIEND
             GeminiConstants.PERSONALITY_BOYFRIEND -> GeminiConstants.PERSONALITY_BOYFRIEND
-            GeminiConstants.PERSONALITY_ARKITAK -> GeminiConstants.PERSONALITY_ARKITAK
+            GeminiConstants.PERSONALITY_ARKITAK, GeminiConstants.PERSONALITY_ARCHITECT -> GeminiConstants.PERSONALITY_ARKITAK
             else -> GeminiConstants.PERSONALITY_ASSISTANT
         }
         selectPersona(initialPersona, updateVoiceDefault = false)
@@ -85,13 +85,13 @@ class PersonaActivity : AppCompatActivity() {
         binding.rbSelectJarvis.isChecked = (personaKey == GeminiConstants.PERSONALITY_ASSISTANT)
         binding.rbSelectGirlfriend.isChecked = (personaKey == GeminiConstants.PERSONALITY_GIRLFRIEND)
         binding.rbSelectBoyfriend.isChecked = (personaKey == GeminiConstants.PERSONALITY_BOYFRIEND)
-        binding.rbSelectArkitak.isChecked = (personaKey == GeminiConstants.PERSONALITY_ARKITAK)
+        binding.rbSelectArkitak.isChecked = (personaKey == GeminiConstants.PERSONALITY_ARKITAK || personaKey == GeminiConstants.PERSONALITY_ARCHITECT)
 
         if (updateVoiceDefault) {
             when (personaKey) {
                 GeminiConstants.PERSONALITY_GIRLFRIEND -> selectVoice("Aoede")
                 GeminiConstants.PERSONALITY_BOYFRIEND -> selectVoice("Fenrir")
-                GeminiConstants.PERSONALITY_ARKITAK -> selectVoice("Puck")
+                GeminiConstants.PERSONALITY_ARKITAK, GeminiConstants.PERSONALITY_ARCHITECT -> selectVoice("Puck")
                 else -> selectVoice("Charon")
             }
         }
@@ -103,7 +103,7 @@ class PersonaActivity : AppCompatActivity() {
         val persona = when (currentSelectedPersona) {
             GeminiConstants.PERSONALITY_GIRLFRIEND -> "Pari"
             GeminiConstants.PERSONALITY_BOYFRIEND -> "Kabir"
-            GeminiConstants.PERSONALITY_ARKITAK -> "ARKITAK"
+            GeminiConstants.PERSONALITY_ARKITAK, GeminiConstants.PERSONALITY_ARCHITECT -> "ARKITAK — THE ARCHITECT"
             else -> "ARKITAK Pro"
         }
         val operator = binding.etUserName.text?.toString()?.trim().takeUnless { it.isNullOrBlank() } ?: "My King"
@@ -147,7 +147,7 @@ class PersonaActivity : AppCompatActivity() {
         val personaDisplayName = when (currentSelectedPersona) {
             GeminiConstants.PERSONALITY_GIRLFRIEND -> "Pari (Girlfriend Mode)"
             GeminiConstants.PERSONALITY_BOYFRIEND -> "Kabir (Boyfriend Mode)"
-            GeminiConstants.PERSONALITY_ARKITAK -> "ARKITAK Neural Core"
+            GeminiConstants.PERSONALITY_ARKITAK, GeminiConstants.PERSONALITY_ARCHITECT -> "ARKITAK — THE ARCHITECT"
             else -> "ARKITAK Pro"
         }
 

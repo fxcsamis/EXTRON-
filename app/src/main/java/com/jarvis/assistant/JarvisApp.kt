@@ -145,12 +145,29 @@ class JarvisApp : Application() {
         // Shizuku (optional): as soon as it is ready, ARKITAK fixes every missing permission by itself.
         // Power guard: Telegram alert + live location when the power menu opens, on shutdown, and after the phone starts again.
         com.jarvis.assistant.powerguard.PowerGuard.start(this)
+        com.jarvis.assistant.automation.tools.PersistentToolRegistry.initializeAsync(this)
         com.jarvis.assistant.shizuku.ShizukuManager.init(this)
         com.jarvis.assistant.shizuku.ShizukuManager.whenReady {
-            appScope.launch(kotlinx.coroutines.Dispatchers.IO) { com.jarvis.assistant.shizuku.ShizukuGrant.autoOnReady(this@JarvisApp) }
+            appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                com.jarvis.assistant.shizuku.ShizukuGrant.autoOnReady(this@JarvisApp)
+                com.jarvis.assistant.automation.tools.PersistentToolRegistry.refreshAvailability(this@JarvisApp)
+            }
         }
         appScope.launch(kotlinx.coroutines.Dispatchers.IO) { com.jarvis.assistant.longmem.LongMemory.ensureLoaded(this@JarvisApp) }
         com.jarvis.assistant.longmem.MemoryMaintenance.start(this)
+        try {
+            val lifeFilter = android.content.IntentFilter().apply {
+                addAction(android.content.Intent.ACTION_USER_PRESENT)
+                addAction(android.content.Intent.ACTION_SCREEN_ON)
+                addAction(android.content.Intent.ACTION_SCREEN_OFF)
+                addAction(android.content.Intent.ACTION_POWER_CONNECTED)
+                addAction(android.content.Intent.ACTION_POWER_DISCONNECTED)
+            }
+            registerReceiver(com.jarvis.assistant.lifemonitor.LifeEventReceiver(), lifeFilter)
+            appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                try { com.jarvis.assistant.lifemonitor.SmartRoutineScheduler.rescheduleAllAlarms(this@JarvisApp) } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
 
         // Automation Systems
         youTubePreferences = YouTubePreferences(this)

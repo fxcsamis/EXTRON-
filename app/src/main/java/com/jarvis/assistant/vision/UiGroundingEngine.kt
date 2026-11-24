@@ -2,6 +2,7 @@ package com.jarvis.assistant.vision
 
 import android.graphics.PointF
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import com.jarvis.assistant.automation.accessibility.AppProfiles
@@ -25,7 +26,8 @@ data class UiElementInfo(
     val isCheckable: Boolean,
     val isChecked: Boolean,
     val isEditable: Boolean,
-    val isScrollable: Boolean
+    val isScrollable: Boolean,
+    val hintText: String = ""
 ) {
     val center: PointF
         get() = PointF(bounds.exactCenterX(), bounds.exactCenterY())
@@ -34,6 +36,7 @@ data class UiElementInfo(
         get() = when {
             text.isNotBlank() -> text
             contentDescription.isNotBlank() -> contentDescription
+            hintText.isNotBlank() -> hintText
             viewId.isNotBlank() -> viewId.substringAfterLast("/")
             else -> className.substringAfterLast(".")
         }
@@ -45,7 +48,7 @@ data class UiElementInfo(
     }
 
     val hasTextOrDesc: Boolean
-        get() = text.isNotBlank() || contentDescription.isNotBlank()
+        get() = text.isNotBlank() || contentDescription.isNotBlank() || hintText.isNotBlank()
 
     val isImageOrThumbnail: Boolean
         get() {
@@ -127,6 +130,9 @@ class UiGroundingEngine {
 
             var text = node.text?.toString()?.trim() ?: ""
             var desc = node.contentDescription?.toString()?.trim() ?: ""
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try { node.hintText?.toString()?.trim() ?: "" } catch (_: Exception) { "" }
+            } else ""
             val cls = node.className?.toString() ?: ""
             val vid = node.viewIdResourceName ?: ""
             var p = node.parent
@@ -142,10 +148,16 @@ class UiGroundingEngine {
             }
             val isClickable = node.isClickable || parentClickable
             val isCheckable = node.isCheckable
-            val hasSetTextAction = node.actionList.any { 
-                it.id == AccessibilityNodeInfo.ACTION_SET_TEXT || it.id == AccessibilityNodeInfo.ACTION_PASTE 
+            val hasSetTextAction = node.actionList.any {
+                it.id == AccessibilityNodeInfo.ACTION_SET_TEXT ||
+                    it.id == AccessibilityNodeInfo.ACTION_PASTE ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             }
-            val isEditable = node.isEditable || cls.contains("EditText", ignoreCase = true) || hasSetTextAction
+            val isEditable = node.isEditable ||
+                cls.contains("EditText", ignoreCase = true) ||
+                cls.contains("AutoCompleteTextView", ignoreCase = true) ||
+                hasSetTextAction
             val isScrollable = node.isScrollable
 
             // If a clickable row/card has no direct text, extract combined text from its descendants
@@ -161,7 +173,7 @@ class UiGroundingEngine {
 
             val isInteractiveOrMeaningful = isVisible && (
                 isClickable || isCheckable || isEditable || isScrollable ||
-                text.isNotBlank() || desc.isNotBlank()
+                text.isNotBlank() || desc.isNotBlank() || hint.isNotBlank()
             )
 
             if (isInteractiveOrMeaningful) {
@@ -177,7 +189,8 @@ class UiGroundingEngine {
                         isCheckable = isCheckable,
                         isChecked = node.isChecked,
                         isEditable = isEditable,
-                        isScrollable = isScrollable
+                        isScrollable = isScrollable,
+                        hintText = hint
                     )
                 )
             }
@@ -211,7 +224,7 @@ class UiGroundingEngine {
      * A blank label (icon-only button) cannot be disproven, so it is accepted.
      */
     private fun labelMatchesName(el: UiElementInfo, queryLower: String): Boolean {
-        val labels = listOf(el.text, el.contentDescription, el.viewId.substringAfterLast("/"))
+        val labels = listOf(el.text, el.contentDescription, el.hintText, el.viewId.substringAfterLast("/"))
             .map { it.lowercase(Locale.ROOT).trim() }
             .filter { it.isNotBlank() }
         if (labels.isEmpty()) return true
@@ -291,12 +304,13 @@ class UiGroundingEngine {
                 query == "search" || query == "search bar" || query == "search box" ||
                 query == "search input" || query == "search field" || query == "type" || query == "url bar" || query == "address bar" ||
                 query == "input box" || query == "search query" || query == "text box" ||
+                query == "ask anything" || query == "message" || query == "message chatgpt" ||
                 query.contains("prompt") || query.contains("creation") || query.contains("describe") || query.contains("input")
         )
 
         // Case 0: Explicit input/search/prompt intent (ONLY when targeting an input field, exclude URL bar)
         if (isExplicitSearchBox) {
-            // 1. Direct match on web prompt placeholders (like Google Flow: "What do you want to create?")
+            // 1. Direct match on web/AI prompt placeholders (like Google Flow: "What do you want to create?" or ChatGPT: "Ask anything")
             val webPromptPlaceholder = elements.firstOrNull {
                 val label = it.primaryLabel.lowercase(Locale.ROOT)
                 (label.contains("what do you want to create") ||
@@ -305,12 +319,15 @@ class UiGroundingEngine {
                  label.contains("enter a prompt") ||
                  label.contains("enter prompt") ||
                  label.contains("ask gemini") ||
+                 label.contains("ask anything") ||
+                 label.contains("message chatgpt") ||
+                 label.contains("reply to chatgpt") ||
                  label.contains("search or type")) &&
                 !it.viewId.contains("url_bar", ignoreCase = true) &&
                 !it.viewId.contains("omnibox", ignoreCase = true)
             }
             if (webPromptPlaceholder != null) {
-                Log.i(TAG, "Grounded web prompt placeholder input: '${webPromptPlaceholder.primaryLabel}' (id=${webPromptPlaceholder.id})")
+                Log.i(TAG, "Grounded web/AI prompt placeholder input: '${webPromptPlaceholder.primaryLabel}' (id=${webPromptPlaceholder.id})")
                 return webPromptPlaceholder
             }
 
@@ -323,8 +340,11 @@ class UiGroundingEngine {
                 val promptInput = nonUrlInputs.firstOrNull {
                     it.text.contains("prompt", ignoreCase = true) ||
                     it.contentDescription.contains("prompt", ignoreCase = true) ||
+                    it.hintText.contains("prompt", ignoreCase = true) ||
                     it.text.contains("describe", ignoreCase = true) ||
                     it.contentDescription.contains("describe", ignoreCase = true) ||
+                    it.hintText.contains("ask anything", ignoreCase = true) ||
+                    it.hintText.contains("message", ignoreCase = true) ||
                     it.viewId.contains("prompt", ignoreCase = true) ||
                     it.viewId.contains("input", ignoreCase = true)
                 }
@@ -436,12 +456,14 @@ class UiGroundingEngine {
             tier.firstOrNull {
                 val text = it.text.lowercase(Locale.ROOT)
                 val desc = it.contentDescription.lowercase(Locale.ROOT)
+                val hint = it.hintText.lowercase(Locale.ROOT)
                 val cleanText = text.replace("[^a-zA-Z0-9]".toRegex(), "")
                 val cleanDesc = desc.replace("[^a-zA-Z0-9]".toRegex(), "")
+                val cleanHint = hint.replace("[^a-zA-Z0-9]".toRegex(), "")
 
-                text == query || desc == query ||
-                (cleanQuery.isNotEmpty() && (cleanText == cleanQuery || cleanDesc == cleanQuery)) ||
-                (cleanStrippedQuery.isNotEmpty() && (cleanText == cleanStrippedQuery || cleanDesc == cleanStrippedQuery))
+                text == query || desc == query || hint == query ||
+                (cleanQuery.isNotEmpty() && (cleanText == cleanQuery || cleanDesc == cleanQuery || cleanHint == cleanQuery)) ||
+                (cleanStrippedQuery.isNotEmpty() && (cleanText == cleanStrippedQuery || cleanDesc == cleanStrippedQuery || cleanHint == cleanStrippedQuery))
             }?.let { return it }
         }
 
@@ -450,16 +472,31 @@ class UiGroundingEngine {
             tier.filter {
                 val text = it.text.lowercase(Locale.ROOT)
                 val desc = it.contentDescription.lowercase(Locale.ROOT)
+                val hint = it.hintText.lowercase(Locale.ROOT)
                 val cleanText = text.replace("[^a-zA-Z0-9]".toRegex(), "")
                 val cleanDesc = desc.replace("[^a-zA-Z0-9]".toRegex(), "")
+                val cleanHint = hint.replace("[^a-zA-Z0-9]".toRegex(), "")
 
-                (cleanQuery.length >= 3 && (cleanText.contains(cleanQuery) || cleanQuery.contains(cleanText.takeIf { t -> t.length >= 3 } ?: "____"))) ||
-                (cleanStrippedQuery.length >= 3 && (cleanText.contains(cleanStrippedQuery) || cleanStrippedQuery.contains(cleanText.takeIf { t -> t.length >= 3 } ?: "____")))
+                (cleanQuery.length >= 3 && (
+                    cleanText.contains(cleanQuery) ||
+                    cleanDesc.contains(cleanQuery) ||
+                    cleanHint.contains(cleanQuery) ||
+                    cleanQuery.contains(cleanText.takeIf { t -> t.length >= 3 } ?: "____") ||
+                    cleanQuery.contains(cleanHint.takeIf { t -> t.length >= 3 } ?: "____")
+                )) ||
+                (cleanStrippedQuery.length >= 3 && (
+                    cleanText.contains(cleanStrippedQuery) ||
+                    cleanDesc.contains(cleanStrippedQuery) ||
+                    cleanHint.contains(cleanStrippedQuery) ||
+                    cleanStrippedQuery.contains(cleanText.takeIf { t -> t.length >= 3 } ?: "____") ||
+                    cleanStrippedQuery.contains(cleanHint.takeIf { t -> t.length >= 3 } ?: "____")
+                ))
             }.minWithOrNull(
                 compareBy<UiElementInfo> { element ->
                     val text = element.text.lowercase(Locale.ROOT).replace("[^a-zA-Z0-9]".toRegex(), "")
                     val desc = element.contentDescription.lowercase(Locale.ROOT).replace("[^a-zA-Z0-9]".toRegex(), "")
-                    if (text == cleanQuery || desc == cleanQuery) 0 else element.primaryLabel.length
+                    val hint = element.hintText.lowercase(Locale.ROOT).replace("[^a-zA-Z0-9]".toRegex(), "")
+                    if (text == cleanQuery || desc == cleanQuery || hint == cleanQuery) 0 else element.primaryLabel.length
                 }.thenBy { it.bounds.width().toLong() * it.bounds.height().toLong() }
             )?.let { return it }
         }
@@ -562,7 +599,8 @@ class UiGroundingEngine {
 
         sb.append("Visible Elements:\n")
         val meaningful = elements.filter {
-            (it.text.isNotBlank() || it.contentDescription.isNotBlank() || it.isEditable || it.isCheckable || (it.isClickable && it.isImageOrThumbnail)) &&
+            (it.text.isNotBlank() || it.contentDescription.isNotBlank() || it.hintText.isNotBlank() ||
+                it.isEditable || it.isCheckable || (it.isClickable && it.isImageOrThumbnail)) &&
             !it.isGenericContainer
         }
 

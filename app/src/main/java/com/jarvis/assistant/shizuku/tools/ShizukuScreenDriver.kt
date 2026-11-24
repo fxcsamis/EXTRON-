@@ -7,8 +7,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.util.Base64
+import com.jarvis.assistant.shizuku.ShizukuManager
 import com.jarvis.assistant.shizuku.tools.ShizukuShellSupport.q
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,22 +42,28 @@ object ShizukuScreenDriver {
         val checked: Boolean,
         val enabled: Boolean,
         val password: Boolean,
-        val checkable: Boolean = false
+        val checkable: Boolean = false,
+        val hint: String = ""
     ) {
         val primaryLabel: String
             get() = when {
                 text.isNotBlank() && contentDesc.isNotBlank() && !text.equals(contentDesc, true) -> "$text | $contentDesc"
                 text.isNotBlank() -> text
                 contentDesc.isNotBlank() -> contentDesc
+                hint.isNotBlank() -> hint
                 else -> resourceId.substringAfterLast('/').ifBlank { className.substringAfterLast('.') }
             }
 
         val isEditable: Boolean
             get() = className.contains("EditText", ignoreCase = true) ||
-                className.contains("AutoCompleteTextView", ignoreCase = true)
+                className.contains("AutoCompleteTextView", ignoreCase = true) ||
+                (hint.isNotBlank() && (focused || resourceId.contains("input", true) ||
+                    resourceId.contains("search", true) || resourceId.contains("edit", true) ||
+                    resourceId.contains("prompt", true)))
     }
 
     private val BOUNDS_RX = Regex("""\[(-?\d+),(-?\d+)]\[(-?\d+),(-?\d+)]""")
+    private val SAFE_SHELL_INPUT_RX = Regex("^[A-Za-z0-9 %._,@:/+\\-]+$")
 
     private val KEY_MAP = mapOf(
         "home" to 3, "back" to 4, "call" to 5, "endcall" to 6, "power" to 26, "camera" to 27,
@@ -76,6 +84,12 @@ object ShizukuScreenDriver {
         return Rect(l, t, r, b)
     }
 
+    fun isUrlBarNode(node: DumpNode): Boolean {
+        val vid = node.resourceId.lowercase(Locale.ROOT)
+        return vid.contains("url_bar") || vid.contains("omnibox") ||
+            vid.contains("location_bar") || vid.contains("search_box_text")
+    }
+
     fun parseUiDumpXml(xml: String): List<DumpNode> {
         val start = xml.indexOf('<')
         if (start < 0) return emptyList()
@@ -91,6 +105,7 @@ object ShizukuScreenDriver {
                 if (ev == XmlPullParser.START_TAG && parser.name == "node") {
                     val text = parser.getAttributeValue(null, "text").orEmpty()
                     val desc = parser.getAttributeValue(null, "content-desc").orEmpty()
+                    val hint = parser.getAttributeValue(null, "hint").orEmpty()
                     val resId = parser.getAttributeValue(null, "resource-id").orEmpty()
                     val cls = parser.getAttributeValue(null, "class").orEmpty()
                     val pkg = parser.getAttributeValue(null, "package").orEmpty()
@@ -103,7 +118,7 @@ object ShizukuScreenDriver {
                     val checkable = parser.getAttributeValue(null, "checkable") == "true"
                     val enabled = parser.getAttributeValue(null, "enabled") != "false"
                     val password = parser.getAttributeValue(null, "password") == "true"
-                    if (!rect.isEmpty || text.isNotBlank() || desc.isNotBlank() || clickable || scrollable) {
+                    if (!rect.isEmpty || text.isNotBlank() || desc.isNotBlank() || hint.isNotBlank() || clickable || scrollable) {
                         out.add(
                             DumpNode(
                                 id = nextId++,
@@ -119,7 +134,8 @@ object ShizukuScreenDriver {
                                 checked = checked,
                                 enabled = enabled,
                                 password = password,
-                                checkable = checkable
+                                checkable = checkable,
+                                hint = hint
                             )
                         )
                     }
@@ -152,7 +168,7 @@ object ShizukuScreenDriver {
         val sb = StringBuilder()
         sb.append("[Source: Shizuku UIAutomator | Foreground Package: ").append(topPkg).append("]\n")
         val meaningful = nodes.filter {
-            it.text.isNotBlank() || it.contentDesc.isNotBlank() || it.clickable || it.isEditable
+            it.text.isNotBlank() || it.contentDesc.isNotBlank() || it.hint.isNotBlank() || it.clickable || it.isEditable
         }.take(60)
         for (n in meaningful) {
             val flags = ArrayList<String>(4)
@@ -174,17 +190,34 @@ object ShizukuScreenDriver {
         }
         val needle = targetName.trim().lowercase(Locale.ROOT)
         if (needle.isEmpty()) return null
+        val pkg = nodes.firstOrNull { it.pkg.isNotBlank() }?.pkg
+        val aliases = com.jarvis.assistant.automation.accessibility.AppProfiles.aliasesFor(pkg, needle)
+        val needles = (listOf(needle) + aliases).distinct()
+        val strippedNeedles = needles.map { raw ->
+            raw.replace(Regex("\\b(bar|box|field|input|button|icon)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+        }.filter { it.length >= 2 }
+
         val scored = nodes.filter { n ->
             val t = n.text.lowercase(Locale.ROOT)
             val d = n.contentDesc.lowercase(Locale.ROOT)
+            val h = n.hint.lowercase(Locale.ROOT)
             val r = n.resourceId.substringAfterLast('/').lowercase(Locale.ROOT)
-            t == needle || d == needle || r == needle || t.contains(needle) || d.contains(needle)
+            val allNeedles = (needles + strippedNeedles).distinct()
+            allNeedles.any { q ->
+                t == q || d == q || h == q || r == q ||
+                    t.contains(q) || d.contains(q) || h.contains(q) ||
+                    (t.length >= 3 && q.contains(t)) ||
+                    (d.length >= 3 && q.contains(d)) ||
+                    (h.length >= 3 && q.contains(h))
+            }
         }
         if (scored.isEmpty()) return null
         return scored.sortedWith(
             compareByDescending<DumpNode> {
-                it.text.equals(targetName, true) || it.contentDesc.equals(targetName, true)
-            }.thenByDescending { it.clickable }.thenByDescending { !it.bounds.isEmpty }
+                it.text.equals(targetName, true) || it.contentDesc.equals(targetName, true) || it.hint.equals(targetName, true)
+            }.thenByDescending { it.isEditable }.thenByDescending { it.clickable }.thenByDescending { !it.bounds.isEmpty }
         ).firstOrNull()
     }
 
@@ -210,6 +243,7 @@ object ShizukuScreenDriver {
         if (target.bounds.isEmpty) return ShizukuShellSupport.fail("Matched '$targetName' but bounds are empty.")
         val res = tap(env, target.bounds.centerX(), target.bounds.centerY())
         res.put("tapped_label", target.primaryLabel)
+        res.put("is_editable", target.isEditable)
         res.put("x", target.bounds.centerX())
         res.put("y", target.bounds.centerY())
         return res
@@ -220,24 +254,53 @@ object ShizukuScreenDriver {
         env: ShellEnv = LiveShellEnv,
         text: String,
         targetInputName: String? = null,
-        submit: Boolean = false
+        submit: Boolean = false,
+        tapX: Int? = null,
+        tapY: Int? = null
     ): JSONObject {
         if (!env.isReady()) return ShizukuShellSupport.disconnected("Shizuku text entry")
-        if (!targetInputName.isNullOrBlank()) {
-            findAndTap(env, targetInputName)
+        if (text.isBlank()) return ShizukuShellSupport.fail("Refused blank text input.")
+
+        val allowUrlBar = targetInputName?.lowercase(Locale.ROOT)?.let {
+            it.contains("url") || it.contains("address") || it.contains("omnibox")
+        } == true
+
+        if (tapX != null && tapY != null) {
+            tap(env, tapX, tapY)
+            delay(380)
+        } else if (!targetInputName.isNullOrBlank()) {
+            val tapRes = findAndTap(env, targetInputName)
+            if (tapRes.optBoolean("success", false)) {
+                delay(400)
+                // If tapping opened a secondary screen or dialog containing a real EditText (e.g., TikTok Search button),
+                // ensure the EditText itself receives focus before typing.
+                if (!tapRes.optBoolean("is_editable", false)) {
+                    val (_, afterTapNodes) = dumpNodes(env)
+                    val newEdit = afterTapNodes.firstOrNull {
+                        it.isEditable && (allowUrlBar || !isUrlBarNode(it)) && !it.bounds.isEmpty && !it.focused
+                    }
+                    if (newEdit != null) {
+                        tap(env, newEdit.bounds.centerX(), newEdit.bounds.centerY())
+                        delay(240)
+                    }
+                }
+            }
         } else {
             val (_, nodes) = dumpNodes(env)
-            val focusedOrEdit = nodes.firstOrNull { it.isEditable && it.focused }
-                ?: nodes.firstOrNull { it.isEditable }
-            if (focusedOrEdit != null && !focusedOrEdit.bounds.isEmpty && !focusedOrEdit.focused) {
-                tap(env, focusedOrEdit.bounds.centerX(), focusedOrEdit.bounds.centerY())
+            val candidate = nodes.firstOrNull { it.isEditable && it.focused && (allowUrlBar || !isUrlBarNode(it)) }
+                ?: nodes.firstOrNull { it.isEditable && (allowUrlBar || !isUrlBarNode(it)) }
+                ?: nodes.firstOrNull { n ->
+                    val lbl = "${n.text} ${n.contentDesc} ${n.hint}".lowercase(Locale.ROOT)
+                    n.clickable && !isUrlBarNode(n) &&
+                        listOf("ask anything", "message chatgpt", "search", "type a message", "write a prompt").any(lbl::contains)
+                }
+            if (candidate != null && !candidate.bounds.isEmpty && !candidate.focused) {
+                tap(env, candidate.bounds.centerX(), candidate.bounds.centerY())
+                delay(320)
             }
         }
-        val asciiOnly = text.all { it.code in 32..126 }
-        val r = if (asciiOnly && text.none { it in "\n\r\t" }) {
-            val escaped = text.replace(" ", "%s")
-            env.exec("input text ${q(escaped)}", 8_000L)
-        } else {
+
+        suspend fun pasteViaClipboard(): ShizukuManager.Result {
             val writeClip = {
                 (ctx.applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                     .setPrimaryClip(ClipData.newPlainText("ARKITAK", text))
@@ -247,9 +310,20 @@ object ShizukuScreenDriver {
             } else {
                 withContext(Dispatchers.Main) { writeClip() }
             }
-            env.exec("input keyevent 279", 6_000L)
+            return env.exec("input keyevent 279", 6_000L)
         }
-        if (r.ok && submit) env.exec("input keyevent 66", 5_000L)
+
+        val r = if (SAFE_SHELL_INPUT_RX.matches(text)) {
+            val escaped = text.replace(" ", "%s")
+            val shellRes = env.exec("input text ${q(escaped)}", 8_000L)
+            if (shellRes.ok) shellRes else pasteViaClipboard()
+        } else {
+            pasteViaClipboard()
+        }
+        if (r.ok && submit) {
+            delay(140)
+            env.exec("input keyevent 66", 5_000L)
+        }
         return if (r.ok) {
             ShizukuShellSupport.ok("Entered ${text.length} character(s) via Shizuku.").put("submitted", submit)
         } else {

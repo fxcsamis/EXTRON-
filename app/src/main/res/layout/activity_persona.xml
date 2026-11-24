@@ -413,7 +413,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="ARKITAK Mode"
+                            android:text="THE ARCHITECT"
                             android:textColor="?attr/themeTextPrimary"
                             android:textSize="16sp"
                             android:fontFamily="sans-serif-medium"
@@ -422,7 +422,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="NEURAL CORE"
+                            android:text="MASTER CORE"
                             android:singleLine="true"
                             android:maxLines="1"
                             android:textColor="#10B981"
@@ -440,7 +440,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Ultra-fast code architecture, research &amp; deep reasoning"
+                        android:text="Cybersecurity, OSINT verification, mission strategy &amp; digital guardian"
                         android:textColor="?attr/themeTextMuted"
                         android:textSize="12sp"
                         android:fontFamily="sans-serif"

@@ -237,6 +237,7 @@ class WatchdogReceiver : BroadcastReceiver() {
         if (KeepAlive.wasKilledSilently(context)) KeepAlive.reportSilentKill(context)
         KeepAlive.ensureRunning(context, "watchdog")
         com.jarvis.assistant.remote.TelegramRemoteService.ensure(context)
+        com.jarvis.assistant.lifemonitor.ActivityMonitoringEngine.syncIfStaleInBackground(context)
         if (!KeepAlive.isUserStopped(context)) KeepAlive.scheduleWatchdog(context)
     }
 }
@@ -287,6 +288,13 @@ class BootReceiver : BroadcastReceiver() {
         KeepAlive.ensureRunning(context, "boot")
         if (!KeepAlive.isUserStopped(context)) KeepAlive.scheduleWatchdog(context)
         com.jarvis.assistant.remote.TelegramRemoteService.ensure(context)
+        Thread {
+            try {
+                kotlinx.coroutines.runBlocking {
+                    com.jarvis.assistant.lifemonitor.SmartRoutineScheduler.rescheduleAllAlarms(context.applicationContext)
+                }
+            } catch (_: Throwable) {}
+        }.start()
     }
 }
 

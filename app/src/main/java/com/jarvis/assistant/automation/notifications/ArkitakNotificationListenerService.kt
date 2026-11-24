@@ -87,6 +87,12 @@ class ArkitakNotificationListenerService : NotificationListenerService() {
             } catch (_: Throwable) {}
             return
         }
+        if (com.jarvis.assistant.lifemonitor.FocusAndDisciplineController.shouldSuppressNotification(applicationContext, sbn.packageName)) {
+            try {
+                cancelNotification(sbn.key)
+            } catch (_: Throwable) {}
+            return
+        }
         handle(sbn)
         try { com.jarvis.assistant.longmem.ChatProxy.onNotification(applicationContext, sbn) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ArkitakNotificationListenerService", e) }
         try { com.jarvis.assistant.call.CallAssistant.onVoipNotification(applicationContext, sbn) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("ArkitakNotificationListenerService", e) }

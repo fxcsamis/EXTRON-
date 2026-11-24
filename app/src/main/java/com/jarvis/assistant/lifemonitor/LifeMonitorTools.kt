@@ -1,0 +1,319 @@
+package com.jarvis.assistant.lifemonitor
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Monitor, Guardian, Persistence & Enforcement Tools for ARKITAK.
+ *
+ * Exposes purely real OS telemetry, Room storage, AlarmManager scheduling, and reversible
+ * Focus/Notification guardian controls so ARKITAK's AI brain develops skills, generates lessons,
+ * designs custom missions, and adapts coaching dynamically without hardcoded scripts.
+ */
+object LifeMonitorTools {
+
+    val TOOL_NAMES: Set<String> = setOf(
+        "life_activity_monitor",
+        "routine_scheduler",
+        "english_tutor",
+        "focus_discipline_mode"
+    )
+
+    suspend fun handle(name: String, ctx: Context, args: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        val app = ctx.applicationContext
+        try {
+            when (name) {
+                "life_activity_monitor" -> handleActivityMonitor(app, args)
+                "routine_scheduler" -> handleRoutineScheduler(app, args)
+                "english_tutor" -> handleEnglishTutor(app, args)
+                "focus_discipline_mode" -> handleFocusDiscipline(app, args)
+                else -> JSONObject().put("success", false).put("message", "Unknown tool: $name")
+            }
+        } catch (e: Throwable) {
+            JSONObject().put("success", false).put("message", "${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private suspend fun handleActivityMonitor(ctx: Context, args: JSONObject): JSONObject {
+        val action = args.optString("action", "summary").trim().lowercase()
+        val usageGranted = ActivityMonitoringEngine.hasUsageAccessPermission(ctx)
+        return when (action) {
+            "status" -> {
+                val paused = LifeMonitorPreferences.isMonitoringPaused(ctx)
+                val focus = LifeMonitorPreferences.getActiveFocusState(ctx)
+                val missing = mutableListOf<String>()
+                if (!usageGranted) missing += "usage_access"
+                if (!com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService.isEnabled(ctx)) {
+                    missing += "notification_access"
+                }
+                JSONObject()
+                    .put("success", true)
+                    .put("monitoringActive", !paused && usageGranted)
+                    .put("monitoringPaused", paused)
+                    .put("usageAccessGranted", usageGranted)
+                    .put("activeFocusMode", focus.mode)
+                    .put("strikeLevel", LifeMonitorPreferences.getStrikeLevel(ctx))
+                    .put("missingPermissions", JSONArray(missing))
+                    .put(
+                        "message",
+                        "paused=$paused, usageGranted=$usageGranted, focusMode=${focus.mode}, strikeLevel=${LifeMonitorPreferences.getStrikeLevel(ctx)}, missing=$missing"
+                    )
+            }
+            "pause_monitoring" -> {
+                LifeMonitorPreferences.setMonitoringPaused(ctx, true)
+                JSONObject().put("success", true).put("monitoringPaused", true).put("message", "Local activity monitoring paused.")
+            }
+            "resume_monitoring" -> {
+                LifeMonitorPreferences.setMonitoringPaused(ctx, false)
+                SmartRoutineScheduler.rescheduleAllAlarms(ctx)
+                JSONObject().put("success", true).put("monitoringPaused", false).put("message", "Local activity monitoring resumed and alarms scheduled.")
+            }
+            "clear_data" -> {
+                if (!args.optBoolean("confirmed", false)) {
+                    return JSONObject()
+                        .put("success", false)
+                        .put("requires_confirmation", true)
+                        .put("message", "Explicit owner confirmation required (confirmed=true) before wiping local Room activity data.")
+                }
+                LifeMonitorDatabase.wipeAllLocalData(ctx)
+                JSONObject().put("success", true).put("message", "All local Room activity, sleep, schedule, and English progress data cleared.")
+            }
+            "sleep_report" -> {
+                val summary = ActivityMonitoringEngine.syncTodayAndPersist(ctx)
+                val weekly = SleepIntelligenceEngine.compareWeeklySleep(ctx)
+                weekly.put("success", true)
+                    .put("todayConfidence", summary.confidenceLevel)
+                    .put("todayReason", summary.confidenceReason)
+                    .put("firstUnlockMs", summary.firstPhoneUnlockMs)
+            }
+            "weekly_report" -> DailyWeeklyReportEngine.buildWeeklyReport(ctx)
+            "daily_report", "summary" -> DailyWeeklyReportEngine.buildDailyReport(ctx)
+            else -> DailyWeeklyReportEngine.buildDailyReport(ctx)
+        }
+    }
+
+    private suspend fun handleRoutineScheduler(ctx: Context, args: JSONObject): JSONObject {
+        val action = args.optString("action", "list").trim().lowercase()
+        return when (action) {
+            "add_task", "design_mission" -> SmartRoutineScheduler.addOrUpdateTask(
+                ctx = ctx,
+                title = args.optString("title", "Focus / Mission Slot"),
+                category = args.optString("category", "GENERAL"),
+                startHour = args.optInt("hour", 19),
+                startMinute = args.optInt("minute", 0),
+                durationMinutes = args.optInt("duration_minutes", 60),
+                reminderLeadMinutes = args.optInt("reminder_lead_minutes", 10),
+                autoFocusMode = args.optString("auto_focus_mode", "NONE"),
+                existingId = args.optLong("task_id", 0L)
+            )
+            "complete_task" -> SmartRoutineScheduler.markTaskCompleted(ctx, args.optLong("task_id", 0L))
+            "miss_task", "reschedule_task" -> SmartRoutineScheduler.markTaskMissedAndSuggestReschedule(
+                ctx = ctx,
+                taskId = args.optLong("task_id", 0L),
+                reason = args.optString("reason", ""),
+                newHour = if (args.has("hour")) args.optInt("hour") else null,
+                newMinute = if (args.has("minute")) args.optInt("minute") else null
+            )
+            "delete_task" -> SmartRoutineScheduler.deleteTask(ctx, args.optLong("task_id", 0L))
+            "configure_triggers" -> SmartRoutineScheduler.configureTriggers(
+                ctx = ctx,
+                englishHour = if (args.has("english_hour")) args.optInt("english_hour") else null,
+                englishMinute = if (args.has("english_minute")) args.optInt("english_minute") else null,
+                bedtimeHour = if (args.has("bedtime_hour")) args.optInt("bedtime_hour") else null,
+                bedtimeMinute = if (args.has("bedtime_minute")) args.optInt("bedtime_minute") else null,
+                wakeupHour = if (args.has("wakeup_hour")) args.optInt("wakeup_hour") else null,
+                wakeupMinute = if (args.has("wakeup_minute")) args.optInt("wakeup_minute") else null
+            )
+            "trigger_morning_check" -> {
+                val summary = ActivityMonitoringEngine.syncTodayAndPersist(ctx)
+                val wake = SleepIntelligenceEngine.evaluateWakeupSignal(
+                    ctx, summary, userUnlockedDeviceNow = args.optBoolean("unlocked_now", false)
+                )
+                JSONObject()
+                    .put("success", wake.shouldTriggerNow)
+                    .put("telemetry", wake.telemetryContextJson)
+                    .put("message", wake.reason)
+            }
+            else -> SmartRoutineScheduler.listScheduleJson(ctx)
+        }
+    }
+
+    private suspend fun handleEnglishTutor(ctx: Context, args: JSONObject): JSONObject {
+        val action = args.optString("action", "get_session_context").trim().lowercase()
+        return when (action) {
+            "get_session_context", "start_session", "get_quiz" -> EnglishTutorEngine.getSessionContext(
+                ctx, requestedCount = args.optInt("count", 6)
+            )
+            "record_taught_words" -> {
+                val arr = args.optJSONArray("words") ?: JSONArray()
+                EnglishTutorEngine.recordTaughtWords(ctx, arr)
+            }
+            "record_practice_result", "mark_quiz_answer" -> EnglishTutorEngine.recordPracticeResult(
+                ctx = ctx,
+                word = args.optString("word", ""),
+                isCorrect = args.optBoolean("correct", true),
+                note = args.optString("note", ""),
+                bengaliMeaning = args.optString("bengali_meaning", ""),
+                pronunciationBn = args.optString("pronunciation_bn", ""),
+                exampleSentence = args.optString("example", ""),
+                exampleMeaningBn = args.optString("example_meaning_bn", "")
+            )
+            "progress" -> EnglishTutorEngine.getProgressReport(ctx)
+            else -> EnglishTutorEngine.getSessionContext(ctx)
+        }
+    }
+
+    private suspend fun handleFocusDiscipline(ctx: Context, args: JSONObject): JSONObject {
+        val action = args.optString("action", "status").trim().lowercase()
+        return when (action) {
+            "status" -> {
+                val st = LifeMonitorPreferences.getActiveFocusState(ctx)
+                val excuse = LifeMonitorPreferences.getActiveExcuse(ctx)
+                JSONObject()
+                    .put("success", true)
+                    .put("activeFocus", st.isActive)
+                    .put("mode", st.mode)
+                    .put("title", st.title)
+                    .put("awaitingEndConfirmation", st.awaitingEndConfirmation)
+                    .put("strikeLevel", LifeMonitorPreferences.getStrikeLevel(ctx))
+                    .put("activeExcuse", excuse.orEmpty())
+                    .put("distractionPackages", JSONArray(LifeMonitorPreferences.getDistractionPackages(ctx).toList()))
+                    .put("dailyLimitMinutes", LifeMonitorPreferences.getDailyDistractionLimitMinutes(ctx))
+                    .put("message", "focus=${st.mode}, strike=${LifeMonitorPreferences.getStrikeLevel(ctx)}, excuse=${excuse.orEmpty()}")
+            }
+            "start_class" -> FocusAndDisciplineController.startFocusSession(
+                ctx,
+                FocusAndDisciplineController.MODE_CLASS,
+                args.optString("title", "Class Session"),
+                args.optInt("duration_minutes", 60),
+                args.optLong("task_id", 0L),
+                requireEndConfirmation = true
+            )
+            "end_class" -> FocusAndDisciplineController.endFocusSession(
+                ctx,
+                confirmedByUser = args.optBoolean("confirmed", false)
+            )
+            "start_office" -> FocusAndDisciplineController.startFocusSession(
+                ctx,
+                FocusAndDisciplineController.MODE_OFFICE,
+                args.optString("title", "Office Focus Block"),
+                args.optInt("duration_minutes", 120),
+                args.optLong("task_id", 0L),
+                requireEndConfirmation = false
+            )
+            "end_office" -> FocusAndDisciplineController.endFocusSession(ctx, confirmedByUser = true)
+            "start_panic_focus" -> FocusAndDisciplineController.startFocusSession(
+                ctx,
+                FocusAndDisciplineController.MODE_PANIC_FOCUS,
+                args.optString("title", "High-Focus Session"),
+                args.optInt("duration_minutes", 45),
+                args.optLong("task_id", 0L),
+                requireEndConfirmation = false
+            )
+            "emergency_override" -> FocusAndDisciplineController.endFocusSession(
+                ctx,
+                confirmedByUser = true,
+                isEmergencyOverride = true,
+                overrideReason = args.optString("reason", "Owner requested emergency override")
+            )
+            "strike_check" -> FocusAndDisciplineController.evaluateStrikeDiscipline(
+                ctx,
+                explicitLevel = if (args.has("strike_level")) args.optInt("strike_level") else null
+            )
+            "grant_excuse" -> FocusAndDisciplineController.grantExcuse(
+                ctx,
+                reason = args.optString("reason", "Personal emergency / rest"),
+                hours = args.optInt("hours", 12)
+            )
+            "configure_distractions" -> {
+                val arr = args.optJSONArray("packages")
+                if (arr != null && arr.length() > 0) {
+                    val set = LinkedHashSet<String>()
+                    for (i in 0 until arr.length()) {
+                        val pkg = arr.optString(i).trim()
+                        if (pkg.isNotEmpty()) set += pkg
+                    }
+                    if (set.isNotEmpty()) LifeMonitorPreferences.setDistractionPackages(ctx, set)
+                }
+                if (args.has("daily_limit_minutes")) {
+                    LifeMonitorPreferences.setDailyDistractionLimitMinutes(ctx, args.optInt("daily_limit_minutes", 90))
+                }
+                JSONObject()
+                    .put("success", true)
+                    .put("distractionPackages", JSONArray(LifeMonitorPreferences.getDistractionPackages(ctx).toList()))
+                    .put("dailyLimitMinutes", LifeMonitorPreferences.getDailyDistractionLimitMinutes(ctx))
+                    .put("message", "Distraction guard packages & daily limit updated.")
+            }
+            else -> JSONObject().put("success", false).put("message", "Unsupported action: $action")
+        }
+    }
+
+    private fun decl(name: String, desc: String, props: List<Triple<String, String, String>>, required: List<String> = emptyList()): JSONObject {
+        val p = JSONObject()
+        props.forEach { (k, type, d) -> p.put(k, JSONObject().put("type", type).put("description", d)) }
+        val params = JSONObject().put("type", "OBJECT").put("properties", p)
+        if (required.isNotEmpty()) params.put("required", JSONArray(required))
+        return JSONObject().put("name", name).put("description", desc).put("parameters", params)
+    }
+
+    fun declarations(): List<JSONObject> = listOf(
+        decl(
+            "life_activity_monitor",
+            "Read-only OS telemetry sensor for digital usage, sleep/inactivity windows, weekly trend comparisons, permission checks, and user privacy pause/wipe.",
+            listOf(
+                Triple("action", "STRING", "status, summary, daily_report, weekly_report, sleep_report, pause_monitoring, resume_monitoring, clear_data"),
+                Triple("confirmed", "BOOLEAN", "Required true only after explicit user confirmation for clear_data")
+            ),
+            listOf("action")
+        ),
+        decl(
+            "routine_scheduler",
+            "Mission & AlarmManager schedule store: create/design custom missions, classes, office blocks, trigger times (English/Sleep), track completion or missed-task rescheduling, and inspect wake telemetry.",
+            listOf(
+                Triple("action", "STRING", "list, add_task, design_mission, complete_task, miss_task, reschedule_task, delete_task, configure_triggers, trigger_morning_check"),
+                Triple("title", "STRING", "Mission or task title"),
+                Triple("category", "STRING", "SLEEP, STUDY, ENGLISH, CLASS, OFFICE, MISSION, BREAK, GENERAL"),
+                Triple("hour", "INTEGER", "Start hour 0-23"),
+                Triple("minute", "INTEGER", "Start minute 0-59"),
+                Triple("duration_minutes", "INTEGER", "Duration in minutes"),
+                Triple("task_id", "INTEGER", "Existing task ID"),
+                Triple("reason", "STRING", "User reason for missing/rescheduling"),
+                Triple("auto_focus_mode", "STRING", "NONE, CLASS, OFFICE, STUDY, PANIC_FOCUS"),
+                Triple("unlocked_now", "BOOLEAN", "True when triggered immediately on verified unlock")
+            ),
+            listOf("action")
+        ),
+        decl(
+            "english_tutor",
+            "Room progress & history tracker for ARKITAK's AI-led English coaching: fetches previously learned/due words so AI avoids repeats and creates fresh lessons, logs taught words, and records sentence/quiz outcomes.",
+            listOf(
+                Triple("action", "STRING", "get_session_context, record_taught_words, record_practice_result, progress"),
+                Triple("count", "INTEGER", "Requested batch size 5-10"),
+                Triple("words", "ARRAY", "JSON objects {word, bengali_meaning, pronunciation_bn, example, example_meaning_bn} generated by AI to save"),
+                Triple("word", "STRING", "Target English word for record_practice_result"),
+                Triple("correct", "BOOLEAN", "AI evaluation result (true/false) for record_practice_result"),
+                Triple("note", "STRING", "Short feedback/evaluation note to log")
+            ),
+            listOf("action")
+        ),
+        decl(
+            "focus_discipline_mode",
+            "System guardian & enforcement tool: Class Mode (confirmation-gated end), Office Mode, Temporary High-Focus Panic Mode (always keeps Emergency Call & Emergency Override), Strike telemetry/level, excuse exemptions, and distraction package guard.",
+            listOf(
+                Triple("action", "STRING", "status, start_class, end_class, start_office, end_office, start_panic_focus, emergency_override, strike_check, grant_excuse, configure_distractions"),
+                Triple("title", "STRING", "Session title"),
+                Triple("duration_minutes", "INTEGER", "Duration in minutes"),
+                Triple("task_id", "INTEGER", "Optional routine task ID"),
+                Triple("confirmed", "BOOLEAN", "Explicit owner confirmation for end_class"),
+                Triple("strike_level", "INTEGER", "Optional explicit level 0-4 decided by AI"),
+                Triple("reason", "STRING", "Reason for emergency_override or grant_excuse"),
+                Triple("hours", "INTEGER", "Excuse duration in hours"),
+                Triple("daily_limit_minutes", "INTEGER", "Daily distraction limit in minutes")
+            ),
+            listOf("action")
+        )
+    )
+}

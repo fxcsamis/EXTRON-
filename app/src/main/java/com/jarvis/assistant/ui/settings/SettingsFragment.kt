@@ -184,6 +184,15 @@ class SettingsFragment : Fragment() {
                 append(" • $pendingShizuku pending request(s)")
             }
         }
+
+        val lifePaused = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.isMonitoringPaused(ctx)
+        val focusState = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.getActiveFocusState(ctx)
+        val strikeLvl = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.getStrikeLevel(ctx)
+        binding.tvDailyLifeStatus.text = when {
+            lifePaused -> "Monitoring Paused • Tap to resume or inspect reports"
+            focusState.isActive -> "Focus Active (${focusState.mode}) • Strike $strikeLvl/4"
+            else -> "24/7 sleep, routine, 3 PM English tutor • Strike $strikeLvl/4"
+        }
     }
 
     private fun setupClickListeners() {
@@ -227,6 +236,10 @@ class SettingsFragment : Fragment() {
 
         binding.rowMemory.setOnClickListener {
             startActivity(Intent(requireContext(), MemoryActivity::class.java))
+        }
+
+        binding.rowDailyLife.setOnClickListener {
+            startActivity(Intent(requireContext(), com.jarvis.assistant.lifemonitor.DailyLifeDashboardActivity::class.java))
         }
 
         binding.rowPermissions.setOnClickListener {

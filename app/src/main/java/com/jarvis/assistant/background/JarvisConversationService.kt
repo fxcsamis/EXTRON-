@@ -3873,6 +3873,21 @@ class JarvisConversationService : Service() {
                     }
 
 
+                    "tool_registry" -> {
+                        val r = com.jarvis.assistant.automation.tools.PersistentToolRegistry.handleToolCommand(applicationContext, args)
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
+                    "plan_autonomous_task" -> {
+                        val r = com.jarvis.assistant.automation.agent.AutonomousToolPlanner.handleToolCommand(applicationContext, args)
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
+                    in com.jarvis.assistant.lifemonitor.LifeMonitorTools.TOOL_NAMES -> {
+                        val r = com.jarvis.assistant.lifemonitor.LifeMonitorTools.handle(name, applicationContext, args)
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
                     else -> {
                         Log.w("JarvisService", "Unknown toolCall name: $name")
                         result.put("success", false)

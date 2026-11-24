@@ -45,7 +45,12 @@ data class UiWaitResult(
  * and executes precise, closed-loop verified actions on the Android OS.
  */
 class VisualTaskOrchestrator(
-    private val groundingEngine: UiGroundingEngine = UiGroundingEngine()
+    private val groundingEngine: UiGroundingEngine = UiGroundingEngine(),
+    private val shizukuReady: () -> Boolean = { com.jarvis.assistant.shizuku.ShizukuManager.hasPermission() },
+    private val shizukuEnv: com.jarvis.assistant.shizuku.tools.ShellEnv = com.jarvis.assistant.shizuku.tools.LiveShellEnv,
+    private val appContextProvider: () -> Context? = {
+        runCatching { com.jarvis.assistant.JarvisApp.instance.applicationContext }.getOrNull()
+    }
 ) {
     companion object {
         private const val TAG = "VisualTaskOrchestrator"
@@ -75,13 +80,51 @@ class VisualTaskOrchestrator(
 
     private suspend fun resolveAccessibilityService(): JarvisAccessibilityService? {
         JarvisAccessibilityService.instance?.let { return it }
-        if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
-            val ctx = runCatching { com.jarvis.assistant.JarvisApp.instance.applicationContext }.getOrNull()
+        if (shizukuReady()) {
+            val ctx = appContextProvider()
             if (ctx != null) {
                 com.jarvis.assistant.shizuku.ShizukuGrant.ensureAccessibilityConnected(ctx, 1_800L)
             }
         }
         return JarvisAccessibilityService.instance
+    }
+
+    internal fun isUrlBarElement(el: UiElementInfo): Boolean {
+        val vid = el.viewId.lowercase(Locale.ROOT)
+        return vid.contains("url_bar") || vid.contains("omnibox") ||
+            vid.contains("location_bar") || vid.contains("search_box_text")
+    }
+
+    internal fun findNonUrlEditable(elements: List<UiElementInfo>): List<UiElementInfo> =
+        elements.filter {
+            (it.isEditable ||
+                it.className.contains("EditText", ignoreCase = true) ||
+                it.className.contains("AutoCompleteTextView", ignoreCase = true)) &&
+                !isUrlBarElement(it)
+        }
+
+    internal fun findRevealTrigger(
+        elements: List<UiElementInfo>,
+        targetInputName: String?
+    ): UiElementInfo? {
+        if (!targetInputName.isNullOrBlank()) {
+            val matched = groundingEngine.findTargetElement(elements, targetInputName)
+            if (matched != null && !isUrlBarElement(matched) && !matched.bounds.isEmpty) {
+                return matched
+            }
+        }
+        val openerKeywords = listOf(
+            "ask anything", "message chatgpt", "reply to chatgpt",
+            "type a message", "write a prompt", "search"
+        )
+        return elements.firstOrNull { el ->
+            if (isUrlBarElement(el) || !el.isClickable || el.bounds.isEmpty) return@firstOrNull false
+            val lbl = el.primaryLabel.lowercase(Locale.ROOT)
+            val vid = el.viewId.substringAfterLast('/').lowercase(Locale.ROOT)
+            openerKeywords.any { kw ->
+                lbl == kw || lbl.contains(kw) || (kw == "search" && vid.contains("search") && !vid.contains("clear"))
+            }
+        }
     }
 
     private fun recordObservation(service: JarvisAccessibilityService, summary: String? = null) {
@@ -1071,21 +1114,29 @@ class VisualTaskOrchestrator(
         resetScrollCount()
         val service = resolveAccessibilityService()
         if (service == null) {
-            if (com.jarvis.assistant.shizuku.ShizukuManager.hasPermission()) {
-                val appCtx = runCatching { com.jarvis.assistant.JarvisApp.instance.applicationContext }.getOrNull()
+            if (shizukuReady()) {
+                val appCtx = appContextProvider()
                     ?: return@withContext TaskActionResult(false, "App context unavailable.")
-                if (x != null && y != null) {
-                    com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.tap(x = x, y = y)
-                    delay(200)
-                }
-                val r = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.typeText(appCtx, text = text, targetInputName = targetInputName, submit = submit)
-                delay(350)
-                val updated = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.inspectScreen().optString("screen_summary")
+                val dm = appCtx.resources.displayMetrics
+                val tapX = if (x != null && x in 0..1000) ((x / 1000f) * dm.widthPixels).toInt() else null
+                val tapY = if (y != null && y in 0..1000) ((y / 1000f) * dm.heightPixels).toInt() else null
+                val r = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.typeText(
+                    ctx = appCtx,
+                    env = shizukuEnv,
+                    text = text,
+                    targetInputName = targetInputName,
+                    submit = submit,
+                    tapX = tapX,
+                    tapY = tapY
+                )
+                delay(400)
+                val updated = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.inspectScreen(shizukuEnv).optString("screen_summary")
+                val ok = r.optBoolean("success", false)
                 return@withContext TaskActionResult(
-                    success = r.optBoolean("success", false),
+                    success = ok,
                     message = r.optString("message", "Entered text via Shizuku."),
                     currentStateSummary = updated,
-                    verified = r.optBoolean("success", false)
+                    verified = ok
                 )
             }
             return@withContext TaskActionResult(false, "Accessibility Service is not running.")
@@ -1093,10 +1144,10 @@ class VisualTaskOrchestrator(
 
         // Resolve target input element
         var targetRect: Rect? = null
-        val rootForTyping = service.getAppRootNode() ?: service.getActiveRootNode()
-        val elementsForTyping = if (rootForTyping != null) groundingEngine.scanScreen(rootForTyping) else emptyList()
-        val visibleUiText = elementsForTyping.joinToString(" ") {
-            "${it.text} ${it.contentDescription} ${it.viewId}"
+        var rootForTyping = service.getAppRootNode() ?: service.getActiveRootNode()
+        var elementsForTyping = if (rootForTyping != null) groundingEngine.scanScreen(rootForTyping) else emptyList()
+        var visibleUiText = elementsForTyping.joinToString(" ") {
+            "${it.text} ${it.contentDescription} ${it.hintText} ${it.viewId}"
         }.lowercase(Locale.ROOT)
         val browserPackage = (rootForTyping?.packageName?.toString() ?: "").let {
             it.contains("chrome", ignoreCase = true) || it.contains("browser", ignoreCase = true)
@@ -1124,30 +1175,59 @@ class VisualTaskOrchestrator(
             )
         }
 
+        // AUTO-REVEAL FOR COLLAPSED SEARCH / AI CHAT BARS (e.g., TikTok home Search icon -> SearchActivity,
+        // or collapsed Compose "Ask anything" pill -> active editor):
+        if (!isGoogleFlowPage && !isGoogleAiStudioPage && findNonUrlEditable(elementsForTyping).isEmpty()) {
+            val revealCandidate = findRevealTrigger(elementsForTyping, targetInputName)
+            if (revealCandidate != null && !(browserPackage && groundingEngine.isGoogleSearchResults(elementsForTyping))) {
+                Log.i(TAG, "No active EditText visible; tapping reveal target '${revealCandidate.primaryLabel}' (${revealCandidate.bounds})")
+                var revealed = mutateUi("reveal-input:${revealCandidate.primaryLabel}") {
+                    service.performClickAtRect(revealCandidate.bounds)
+                }
+                if (!revealed && shizukuReady()) {
+                    revealed = com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.tap(
+                        shizukuEnv,
+                        revealCandidate.bounds.centerX(),
+                        revealCandidate.bounds.centerY()
+                    ).optBoolean("success", false)
+                }
+                if (revealed) {
+                    for (attempt in 0 until 5) {
+                        delay(160)
+                        com.jarvis.assistant.vision.UiGroundingEngine.invalidateScanCache()
+                        val freshRoot = service.getAppRootNode() ?: service.getActiveRootNode()
+                        if (freshRoot != null) {
+                            rootForTyping = freshRoot
+                            elementsForTyping = groundingEngine.scanScreen(freshRoot)
+                            if (findNonUrlEditable(elementsForTyping).isNotEmpty()) break
+                        }
+                    }
+                    visibleUiText = elementsForTyping.joinToString(" ") {
+                        "${it.text} ${it.contentDescription} ${it.hintText} ${it.viewId}"
+                    }.lowercase(Locale.ROOT)
+                }
+            }
+        }
+
         // PREFER the input's REAL accessibility bounds over model-estimated coordinates.
         // (The model was copying example numbers like x=500,y=895 instead of reading the screen.)
         val realInputRect: Rect? = try {
             val found = if (isGoogleFlowPage || isGoogleAiStudioPage) {
                 elementsForTyping.firstOrNull { element ->
                     val label = element.primaryLabel.lowercase(Locale.ROOT)
-                    !element.viewId.contains("url_bar", ignoreCase = true) &&
-                        !element.viewId.contains("omnibox", ignoreCase = true) &&
+                    !isUrlBarElement(element) &&
                         (label.contains("what do you want to create") || label.contains("ask gemini") ||
                             label.contains("enter a prompt") || label.contains("write a prompt") ||
                             ((label.contains("prompt") || label.contains("describe")) &&
                                 (element.isEditable || element.className.contains("EditText", ignoreCase = true))))
                 }
             } else if (!targetInputName.isNullOrBlank()) {
-                val editable = elementsForTyping.filter {
-                    (it.isEditable || it.className.contains("EditText", ignoreCase = true)) &&
-                        !it.viewId.contains("url_bar", ignoreCase = true) &&
-                        !it.viewId.contains("omnibox", ignoreCase = true)
-                }
+                val editable = findNonUrlEditable(elementsForTyping)
                 val requested = targetInputName.lowercase(Locale.ROOT).trim()
                 val requestTokens = requested.split(Regex("[^\\p{L}\\p{M}\\p{N}]+"))
                     .filter { it.length >= 2 }
                 val matchingEditable = editable.filter { element ->
-                    val labelTokens = "${element.primaryLabel} ${element.viewId}"
+                    val labelTokens = "${element.primaryLabel} ${element.hintText} ${element.viewId}"
                         .lowercase(Locale.ROOT).split(Regex("[^\\p{L}\\p{M}\\p{N}]+"))
                     (requestTokens.isNotEmpty() && requestTokens.all { it in labelTokens }) ||
                         "${element.primaryLabel} ${element.viewId}".equals(targetInputName, ignoreCase = true)
@@ -1167,9 +1247,9 @@ class VisualTaskOrchestrator(
                 }
             } else null
             found?.takeIf {
-                (it.isEditable || it.className.contains("EditText", ignoreCase = true)) &&
-                    !it.viewId.contains("url_bar", ignoreCase = true) &&
-                    !it.viewId.contains("omnibox", ignoreCase = true)
+                (it.isEditable || it.className.contains("EditText", ignoreCase = true) ||
+                    it.className.contains("AutoCompleteTextView", ignoreCase = true)) &&
+                    !isUrlBarElement(it)
             }?.bounds
         } catch (e: Exception) {
             null
@@ -1209,26 +1289,28 @@ class VisualTaskOrchestrator(
             return@withContext TaskActionResult(false, reason, groundingEngine.formatElementsSummary(elementsForTyping, rootForTyping), verified = false)
         } else {
             val elements = elementsForTyping
+            val editable = findNonUrlEditable(elements)
 
             if (!targetInputName.isNullOrBlank()) {
-                val editable = elements.filter {
-                    (it.isEditable || it.className.contains("EditText", ignoreCase = true)) &&
-                        !it.viewId.contains("url_bar", ignoreCase = true) &&
-                        !it.viewId.contains("omnibox", ignoreCase = true)
-                }
                 val requestedTokens = targetInputName.lowercase(Locale.ROOT)
                     .split(Regex("[^\\p{L}\\p{M}\\p{N}]+"))
                     .filter { it.length >= 2 }
                 if (editable.isEmpty()) {
-                    return@withContext TaskActionResult(
-                        success = false,
-                        message = "The named input '$targetInputName' is not exposed as an editable field. No text was entered.",
-                        currentStateSummary = groundingEngine.formatElementsSummary(elements, rootForTyping),
-                        verified = false
-                    )
-                }
-                if (editable.size > 1 && editable.none { element ->
-                        val label = "${element.primaryLabel} ${element.viewId}".lowercase(Locale.ROOT)
+                    // Compose/custom widgets (ChatGPT/TikTok) often expose a non-editable clickable box/label.
+                    val fallbackBox = groundingEngine.findTargetElement(elements, targetInputName)
+                        ?.takeIf { !isUrlBarElement(it) && !it.bounds.isEmpty }
+                    if (fallbackBox != null) {
+                        targetRect = fallbackBox.bounds
+                    } else if (!shizukuReady()) {
+                        return@withContext TaskActionResult(
+                            success = false,
+                            message = "The named input '$targetInputName' is not exposed as an editable field. No text was entered.",
+                            currentStateSummary = groundingEngine.formatElementsSummary(elements, rootForTyping),
+                            verified = false
+                        )
+                    }
+                } else if (editable.size > 1 && editable.none { element ->
+                        val label = "${element.primaryLabel} ${element.hintText} ${element.viewId}".lowercase(Locale.ROOT)
                         label.contains(targetInputName.lowercase(Locale.ROOT))
                     }) {
                     val anchor = groundingEngine.findTargetElement(elements, targetInputName)
@@ -1236,7 +1318,7 @@ class VisualTaskOrchestrator(
                         editable.filter { abs(it.bounds.centerY() - label.bounds.centerY()) <= 180 }
                             .minByOrNull { abs(it.bounds.centerY() - label.bounds.centerY()) }
                     }
-                    if (nearby == null) {
+                    if (nearby == null && !shizukuReady()) {
                         return@withContext TaskActionResult(
                             success = false,
                             message = "Could not uniquely identify the '$targetInputName' input. No text was entered; inspect the current screen and name the exact field.",
@@ -1244,15 +1326,15 @@ class VisualTaskOrchestrator(
                             verified = false
                         )
                     }
-                    targetRect = nearby.bounds
+                    targetRect = nearby?.bounds ?: anchor?.takeIf { !isUrlBarElement(it) }?.bounds
                 } else {
                     val named = editable.filter { element ->
-                        val labelTokens = "${element.primaryLabel} ${element.viewId}"
+                        val labelTokens = "${element.primaryLabel} ${element.hintText} ${element.viewId}"
                             .lowercase(Locale.ROOT).split(Regex("[^\\p{L}\\p{M}\\p{N}]+"))
                         requestedTokens.isNotEmpty() && requestedTokens.all { it in labelTokens }
                     }
                     targetRect = (named.singleOrNull() ?: editable.singleOrNull())?.bounds
-                    if (targetRect == null) {
+                    if (targetRect == null && !shizukuReady()) {
                         return@withContext TaskActionResult(
                             success = false,
                             message = "Could not uniquely identify the '$targetInputName' input. No text was entered.",
@@ -1262,59 +1344,56 @@ class VisualTaskOrchestrator(
                     }
                 }
             } else {
-                // Pick the best candidate input field (prefer web prompt placeholders or non-URL-bar inputs)
+                // Pick the best candidate input field (prefer web/AI prompt placeholders or non-URL-bar inputs)
                 val webPromptInput = elements.firstOrNull {
                     val label = it.primaryLabel.lowercase(Locale.ROOT)
-                    (label.contains("what do you want to create") || label.contains("describe your") || label.contains("ask gemini") ||
+                    (label.contains("what do you want to create") || label.contains("describe your") ||
+                        label.contains("ask gemini") || label.contains("ask anything") ||
+                        label.contains("message chatgpt") ||
                         (label.contains("prompt") && (it.isEditable || it.className.contains("EditText", ignoreCase = true)))) &&
-                    !it.viewId.contains("url_bar", ignoreCase = true)
+                    !isUrlBarElement(it)
                 }
-                val nonUrlInputs = elements.filter { (it.isEditable || it.className.contains("EditText", ignoreCase = true)) && !it.viewId.contains("url_bar", ignoreCase = true) && !it.viewId.contains("omnibox", ignoreCase = true) }
-                val inputElement = webPromptInput ?: nonUrlInputs.firstOrNull() ?: elements.firstOrNull { it.isEditable && !it.viewId.contains("url_bar", ignoreCase = true) && !it.viewId.contains("omnibox", ignoreCase = true) }
+                val inputElement = webPromptInput ?: editable.firstOrNull()
+                    ?: findRevealTrigger(elements, null)
                 targetRect = inputElement?.bounds
             }
         }
 
         val browserBeforeTyping = browserPackage || isGoogleFlowPage
-        // In a browser, submitting is a deliberate, separate step (tap the real Generate arrow after SEEING the text).
-        val composeField = targetInputName?.lowercase(Locale.ROOT)?.let { name ->
+        // Do not auto-press IME Enter on email/chat drafts (except explicit search boxes) so we never send half-written drafts;
+        // search bars ("search", "find", "query") DO submit on Enter when requested.
+        val isSearchQueryInput = targetInputName?.lowercase(Locale.ROOT)?.let {
+            it.contains("search") || it.contains("find") || it.contains("query")
+        } == true
+        val composeField = !isSearchQueryInput && targetInputName?.lowercase(Locale.ROOT)?.let { name ->
             listOf("recipient", "email", "message", "compose", "subject", "body", "to").any(name::contains)
         } == true
+        val effectiveSubmit = submit && !browserBeforeTyping && !composeField
+
         AgentTaskEngine.setState(AgentTaskEngine.State.ACTING)
         val success = SerializedActionExecutor.execute(
             "type:${targetInputName ?: "focused-field"}",
             expectedGeneration = AgentTaskEngine.current()?.actionGeneration
         ) {
-            service.smartTypeText(text, targetRect, submit && !browserBeforeTyping && !composeField)
+            service.smartTypeText(text, targetRect, effectiveSubmit)
         } == true
         val rootPkg = service.getActiveRootNode()?.packageName?.toString() ?: ""
         val isBrowser = browserBeforeTyping || rootPkg.contains("chrome", ignoreCase = true) || rootPkg.contains("browser", ignoreCase = true)
-        val verifiedSuccess: Boolean
-        val responseMessage: String
-        val stateSummary: String
 
-        // In Chrome, if smartTypeText was successful (via SET_TEXT, PASTE, or Gboard chip),
-        // dismiss the soft keyboard so the page returns to full size and submit button isn't covered!
-        // (Removed the unconditional GLOBAL_ACTION_BACK: when the keyboard was not open it navigated Chrome
-        //  BACK out of the Flow project page. In Flow the Generate arrow stays visible above the keyboard.)
         if (success && isBrowser) {
             delay(300)
         }
-
-        // AUTO-SUBMIT: Only if explicitly requested via submit=true
-        // (Removed the blind tap at a fixed screen position for browsers: with the keyboard open it hit the
-        //  keyboard Enter key instead of Generate. The model must tap the real Generate arrow it SEES.)
-        if (success && submit && !isBrowser) {
-            delay(120)
+        if (success && effectiveSubmit && !isBrowser) {
+            delay(180)
         }
 
-        delay(400)
+        delay(350)
         dispatchImmediateScreenFrame()
-        val rootAfter = service.getAppRootNode() ?: service.getActiveRootNode()
-        val elementsAfter = if (rootAfter != null) groundingEngine.scanScreen(rootAfter) else emptyList()
+        var rootAfter = service.getAppRootNode() ?: service.getActiveRootNode()
+        var elementsAfter = if (rootAfter != null) groundingEngine.scanScreen(rootAfter) else emptyList()
 
         // A dispatched paste is not proof that a web prompt received the text. Require readback.
-        val isVerified = if (isBrowser) {
+        var isVerified = if (isBrowser) {
             success && service.lastTypeVerified
         } else {
             val verification = com.jarvis.assistant.automation.agent.ActionVerifier.verifyTyping(
@@ -1322,25 +1401,96 @@ class VisualTaskOrchestrator(
                 targetRect = targetRect,
                 expectedText = text
             )
-            verification.isVerified
+            verification.isVerified || (success && effectiveSubmit &&
+                elementsAfter.joinToString(" ") { "${it.text} ${it.contentDescription}" }
+                    .contains(text.trim(), ignoreCase = true))
         }
 
-        verifiedSuccess = success && isVerified
-        recordObservation(service, groundingEngine.formatElementsSummary(elementsAfter, rootAfter))
+        var verifiedSuccess = success && isVerified
+        var usedShizukuFallback = false
+        var shizukuDispatched = false
+
+        // SEAMLESS SHIZUKU FALLBACK: When Accessibility could not target or verify typing into
+        // Compose (e.g. ChatGPT) or custom search bars (e.g. TikTok), tap the resolved bounds via
+        // UID-2000 input injection and type/paste cleanly via ShizukuScreenDriver.
+        if (!verifiedSuccess && !isGoogleFlowPage && !isGoogleAiStudioPage && shizukuReady()) {
+            val appCtx = appContextProvider() ?: service.applicationContext
+            val dm = service.resources.displayMetrics
+            val tapPoint: Pair<Int?, Int?> = when {
+                targetRect != null && !targetRect.isEmpty -> targetRect.centerX() to targetRect.centerY()
+                x != null && y != null && x in 0..1000 && y in 0..1000 ->
+                    ((x / 1000f) * dm.widthPixels).toInt() to ((y / 1000f) * dm.heightPixels).toInt()
+                else -> null to null
+            }
+            val preShizukuText = elementsAfter.joinToString(" ") { "${it.text} ${it.contentDescription}" }
+            val shizukuRes = SerializedActionExecutor.execute(
+                "shizuku-type:${targetInputName ?: "focused-field"}",
+                expectedGeneration = AgentTaskEngine.current()?.actionGeneration
+            ) {
+                com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.typeText(
+                    ctx = appCtx,
+                    env = shizukuEnv,
+                    text = text,
+                    targetInputName = targetInputName,
+                    submit = effectiveSubmit,
+                    tapX = tapPoint.first,
+                    tapY = tapPoint.second
+                )
+            }
+            if (shizukuRes != null && shizukuRes.optBoolean("success", false)) {
+                usedShizukuFallback = true
+                shizukuDispatched = true
+                delay(420)
+                dispatchImmediateScreenFrame()
+                com.jarvis.assistant.vision.UiGroundingEngine.invalidateScanCache()
+                rootAfter = service.getAppRootNode() ?: service.getActiveRootNode()
+                elementsAfter = if (rootAfter != null) groundingEngine.scanScreen(rootAfter) else emptyList()
+
+                val snippet = text.trim().take(24).lowercase(Locale.ROOT)
+                val postA11yText = elementsAfter.joinToString(" ") { "${it.text} ${it.contentDescription}" }.lowercase(Locale.ROOT)
+                val a11yReadback = com.jarvis.assistant.automation.agent.ActionVerifier.verifyTyping(
+                    service = service,
+                    targetRect = targetRect,
+                    expectedText = text
+                ).isVerified || (snippet.length >= 2 && postA11yText.contains(snippet)) ||
+                    service.verifyTextVisibleAnywhere(text)
+
+                val dumpNodes = if (!a11yReadback) {
+                    com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.dumpNodes(shizukuEnv).second
+                } else emptyList()
+                val dumpReadback = snippet.length >= 2 && dumpNodes.any {
+                    it.text.lowercase(Locale.ROOT).contains(snippet) || it.contentDesc.lowercase(Locale.ROOT).contains(snippet)
+                }
+                val submittedTransition = effectiveSubmit &&
+                    postA11yText.isNotBlank() &&
+                    postA11yText != preShizukuText.lowercase(Locale.ROOT)
+
+                isVerified = a11yReadback || dumpReadback || submittedTransition
+                verifiedSuccess = isVerified
+            }
+        }
+
+        val stateSummary = groundingEngine.formatElementsSummary(elementsAfter, rootAfter).ifBlank {
+            if (shizukuReady()) com.jarvis.assistant.shizuku.tools.ShizukuScreenDriver.inspectScreen(shizukuEnv).optString("screen_summary") else ""
+        }
+        recordObservation(service, stateSummary)
         AgentTaskEngine.recordAction("type:${targetInputName ?: "input"}", if (verifiedSuccess) "field readback verified" else "field readback failed", verifiedSuccess)
         AgentTaskEngine.setState(if (verifiedSuccess) AgentTaskEngine.State.CONTINUING else AgentTaskEngine.State.RECOVERING)
-        responseMessage = if (verifiedSuccess) {
+        val responseMessage = if (verifiedSuccess && usedShizukuFallback) {
+            "Text entered via Shizuku system input and confirmed on screen. Inspect the fresh screen and tap the visible Send/Search button if needed."
+        } else if (verifiedSuccess) {
             "Text entered and verified in the named input. Inspect the fresh screen; submit only by clicking the visible intended control when the user explicitly requested submission."
+        } else if (shizukuDispatched) {
+            "Text input was injected via Shizuku, but readback confirmation could not be verified yet. Inspect the updated screen elements below and tap the Send/Search button if your text appears, or click the exact input element once."
         } else if (success && !isVerified && isBrowser) {
             "NOT CONFIRMED: the text was sent but is NOT visible in the page input. Do NOT say it was typed and do NOT tap Generate. LOOK at the latest screen frame: if the prompt box still shows its placeholder, tap inside the prompt box ONCE, then call type_text again. If it fails twice, tell the user honestly."
         } else if (success && !isVerified) {
-            "FAILED: Text input was attempted, but could NOT be verified in the input field. NEXT ACTION: Tap the input box directly to focus it, then retry."
+            "FAILED: Text input was attempted, but could NOT be verified in the input field. Inspect the current screen elements and click the exact input field before retrying."
         } else if (isBrowser) {
             "FAILED: No page input box was found (the address bar is never used). If this is the Flow homepage there is NO prompt box yet: tap '+ New project' first, wait for the editor, then call type_text."
         } else {
-            "FAILED: Could not type into input field. Tap the text field first, then call type_text."
+            "FAILED: Could not locate or focus an active input field on this screen. Inspect the current elements and tap the exact target element before retrying."
         }
-        stateSummary = groundingEngine.formatElementsSummary(elementsAfter, rootAfter)
 
         return@withContext TaskActionResult(
             success = verifiedSuccess,

@@ -39,24 +39,24 @@ object ActionVerifier {
                 )
             }
 
-            // 1. Check node at target rect
+            // 1. Check editable node at target rect
             var targetNode: AccessibilityNodeInfo? = null
             if (targetRect != null && targetRect.width() > 0) {
-                targetNode = service.findNodeCoveringRect(root, targetRect)
+                targetNode = service.findEditableAtRect(root, targetRect)
             }
 
             // A target rectangle must resolve back to that same visible editable field.
             // Falling back to an unrelated focused/first editable field could verify
             // text in the wrong input and falsely report success.
-            if (targetNode == null) {
-                if (targetRect == null) {
-                    targetNode = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                        ?: service.findNodeWithInputFocus(root)
-                }
+            if (targetNode == null && targetRect == null) {
+                targetNode = (root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    ?: service.findNodeWithInputFocus(root))
+                    ?.takeIf { service.isNodeEditable(it) && !service.isUrlBarNode(it) }
+                    ?: service.findFirstEditableNode(root)
             }
 
-            if (targetNode != null && targetNode.isVisibleToUser && targetNode.isEditable) {
-                val actualText = targetNode.text?.toString() ?: ""
+            if (targetNode != null && targetNode.isVisibleToUser && service.isNodeEditable(targetNode) && !service.isUrlBarNode(targetNode)) {
+                val actualText = service.fieldText(targetNode)
                 // Do not log entered text: it may contain searches, messages, or credentials.
                 Log.d(TAG, "Verify typing: target length=${actualText.length}, expected length=${cleanExpected.length}")
                 val normalize = { value: String ->
@@ -73,6 +73,18 @@ object ActionVerifier {
                 }
             }
 
+            // Fallback readback for Jetpack Compose / custom inputs where text renders in a child Text node
+            val fgPkg = root.packageName?.toString().orEmpty()
+            if (service.lastTypeVerified && fgPkg.isNotBlank() && fgPkg != service.packageName &&
+                service.verifyTextVisibleAnywhere(cleanExpected)
+            ) {
+                return VerificationResult(
+                    isVerified = true,
+                    reason = "Text verified visible in active app window",
+                    stateChanged = true,
+                    actualValue = null
+                )
+            }
         }
 
         return VerificationResult(
@@ -81,5 +93,6 @@ object ActionVerifier {
             stateChanged = false,
             isRetryable = true
         )
-    }}
+    }
+}
 

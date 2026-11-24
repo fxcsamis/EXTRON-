@@ -206,6 +206,21 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".lifemonitor.DailyLifeDashboardActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".lifemonitor.FocusBlockerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop" />
+
+        <receiver
+            android:name=".lifemonitor.LifeAutomationReceiver"
+            android:exported="false" />
+
+        <activity
             android:name=".shizuku.ShizukuRequestPermissionActivity"
             android:exported="true"
             android:excludeFromRecents="true"

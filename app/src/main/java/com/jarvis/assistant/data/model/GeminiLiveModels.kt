@@ -64,12 +64,14 @@ object GeminiConstants {
     const val PERSONALITY_GIRLFRIEND = "Girlfriend Mode"
     const val PERSONALITY_BOYFRIEND = "Boyfriend Mode"
     const val PERSONALITY_ARKITAK = "ARKITAK Mode"
+    const val PERSONALITY_ARCHITECT = "The Architect"
     const val PERSONALITY_COMPANION = "Companion Mode"
     const val PERSONALITY_PROFESSIONAL = "Professional Mode"
     const val PERSONALITY_FOCUS = "Focus Mode"
 
     val SUPPORTED_PERSONALITIES = listOf(
         PERSONALITY_ASSISTANT,
+        PERSONALITY_ARCHITECT,
         PERSONALITY_GIRLFRIEND,
         PERSONALITY_BOYFRIEND,
         PERSONALITY_ARKITAK,

@@ -297,6 +297,11 @@ class JarvisAccessibilityService : AccessibilityService() {
             val previous = _uiChanges.value
             _uiChanges.value = UiChange(previous.revision + 1, pkg, event.eventType, System.currentTimeMillis())
         }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg.isNotBlank()) {
+            try {
+                com.jarvis.assistant.lifemonitor.FocusAndDisciplineController.onForegroundAppChanged(this, pkg)
+            } catch (_: Throwable) {}
+        }
 
         // Auto-extract incoming OTP / verification codes from notifications (SMS, WhatsApp, banking)
         if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
@@ -1771,6 +1776,74 @@ class JarvisAccessibilityService : AccessibilityService() {
         return null
     }
 
+    fun isNodeEditable(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        if (node.isEditable) return true
+        val cls = node.className?.toString().orEmpty()
+        if (cls.contains("EditText", ignoreCase = true) ||
+            cls.contains("AutoCompleteTextView", ignoreCase = true)
+        ) {
+            return true
+        }
+        return try {
+            node.actionList.any {
+                it.id == AccessibilityNodeInfo.ACTION_SET_TEXT ||
+                    it.id == AccessibilityNodeInfo.ACTION_PASTE ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun findEditableAtRect(root: AccessibilityNodeInfo, targetRect: Rect): AccessibilityNodeInfo? {
+        var node = findNodeCoveringRect(root, targetRect)
+        while (node != null) {
+            if (isNodeEditable(node) && !isUrlBarNode(node)) return node
+            node = node.parent
+        }
+
+        // In Jetpack Compose (e.g., ChatGPT) or custom search bars (e.g., TikTok),
+        // the bounding box may cover a non-editable placeholder label while the editable
+        // semantics node is a sibling or container intersecting the same rect.
+        val intersecting = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+        fun scanIntersecting(current: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 55) return
+            if (isNodeEditable(current) && !isUrlBarNode(current) && current.isVisibleToUser) {
+                val b = Rect()
+                current.getBoundsInScreen(b)
+                if (!b.isEmpty && Rect.intersects(b, targetRect)) {
+                    intersecting.add(current to b)
+                }
+            }
+            for (i in 0 until current.childCount) {
+                val c = current.getChild(i) ?: continue
+                scanIntersecting(c, depth + 1)
+            }
+        }
+        scanIntersecting(root, 0)
+        if (intersecting.isNotEmpty()) {
+            val tcx = targetRect.centerX()
+            val tcy = targetRect.centerY()
+            return intersecting.minWithOrNull(
+                compareBy<Pair<AccessibilityNodeInfo, Rect>> { (_, b) ->
+                    val dx = b.centerX() - tcx
+                    val dy = b.centerY() - tcy
+                    dx.toLong() * dx + dy.toLong() * dy
+                }.thenBy { (_, b) -> b.width().toLong() * b.height().toLong() }
+            )?.first
+        }
+
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findNodeWithInputFocus(root)
+        if (focused != null && isNodeEditable(focused) && !isUrlBarNode(focused)) {
+            val fb = Rect()
+            focused.getBoundsInScreen(fb)
+            if (Rect.intersects(fb, targetRect)) return focused
+        }
+        return null
+    }
+
     fun smartTypeText(textToType: String, targetRect: Rect? = null, submit: Boolean = false): Boolean {
         com.jarvis.assistant.vision.UiGroundingEngine.invalidateScanCache()
         lastTypeVerified = false
@@ -1782,29 +1855,35 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         if (targetRect != null && targetRect.width() > 0 && targetRect.height() > 0) {
             if (!performClickAtRect(targetRect)) return false
-            Thread.sleep(100)
+            Thread.sleep(240)
         }
 
-        val appRoot = getAppRootNode() ?: getActiveRootNode() ?: return false
+        var appRoot = getAppRootNode() ?: getActiveRootNode() ?: return false
         val inBrowser = (appRoot.packageName?.toString() ?: "").let {
             it.contains("chrome", ignoreCase = true) || it.contains("browser", ignoreCase = true)
         }
 
         fun editableAt(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
             if (targetRect != null && targetRect.width() > 0) {
-                var node = findNodeCoveringRect(root, targetRect)
-                while (node != null) {
-                    if (node.isEditable || node.className?.toString()?.contains("EditText", true) == true) return node
-                    node = node.parent
-                }
-                return null
+                return findEditableAtRect(root, targetRect)
             }
-            return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                ?: findNodeWithInputFocus(root)
-                ?: findFirstEditableNode(root)
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findNodeWithInputFocus(root)
+            if (focused != null && isNodeEditable(focused) && !isUrlBarNode(focused)) return focused
+            return findFirstEditableNode(root)
         }
 
         var target = editableAt(appRoot)
+        if (target == null && targetRect != null) {
+            // Compose/Search transitions can expose the editable node a beat after tapping.
+            for (waitAttempt in 0 until 3) {
+                Thread.sleep(150)
+                appRoot = getAppRootNode() ?: getActiveRootNode() ?: break
+                target = editableAt(appRoot) ?: (appRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf {
+                    isNodeEditable(it) && !isUrlBarNode(it)
+                })
+                if (target != null) break
+            }
+        }
         if (target != null && isUrlBarNode(target)) {
             Log.w(TAG, "smartTypeText refused browser URL/address bar")
             return false
@@ -1818,6 +1897,9 @@ class JarvisAccessibilityService : AccessibilityService() {
         fun currentTarget(): AccessibilityNodeInfo? {
             val freshRoot = getActiveRootNode() ?: getAppRootNode() ?: return null
             return editableAt(freshRoot)
+                ?: freshRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf {
+                    isNodeEditable(it) && !isUrlBarNode(it)
+                }
         }
         fun textEqualsExpected(node: AccessibilityNodeInfo?): Boolean {
             val current = fieldText(node).replace("\r\n", "\n").trim().replace(Regex("\\s+"), " ")
@@ -1829,6 +1911,15 @@ class JarvisAccessibilityService : AccessibilityService() {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
             }
             return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        }
+
+        // Ensure explicit focus for Compose BasicTextField / custom views before SET_TEXT
+        if (!target.isFocused) {
+            try {
+                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                Thread.sleep(80)
+                currentTarget()?.let { target = it }
+            } catch (_: Exception) { }
         }
 
         // Repeated model tool calls become idempotent: matching text is success, never paste it again.
@@ -1846,27 +1937,29 @@ class JarvisAccessibilityService : AccessibilityService() {
             if (setAccepted) {
                 var tries = 0
                 do {
-                    Thread.sleep(if (tries == 0) 180L else 250L)
-                    target = currentTarget()
+                    Thread.sleep(if (tries == 0) 180L else 220L)
+                    target = currentTarget() ?: target
                     lastTypeVerified = textEqualsExpected(target)
                     tries++
-                } while (!lastTypeVerified && tries < 4)
-                if (!lastTypeVerified) {
-                    // A successful SET_TEXT with no readable confirmation may already have changed
-                    // the UI. Do not paste on top of it; that was the source of repeated text.
+                } while (!lastTypeVerified && tries < 3)
+
+                if (!lastTypeVerified && !inBrowser && fieldText(target).isNotEmpty()) {
+                    // Text changed into a non-matching value; avoid appending via paste.
                     Log.w(TAG, "Text set was not read back exactly; refusing append-style fallback")
                     com.jarvis.assistant.util.ErrorLog.record(this, "smartType", "read-back mismatch: " + fieldDebug(target, textToType), null, true)
                     return false
                 }
-            } else {
-                // Paste fallback is safe only after the current field has been verified empty.
-                // Clearing is done with ACTION_SET_TEXT, never by tapping an ambiguous clear icon.
-                val fresh = currentTarget() ?: target
+            }
+
+            // Paste fallback is safe whenever the field is verified still blank (including when a custom/Compose
+            // widget ignored SET_TEXT despite returning true or returned false).
+            if (!lastTypeVerified) {
+                val fresh = currentTarget() ?: target ?: return false
                 val currentText = fieldText(fresh)
                 if (currentText.isNotBlank()) {
                     val cleared = try { setValue(fresh, "") } catch (_: Exception) { false }
                     Thread.sleep(120)
-                    target = currentTarget()
+                    target = currentTarget() ?: fresh
                     if (!cleared || fieldText(target).isNotBlank()) {
                         Log.w(TAG, "Existing input could not be safely cleared; refusing to append text")
                         return false
@@ -1880,14 +1973,22 @@ class JarvisAccessibilityService : AccessibilityService() {
                     clipboard?.setPrimaryClip(ClipData.newPlainText("ArkitakInput", textToType))
                     val pasteTarget = currentTarget() ?: target ?: return false
                     if (isUrlBarNode(pasteTarget)) return false
+                    if (!pasteTarget.isFocused) {
+                        try {
+                            pasteTarget.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                            Thread.sleep(60)
+                        } catch (_: Exception) { }
+                    }
                     val pasted = pasteTarget.performAction(AccessibilityNodeInfo.ACTION_PASTE) ||
                         pasteTarget.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_PASTE.id)
                     if (!pasted) {
-                        Log.w(TAG, "Safe paste unavailable; no second typing strategy was attempted")
+                        Log.w(TAG, "Safe paste unavailable; no second typing strategy was attempted in Accessibility")
                         return false
                     }
-                    Thread.sleep(180)
-                    lastTypeVerified = textEqualsExpected(currentTarget())
+                    Thread.sleep(220)
+                    val verifiedNode = currentTarget()
+                    lastTypeVerified = textEqualsExpected(verifiedNode) ||
+                        (!inBrowser && verifyTextVisibleAnywhere(textToType))
                     if (!lastTypeVerified) {
                         Log.w(TAG, "Pasted text could not be verified exactly; refusing to retry and duplicate it")
                         return false
@@ -1899,17 +2000,31 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Never auto-tap Send/Submit as a side effect of typing. Search/submit actions
-        // must be a separate, freshly inspected click; the service enforces send intent.
-        if (submit) Log.i(TAG, "Submit requested after typing; waiting for an explicit grounded submit action")
+        // Dispatch direct IME Enter ONLY when explicitly requested on the verified editable node itself
+        // (never by tapping arbitrary screen buttons).
+        if (submit && lastTypeVerified) {
+            Thread.sleep(140)
+            val submitNode = currentTarget() ?: target
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && submitNode != null && !isUrlBarNode(submitNode)) {
+                val imeSubmitted = try {
+                    submitNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                } catch (_: Exception) { false }
+                Log.i(TAG, "Dispatched ACTION_IME_ENTER on verified input: $imeSubmitted")
+            }
+        }
         return lastTypeVerified
     }
 
-    /** Field text, but an empty field that only shows its hint ("Reply to ChatGPT") counts as empty. */
-    private fun fieldText(node: AccessibilityNodeInfo?): String {
+    /** Field text, but an empty field that only shows its hint ("Reply to ChatGPT", "Ask anything") counts as empty. */
+    fun fieldText(node: AccessibilityNodeInfo?): String {
         if (node == null) return ""
         if (node.isShowingHintText) return ""
-        return node.text?.toString().orEmpty()
+        val txt = node.text?.toString().orEmpty()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val hint = try { node.hintText?.toString().orEmpty() } catch (_: Exception) { "" }
+            if (hint.isNotEmpty() && txt == hint) return ""
+        }
+        return txt
     }
 
     private fun fieldDebug(node: AccessibilityNodeInfo?, expected: String): String {
@@ -1950,7 +2065,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         fun scan(n: AccessibilityNodeInfo, depth: Int): Boolean {
             if (depth > 60) return false
             if (!isUrlBarNode(n)) {
-                val t = n.text?.toString()?.lowercase(Locale.ROOT) ?: ""
+                val t = fieldText(n).lowercase(Locale.ROOT)
                 val d = n.contentDescription?.toString()?.lowercase(Locale.ROOT) ?: ""
                 if (t.contains(snippet) || d.contains(snippet)) return true
             }
@@ -1965,6 +2080,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                 for (w in windows) {
                     if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
                     val r = w.root ?: continue
+                    if (r.packageName?.toString() == packageName) continue
                     if (scan(r, 0)) return true
                 }
             } catch (e: Exception) {
@@ -1976,7 +2092,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     fun findFirstEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if ((node.isEditable || node.className?.toString()?.contains("EditText") == true) && !isUrlBarNode(node)) {
+        if (isNodeEditable(node) && !isUrlBarNode(node)) {
             return node
         }
         for (i in 0 until node.childCount) {

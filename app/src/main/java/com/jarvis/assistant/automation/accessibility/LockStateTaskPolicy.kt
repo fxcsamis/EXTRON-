@@ -62,7 +62,13 @@ object LockStateTaskPolicy {
         "unlock_phone",
         "toggle_torch",
         "toggle_wifi",
-        "toggle_bluetooth"
+        "toggle_bluetooth",
+        "tool_registry",
+        "plan_autonomous_task",
+        "life_activity_monitor",
+        "routine_scheduler",
+        "english_tutor",
+        "focus_discipline_mode"
     )
 
     val UNLOCK_REQUIRED_TOOLS: Set<String> = setOf(

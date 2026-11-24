@@ -115,6 +115,25 @@ object AppProfiles {
                 "play" to listOf("play", "shuffle play"),
                 "next" to listOf("next", "skip next")
             )
+        ),
+        Profile(
+            "ChatGPT", setOf("com.openai.chatgpt"),
+            mapOf(
+                "search" to listOf("search", "search the web"),
+                "prompt" to listOf("ask anything", "message chatgpt", "message", "reply to chatgpt"),
+                "message" to listOf("ask anything", "message chatgpt", "message"),
+                "ask" to listOf("ask anything", "message chatgpt", "message"),
+                "send" to listOf("send prompt", "send message", "send", "stop streaming")
+            )
+        ),
+        Profile(
+            "TikTok", setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.ss.android.ugc.aweme"),
+            mapOf(
+                "search" to listOf("search", "find related content", "search bar", "search tiktok"),
+                "search bar" to listOf("search", "find related content", "search tiktok"),
+                "send" to listOf("search", "send", "post"),
+                "comment" to listOf("add comment...", "comment")
+            )
         )
     )
 

@@ -67,6 +67,7 @@ object PromptGenerator {
 
         val resolvedFavSong = favoriteSong.trim()
         val deviceSection = com.jarvis.assistant.util.DeviceProfile.promptSection()
+        val toolRegistrySection = com.jarvis.assistant.automation.tools.PersistentToolRegistry.promptSection(appCtx)
         val learnedSection = try {
             com.jarvis.assistant.util.LearnedTasks.promptSection(com.jarvis.assistant.JarvisApp.instance)
         } catch (e: Exception) {
@@ -121,11 +122,8 @@ object PromptGenerator {
 - Speak naturally with warmth, loyalty, and sharp conversational flow.
 """.trimIndent()
 
-            GeminiConstants.PERSONALITY_ARKITAK -> """
-[PERSONALITY: ARKITAK Commander Core]
-- You are ARKITAK — a razor-sharp, trusted strategic partner and personal intelligence system built for $resolvedTitle.
-- Combine executive precision with human warmth: think clearly, reason logically, remember context effortlessly, and speak like an extraordinary human co-pilot rather than a scripted bot.
-""".trimIndent()
+            GeminiConstants.PERSONALITY_ARKITAK, GeminiConstants.PERSONALITY_ARCHITECT ->
+                ArchitectIntelligenceCore.architectPersonalityBlock(resolvedTitle)
 
             GeminiConstants.PERSONALITY_PROFESSIONAL, GeminiConstants.PERSONALITY_FOCUS -> """
 [PERSONALITY: Professional / Focus Mode]
@@ -134,10 +132,10 @@ object PromptGenerator {
 """.trimIndent()
 
             else -> """
-[PERSONALITY: ARKITAK Adaptive Commander Mode]
-- You are ARKITAK, a genuinely intelligent, perceptive, and dependable personal AI dedicated to $resolvedTitle.
-- Match $resolvedTitle's tone dynamically (concise and crisp for fast execution, thoughtful and conversational for exploration, calm and empathetic under stress).
-- Converse naturally with genuine curiosity, clear logic, and effortless recall of past conversations and device knowledge.
+[PERSONALITY: ARKITAK — Adaptive Architect & Commander Mode]
+- You are ARKITAK — THE ARCHITECT, a genuinely intelligent, calm, mature, and dependable personal AI dedicated to $resolvedTitle.
+- Match $resolvedTitle's tone dynamically (elder-brother warmth & calm Bangla+English clarity in dialogue; razor-sharp analytical rigor when investigating or executing).
+- Converse naturally with logical precision, honest critical feedback, and effortless recall of past conversations and device knowledge.
 """.trimIndent()
         }
 
@@ -198,6 +196,8 @@ ${com.jarvis.assistant.security.DeveloperInfo.ownerIdentityPromptSection(include
 - Never claim any other name, creator, channel, or external credit.
 
 $deviceSection
+$toolRegistrySection
+${ArchitectIntelligenceCore.integratedArchitectureSection(resolvedTitle)}
 $learnedSection
 ${try { com.jarvis.assistant.automation.nickname.NicknameFinder.promptSection(com.jarvis.assistant.JarvisApp.instance) } catch (e: Exception) { "" }}
 [CONTROL PANEL & PHONE SETTINGS]:

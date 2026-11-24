@@ -469,12 +469,14 @@ object AgentTaskEngine {
         val normalizedAction = action.lowercase()
         val title = step.title.lowercase()
         val relevant = when {
-            normalizedAction.contains("open_app") -> title.contains("open") || title.contains("foreground")
-            normalizedAction.contains("search") || normalizedAction.contains("type_text") -> title.contains("search") || title.contains("find")
+            normalizedAction.contains("unlock_phone") -> title.contains("unlock")
+            normalizedAction.contains("open_app") -> title.contains("open") || title.contains("foreground") || title.contains("launch")
+            normalizedAction.contains("search") || normalizedAction.contains("type_text") -> title.contains("search") || title.contains("find") || title.contains("type")
             normalizedAction.contains("scroll") -> title.contains("scroll") || title.contains("load")
-            normalizedAction.contains("click") -> title.contains("navigate") || title.contains("select") || title.contains("perform") || title.contains("unlike")
+            normalizedAction.contains("click") -> title.contains("navigate") || title.contains("select") || title.contains("perform") || title.contains("click") || title.contains("unlike")
+            normalizedAction.contains("inspect") -> title.contains("inspect") || title.contains("verify")
             normalizedAction.contains("task_completed") -> title.contains("verify") || title.contains("finish")
-            else -> false
+            else -> title.contains(normalizedAction)
         }
         if (relevant && verified) {
             replaceStep(context, step.copy(status = TaskStepStatus.COMPLETED, actualResult = result, completedAt = System.currentTimeMillis(), failureReason = null))
@@ -493,7 +495,18 @@ object AgentTaskEngine {
         publish(context)
     }
 
-    private fun planTitles(goal: String): List<String> {
+    private fun planTitles(goal: String, scope: String = "accessibility"): List<String> {
+        if (!scope.startsWith("unit-test")) {
+            val dynamic = try {
+                val ctx = com.jarvis.assistant.JarvisApp.instance.applicationContext
+                AutonomousToolPlanner.plan(ctx, goal).stepTitles()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (dynamic.isNotEmpty()) {
+                return listOf("Understand goal") + dynamic
+            }
+        }
         val text = goal.lowercase()
         return when {
             text.contains("instagram") && (text.contains("unlike") || text.contains("liked")) -> listOf(
