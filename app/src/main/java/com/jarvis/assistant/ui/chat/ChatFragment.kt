@@ -6,6 +6,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -14,15 +16,37 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.background.JarvisConversationService
 import com.jarvis.assistant.databinding.FragmentChatBinding
+import com.jarvis.assistant.ui.camera.AttachedImageStore
 import com.jarvis.assistant.ui.home.MainActivity
 import com.jarvis.assistant.ui.home.MainViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ChatFragment : Fragment() {
 
     private var _binding: FragmentChatBinding? = null
     private val binding get() = _binding!!
     private val viewModel: MainViewModel get() = (requireActivity() as MainActivity).viewModel
+
+    private val pickImageLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri == null || !isAdded) return@registerForActivityResult
+        viewLifecycleOwner.lifecycleScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                AttachedImageStore.setAttachedUri(requireContext(), uri)
+            }
+            val msg = if (prepared != null) {
+                "Image attached (${prepared.width}x${prepared.height}). Ask ARKITAK to analyze it!"
+            } else {
+                "Could not read the selected image."
+            }
+            if (isAdded) {
+                com.jarvis.assistant.ui.popup.HudPopup.toast(requireContext(), msg)
+            }
+        }
+    }
 
     private val chatAdapter = JarvisChatAdapter(
         onEditUserMessage = { text ->
@@ -83,7 +107,9 @@ class ChatFragment : Fragment() {
         }
 
         binding.btnAttach.setOnClickListener {
-            com.jarvis.assistant.ui.popup.HudPopup.toast(requireContext(), "Attachment options")
+            pickImageLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
         }
 
         observeChatTurns()

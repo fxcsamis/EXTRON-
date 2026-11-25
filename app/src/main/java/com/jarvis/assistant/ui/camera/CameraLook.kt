@@ -37,6 +37,7 @@ object CameraLook {
 
     suspend fun look(ctx: Context, args: JSONObject): JSONObject {
         val app = ctx.applicationContext
+        com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.ensureUnlockedForToolIfNeeded(app, "camera_look")
         if (app.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             val granted = com.jarvis.assistant.shizuku.ShizukuGrant.ensurePermissionIfShizuku(app, "camera")
             if (!granted && app.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {

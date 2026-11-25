@@ -103,7 +103,8 @@ object LongMemory {
         "camera_look", "screen_monitor", "open_facebook_story", "add_contact", "calendar_event", "go_offline_mode", "snooze_arkitak",
         "notifications_list", "open_telegram_chat", "ask_claude_code",
         "shizuku", "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
-        "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation"
+        "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation",
+        "schedule_task", "pause_scheduled_task", "resume_scheduled_task", "cancel_scheduled_task", "analyze_image"
     )
 
     // ------------------------------------------------------------------ storage
@@ -247,9 +248,9 @@ object LongMemory {
 
     // ------------------------------------------------------------------ rules
 
-    /** Secrets never go into memory (the Vault is for those). */
+    /** Secrets (passwords, PINs, OTPs, payment cards, API keys, gov IDs) never go into memory (the Vault is for those). */
     fun neverStore(text: String): Boolean =
-        Regex("""(?i)(password|passcode|\bpin\b|\botp\b|\bcvv\b|card number|পাসওয়ার্ড|পাসকোড|পিন কোড|ওটিপি)""").containsMatchIn(text)
+        com.jarvis.assistant.data.memory.MemorySecretScanner.looksLikeSecret(text)
 
     /** Sensitive topics are kept only after the user said yes to saving them. */
     fun isSensitive(text: String): Boolean =
@@ -277,7 +278,9 @@ object LongMemory {
         ensureLoaded(ctx)
         val text = m.text.trim()
         if (text.isEmpty()) return AddResult.Refused("There is nothing to save.")
-        if (neverStore(text)) return AddResult.Refused("Passwords, PINs, OTP codes and card numbers are never kept in memory. They belong in the Vault.")
+        if (neverStore(text) || neverStore(m.subject) || neverStore(m.context) || neverStore(m.data.toString())) {
+            return AddResult.Refused("Passwords, PINs, OTP codes, payment cards, API keys, and government IDs are never kept in memory. They belong in the Vault.")
+        }
         val cat = Cat.from(m.cat) ?: return AddResult.Refused("Unknown category '${m.cat}'.")
         m.text = text
         val toPrivate = cat == Cat.PRIVATE
@@ -362,8 +365,13 @@ object LongMemory {
 
     fun appendTurn(ctx: Context, user: String, assistant: String, ts: Long = System.currentTimeMillis()) {
         if (user.isBlank() && assistant.isBlank()) return
+        val safeUser = com.jarvis.assistant.data.memory.MemorySecretScanner.redactSecrets(user)
+        val safeAssistant = com.jarvis.assistant.data.memory.MemorySecretScanner.redactSecrets(assistant)
         try {
-            File(histDir(ctx), "${dayName(ts)}.jsonl").appendText(JSONObject().put("t", ts).put("u", user).put("a", assistant).toString() + "\n", Charsets.UTF_8)
+            File(histDir(ctx), "${dayName(ts)}.jsonl").appendText(
+                JSONObject().put("t", ts).put("u", safeUser).put("a", safeAssistant).toString() + "\n",
+                Charsets.UTF_8
+            )
         } catch (e: Exception) { Log.w(TAG, "history write failed: ${e.message}") }
     }
 
@@ -373,6 +381,24 @@ object LongMemory {
         val f = File(histDir(ctx), "$day.jsonl")
         if (!f.exists()) return emptyList()
         return f.readLines(Charsets.UTF_8).mapNotNull { l -> try { JSONObject(l).let { Turn(it.optLong("t"), it.optString("u"), it.optString("a")) } } catch (_: Exception) { null } }
+    }
+
+    private fun readArchiveDay(file: File): List<Turn> {
+        if (!file.exists()) return emptyList()
+        return try {
+            GZIPInputStream(file.inputStream()).bufferedReader(Charsets.UTF_8).use { reader ->
+                reader.lineSequence().mapNotNull { line ->
+                    try {
+                        JSONObject(line).let { o -> Turn(o.optLong("t"), o.optString("u"), o.optString("a")) }
+                    } catch (_: Exception) {
+                        null
+                    }
+                }.toList()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "archive read failed for ${file.name}: ${e.message}")
+            emptyList()
+        }
     }
 
     /** (date, number of turns) for every day still kept in full, newest first. */
@@ -392,6 +418,79 @@ object LongMemory {
             if (sc > 0) out.add(Triple(day, t, sc))
         }
         return out.sortedByDescending { it.third }.take(limit).map { it.first to it.second }
+    }
+
+    /**
+     * Searches across all existing conversation stores:
+     * 1) active `conversation_history/<day>.jsonl` files,
+     * 2) compressed `archive/<day>.jsonl.gz` files, and
+     * 3) `ChatRepository` turns persisted in `AppPreferences`.
+     */
+    fun searchAllHistory(
+        ctx: Context,
+        query: String,
+        dateRange: String? = null,
+        limit: Int = 8
+    ): Result<List<ConversationSearchEngine.SearchHit>> {
+        val records = ArrayList<ConversationSearchEngine.TranscriptRecord>()
+
+        (histDir(ctx).listFiles() ?: emptyArray())
+            .filter { it.isFile && it.name.endsWith(".jsonl") }
+            .sortedByDescending { it.name }
+            .forEach { file ->
+                val dayKey = file.name.removeSuffix(".jsonl")
+                readDay(ctx, dayKey).forEach { turn ->
+                    records += ConversationSearchEngine.TranscriptRecord(
+                        dayKey = dayKey,
+                        timestampMs = turn.t,
+                        userText = turn.user,
+                        assistantText = turn.assistant,
+                        source = "longmem_jsonl"
+                    )
+                }
+            }
+
+        (archiveDir(ctx).listFiles() ?: emptyArray())
+            .filter { it.isFile && it.name.endsWith(".jsonl.gz") }
+            .sortedByDescending { it.name }
+            .forEach { gz ->
+                val dayKey = gz.name.removeSuffix(".jsonl.gz")
+                readArchiveDay(gz).forEach { turn ->
+                    records += ConversationSearchEngine.TranscriptRecord(
+                        dayKey = dayKey,
+                        timestampMs = turn.t,
+                        userText = turn.user,
+                        assistantText = turn.assistant,
+                        source = "longmem_archive"
+                    )
+                }
+            }
+
+        try {
+            val prefsTurns = com.jarvis.assistant.data.preferences.AppPreferences(ctx).loadChatHistory()
+            prefsTurns.forEach { t ->
+                val u = t.userTranscript.takeIf { it != "(Audio query)" && it != "Spoken user query" }.orEmpty()
+                val a = t.jarvisResponse.takeIf { it != "(Audio response)" }.orEmpty()
+                if (u.isNotBlank() || a.isNotBlank()) {
+                    records += ConversationSearchEngine.TranscriptRecord(
+                        dayKey = dayName(t.timestamp),
+                        timestampMs = t.timestamp,
+                        userText = u,
+                        assistantText = a,
+                        source = "chat_history"
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "prefs chat history read failed: ${e.message}")
+        }
+
+        return ConversationSearchEngine.search(
+            records = records,
+            query = query,
+            dateRange = dateRange,
+            limit = limit
+        )
     }
 
     // ------------------------------------------------------------------ audit log (spec 14.6)

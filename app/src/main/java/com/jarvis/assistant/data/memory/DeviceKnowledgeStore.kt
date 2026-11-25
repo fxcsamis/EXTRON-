@@ -697,12 +697,30 @@ object DeviceKnowledgeStore {
         }
     }
 
+    private fun sanitizeStateForStorage(state: StoreState): StoreState {
+        val hw = state.hardware
+        val cleanHw = hw.copy(
+            soc = MemorySecretScanner.redactSecrets(hw.soc),
+            securityPatch = MemorySecretScanner.redactSecrets(hw.securityPatch),
+            buildIncremental = MemorySecretScanner.redactSecrets(hw.buildIncremental),
+            webViewSummary = MemorySecretScanner.redactSecrets(hw.webViewSummary)
+        )
+        val cleanApps = LinkedHashMap<String, AppEntry>(state.apps.size)
+        for ((pkg, entry) in state.apps) {
+            cleanApps[pkg] = entry.copy(
+                appName = MemorySecretScanner.redactSecrets(entry.appName),
+                versionName = MemorySecretScanner.redactSecrets(entry.versionName)
+            )
+        }
+        return state.copy(hardware = cleanHw, apps = cleanApps)
+    }
+
     private fun writeLocalLocked(app: Context, state: StoreState) {
         try {
             val dir = app.filesDir
             val file = File(dir, FILE_NAME)
             val tmp = File(dir, "$FILE_NAME.tmp")
-            val payload = state.toJson().toString(1)
+            val payload = sanitizeStateForStorage(state).toJson().toString(1)
             tmp.writeText(payload, Charsets.UTF_8)
             if (!tmp.renameTo(file)) {
                 file.writeText(payload, Charsets.UTF_8)
@@ -719,7 +737,7 @@ object DeviceKnowledgeStore {
         val eligible = all.filter { SdCardMemory.restoreDone(app) || !it.survivesUninstall }
         if (eligible.isEmpty()) return null
         val payload = try {
-            state.toJson().toString(1)
+            sanitizeStateForStorage(state).toJson().toString(1)
         } catch (e: Exception) {
             return "Serialize device knowledge failed: ${e.message}"
         }

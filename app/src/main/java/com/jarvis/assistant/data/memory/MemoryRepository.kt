@@ -26,6 +26,13 @@ class MemoryRepository(private val memoryDao: MemoryDao) {
         key: String = "",
         value: String = ""
     ): Long {
+        if (MemorySecretScanner.looksLikeSecret(rawText) ||
+            MemorySecretScanner.looksLikeSecret(key) ||
+            MemorySecretScanner.looksLikeSecret(value)
+        ) {
+            android.util.Log.w("MemoryRepository", "Blocked secret write to Room memory repository.")
+            return -1L
+        }
         val calculatedKey = key.ifBlank {
             rawText.take(30).trim()
         }
@@ -41,10 +48,27 @@ class MemoryRepository(private val memoryDao: MemoryDao) {
     }
 
     /** Puts a memory back as it was (used when restoring from the SD card). */
-    suspend fun importMemory(entity: MemoryEntity): Long = memoryDao.insertMemory(entity.copy(id = 0))
+    suspend fun importMemory(entity: MemoryEntity): Long {
+        if (MemorySecretScanner.looksLikeSecret(entity.rawText) ||
+            MemorySecretScanner.looksLikeSecret(entity.key) ||
+            MemorySecretScanner.looksLikeSecret(entity.value)
+        ) {
+            android.util.Log.w("MemoryRepository", "Blocked secret import from SD backup.")
+            return -1L
+        }
+        return memoryDao.insertMemory(entity.copy(id = 0))
+    }
 
-    suspend fun updateMemory(memory: MemoryEntity) {
+    suspend fun updateMemory(memory: MemoryEntity): Boolean {
+        if (MemorySecretScanner.looksLikeSecret(memory.rawText) ||
+            MemorySecretScanner.looksLikeSecret(memory.key) ||
+            MemorySecretScanner.looksLikeSecret(memory.value)
+        ) {
+            android.util.Log.w("MemoryRepository", "Blocked secret update in Room memory repository.")
+            return false
+        }
         memoryDao.updateMemory(memory)
+        return true
     }
 
     suspend fun deleteMemoryById(id: Long) {

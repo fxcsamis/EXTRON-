@@ -22,18 +22,21 @@ class ChatRepository(private val preferences: AppPreferences) {
 
         if (cleanUser.isEmpty() && cleanJarvis.isEmpty()) return
 
+        val safeUser = com.jarvis.assistant.data.memory.MemorySecretScanner.redactSecrets(cleanUser)
+        val safeJarvis = com.jarvis.assistant.data.memory.MemorySecretScanner.redactSecrets(cleanJarvis)
+
         val currentList = _turns.value.toMutableList()
 
         if (currentList.isNotEmpty()) {
             val last = currentList.last()
-            if (last.userTranscript == cleanUser && last.jarvisResponse == cleanJarvis) {
+            if (last.userTranscript == safeUser && last.jarvisResponse == safeJarvis) {
                 return
             }
         }
 
         val newTurn = ChatTurn(
-            userTranscript = cleanUser.ifEmpty { "(Audio query)" },
-            jarvisResponse = cleanJarvis.ifEmpty { "(Audio response)" }
+            userTranscript = safeUser.ifEmpty { "(Audio query)" },
+            jarvisResponse = safeJarvis.ifEmpty { "(Audio response)" }
         )
 
         currentList.add(newTurn)

@@ -65,10 +65,18 @@ object LockStateTaskPolicy {
         "toggle_bluetooth",
         "tool_registry",
         "plan_autonomous_task",
+        "plan_and_execute",
         "life_activity_monitor",
         "routine_scheduler",
         "english_tutor",
-        "focus_discipline_mode"
+        "focus_discipline_mode",
+        "schedule_task",
+        "list_scheduled_tasks",
+        "pause_scheduled_task",
+        "resume_scheduled_task",
+        "cancel_scheduled_task",
+        "search_past_conversations",
+        "analyze_image"
     )
 
     val UNLOCK_REQUIRED_TOOLS: Set<String> = setOf(

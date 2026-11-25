@@ -28,6 +28,9 @@ class GeminiLiveWebSocket(
         fun onTurnCompleted()
         fun onError(message: String, isFatal: Boolean = false, errorCode: String? = null)
         fun onToolCall(callId: String, name: String, args: JSONObject)
+        fun onToolCallBatch(calls: List<com.jarvis.assistant.automation.tools.ToolBatchExecutor.BatchToolCall>) {
+            calls.forEach { onToolCall(it.callId, it.name, it.args) }
+        }
     }
 
     companion object {
@@ -329,19 +332,7 @@ class GeminiLiveWebSocket(
             // 1. Top-level toolCall
             val topToolCall = json.optJSONObject("toolCall")
             if (topToolCall != null) {
-                val functionCalls = topToolCall.optJSONArray("functionCalls")
-                if (functionCalls != null) {
-                    for (i in 0 until functionCalls.length()) {
-                        val call = functionCalls.getJSONObject(i)
-                        val name = call.optString("name", "")
-                        val id = call.optString("id", "")
-                        val args = call.optJSONObject("args") ?: JSONObject()
-                        if (name.isNotEmpty()) {
-                            Log.i(TAG, "Gemini invoked toolCall: $name (id=$id)")
-                            listener.onToolCall(id, name, args)
-                        }
-                    }
-                }
+                dispatchFunctionCallsArray(topToolCall.optJSONArray("functionCalls"), source = "topLevel")
                 return
             }
 
@@ -350,19 +341,7 @@ class GeminiLiveWebSocket(
             if (serverContent != null) {
                 val scToolCall = serverContent.optJSONObject("toolCall")
                 if (scToolCall != null) {
-                    val functionCalls = scToolCall.optJSONArray("functionCalls")
-                    if (functionCalls != null) {
-                        for (i in 0 until functionCalls.length()) {
-                            val call = functionCalls.getJSONObject(i)
-                            val name = call.optString("name", "")
-                            val id = call.optString("id", "")
-                            val args = call.optJSONObject("args") ?: JSONObject()
-                            if (name.isNotEmpty()) {
-                                Log.i(TAG, "Gemini invoked toolCall (serverContent): $name (id=$id)")
-                                listener.onToolCall(id, name, args)
-                            }
-                        }
-                    }
+                    dispatchFunctionCallsArray(scToolCall.optJSONArray("functionCalls"), source = "serverContent")
                 }
 
                 val inputTrans = serverContent.optJSONObject("inputTranscription")
@@ -480,21 +459,59 @@ class GeminiLiveWebSocket(
         }
     }
 
+    private fun dispatchFunctionCallsArray(functionCalls: JSONArray?, source: String) {
+        if (functionCalls == null || functionCalls.length() == 0) return
+        val collected = ArrayList<com.jarvis.assistant.automation.tools.ToolBatchExecutor.BatchToolCall>(functionCalls.length())
+        for (i in 0 until functionCalls.length()) {
+            val call = functionCalls.optJSONObject(i) ?: continue
+            val name = call.optString("name", "").trim()
+            val id = call.optString("id", "")
+            val args = call.optJSONObject("args") ?: JSONObject()
+            if (name.isNotEmpty()) {
+                Log.i(TAG, "Gemini invoked toolCall ($source): $name (id=$id)")
+                collected += com.jarvis.assistant.automation.tools.ToolBatchExecutor.BatchToolCall(
+                    callId = id,
+                    name = name,
+                    args = args
+                )
+            }
+        }
+        when {
+            collected.size == 1 -> {
+                val single = collected.first()
+                listener.onToolCall(single.callId, single.name, single.args)
+            }
+            collected.size > 1 -> {
+                Log.i(TAG, "Dispatching ordered multi-tool batch of ${collected.size} calls ($source)")
+                listener.onToolCallBatch(collected)
+            }
+        }
+    }
+
     fun sendToolResponse(callId: String, functionName: String, result: JSONObject) {
+        sendToolResponses(listOf(Triple(callId, functionName, result)))
+    }
+
+    fun sendToolResponses(responses: List<Triple<String, String, JSONObject>>) {
+        if (responses.isEmpty()) return
         try {
+            val arr = JSONArray()
+            responses.forEach { (callId, functionName, result) ->
+                arr.put(JSONObject().apply {
+                    put("id", callId)
+                    put("name", functionName)
+                    put("response", result)
+                })
+            }
             val msg = JSONObject().apply {
                 put("tool_response", JSONObject().apply {
-                    put("function_responses", JSONArray().put(JSONObject().apply {
-                        put("id", callId)
-                        put("name", functionName)
-                        put("response", result)
-                    }))
+                    put("function_responses", arr)
                 })
             }
             webSocket?.send(msg.toString())
-            Log.d(TAG, "Sent tool_response for $functionName: $result")
+            Log.d(TAG, "Sent tool_response for ${responses.joinToString { it.second }}")
         } catch (e: Exception) {
-            Log.e(TAG, "sendToolResponse failed: ${e.message}", e)
+            Log.e(TAG, "sendToolResponses failed: ${e.message}", e)
         }
     }
 

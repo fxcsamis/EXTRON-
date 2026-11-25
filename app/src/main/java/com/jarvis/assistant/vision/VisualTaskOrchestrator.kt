@@ -135,6 +135,32 @@ class VisualTaskOrchestrator(
         )
     }
 
+    /**
+     * Checks saved procedural skills before running full screen exploration.
+     * Replays the matched action sequence through [VisualTaskOrchestrator] primitives;
+     * on UI mismatch or failure, marks confidence/staleness and returns [FallbackRequired].
+     */
+    suspend fun tryExecuteMatchingSkill(
+        goal: String,
+        targetPackage: String? = null,
+        storeOverride: com.jarvis.assistant.automation.skills.AutomationSkillStore? = null,
+        executorOverride: com.jarvis.assistant.automation.skills.SkillActionExecutor? = null
+    ): com.jarvis.assistant.automation.skills.SkillReplayRunner.ReplayOutcome {
+        val ctx = appContextProvider()
+        val store = storeOverride
+            ?: ctx?.let { com.jarvis.assistant.automation.skills.AutomationSkillStore.forContext(it) }
+            ?: return com.jarvis.assistant.automation.skills.SkillReplayRunner.ReplayOutcome.NoMatchingSkill
+        val executor = executorOverride
+            ?: ctx?.let { com.jarvis.assistant.automation.skills.VisualOrchestratorSkillActionExecutor(it, this) }
+            ?: return com.jarvis.assistant.automation.skills.SkillReplayRunner.ReplayOutcome.NoMatchingSkill
+        return com.jarvis.assistant.automation.skills.SkillReplayRunner.tryReplayMatchingSkill(
+            goal = goal,
+            targetPackage = targetPackage,
+            store = store,
+            executor = executor
+        )
+    }
+
     /** Runs Spotify's search-and-play path locally so the model need not request each step. */
     suspend fun runSpotifySmartSearch(goal: String): TaskActionResult = withContext(Dispatchers.IO) {
         val service = JarvisAccessibilityService.instance

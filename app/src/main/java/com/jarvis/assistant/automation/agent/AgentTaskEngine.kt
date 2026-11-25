@@ -74,7 +74,7 @@ object AgentTaskEngine {
     @Synchronized
     fun begin(goal: String, scope: String = "accessibility") : Context {
         val current = active
-        if (current != null && current.status !in setOf(State.COMPLETED, State.FAILED, State.CANCELLED)) {
+        if (current != null && current.status !in setOf(State.COMPLETED, State.FAILED, State.CANCELLED, State.BLOCKED)) {
             if (goal.isBlank() || current.normalizedGoal == normalize(goal)) return current
         }
         val actionGeneration = SerializedActionExecutor.startNewTask()

@@ -4,6 +4,7 @@ import com.jarvis.assistant.apis.PublicApis
 import com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy
 import com.jarvis.assistant.automation.accessibility.UnlockEngine
 import com.jarvis.assistant.automation.nickname.NicknameFinder
+import com.jarvis.assistant.automation.scheduler.CronJobTools
 import com.jarvis.assistant.call.CallAssistant
 import com.jarvis.assistant.data.memory.SdCardMemory
 import com.jarvis.assistant.longmem.ChatProxy
@@ -15,6 +16,7 @@ import com.jarvis.assistant.selfimprove.SelfImprove
 import com.jarvis.assistant.shizuku.ShizukuTool
 import com.jarvis.assistant.shizuku.tools.ShizukuSkillTools
 import com.jarvis.assistant.ui.camera.CameraLook
+import com.jarvis.assistant.ui.camera.VisionAnalyzeTool
 import com.jarvis.assistant.util.DeviceTools
 import com.jarvis.assistant.util.PhoneAccess
 import com.jarvis.assistant.util.PowerSettings
@@ -44,6 +46,7 @@ object ArkitakToolCatalog {
         addAll(UnlockEngine.declarations())
         add(CameraLook.declaration())
         add(CameraLook.windowDeclaration())
+        add(VisionAnalyzeTool.declaration())
         add(PowerSettings.declaration())
         addAll(DeviceTools.declarations())
         addAll(LongMemoryTools.declarations())
@@ -62,6 +65,7 @@ object ArkitakToolCatalog {
         add(PanicController.declaration())
         add(ScreenMonitorTool.declaration())
         addAll(com.jarvis.assistant.lifemonitor.LifeMonitorTools.declarations())
+        addAll(CronJobTools.declarations())
         addAll(CoreToolDeclarations.trailingDeclarations())
     }.distinctBy { it.optString("name").trim() }
 
@@ -191,11 +195,11 @@ object ArkitakToolCatalog {
             n.contains("terminal") || n == "ask_claude_code" || n == "open_terminal" -> "terminal_dev"
             n in setOf("send_whatsapp_message", "whatsapp_call", "call_contact", "send_sms", "read_sms", "read_call_log", "read_unread_messages", "contact_lookup", "add_contact", "call_control", "call_assistant", "chat_proxy", "telegram_remote") -> "communication"
             n in setOf("search_and_play_youtube", "search_youtube", "youtube_accessibility_action", "media_playback_control", "play_music", "set_music_app", "nickname_finder") -> "media"
-            n in setOf("memory_save", "memory_recall", "memory_forget", "memory_update", "project_update", "person_note", "profile_get", "memory_stats", "memory_export", "memory_approve", "open_memory_dashboard", "remember_fact", "forget_fact", "save_learned_task", "forget_learned_task", "start_learning_mode", "stop_learning_mode", "memory_storage", "feedback_note", "self_review", "improvement_lessons", "self_improve_settings") -> "memory_knowledge"
+            n in setOf("memory_save", "memory_recall", "search_past_conversations", "memory_forget", "memory_update", "project_update", "person_note", "profile_get", "memory_stats", "memory_export", "memory_approve", "open_memory_dashboard", "remember_fact", "forget_fact", "save_learned_task", "forget_learned_task", "start_learning_mode", "stop_learning_mode", "memory_storage", "feedback_note", "self_review", "improvement_lessons", "self_improve_settings") -> "memory_knowledge"
             n in setOf("file_manager", "send_file_to_telegram") -> "storage_files"
-            n in setOf("life_activity_monitor", "routine_scheduler", "english_tutor", "focus_discipline_mode") -> "daily_life_automation"
-            n in setOf("tool_registry", "plan_autonomous_task", "run_feature_check", "read_error_log") -> "autonomous_core"
-            d.contains("camera") || n.startsWith("camera_") -> "hardware_camera"
+            n in setOf("life_activity_monitor", "routine_scheduler", "english_tutor", "focus_discipline_mode") || n in CronJobTools.TOOL_NAMES -> "daily_life_automation"
+            n in setOf("tool_registry", "plan_autonomous_task", "plan_and_execute", "execute_tool_batch", "run_feature_check", "read_error_log") -> "autonomous_core"
+            n == "analyze_image" || d.contains("camera") || n.startsWith("camera_") -> "hardware_camera"
             else -> "system_control"
         }
     }
@@ -263,7 +267,8 @@ object ArkitakToolCatalog {
         )
         val needsNetwork = n in setOf(
             "open_website", "search_in_chrome", "builtin_chrome_search", "search_and_play_youtube",
-            "search_youtube", "public_api", "download_file", "telegram_remote", "ask_claude_code"
+            "search_youtube", "public_api", "download_file", "telegram_remote", "ask_claude_code",
+            "analyze_image"
         ) || (d.contains("online") && d.contains("web"))
         val needsVaultPin = n in setOf("unlock_phone", "unlock_app")
         val fallback = when (n) {

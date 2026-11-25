@@ -27,7 +27,7 @@ object StateBackup {
         "arkitak_power", "arkitak_offline", "arkitak_longmem_state", "arkitak_nickname_prefs", "terminal", "thermal_guard"
     )
     /** Files in the app's private folder that are worth keeping (name -> restore rule). */
-    private val DATA_FILES = listOf("learned_tasks.json", "arkitak_nicknames.json")
+    private val DATA_FILES = listOf("learned_tasks.json", "arkitak_nicknames.json", "automation_skills.json")
 
     private val RISKY = listOf("api", "token", "secret", "password", "passcode", "owner_voice", "voice_profile", "vault", "pin_", "_pin", "credential")
 

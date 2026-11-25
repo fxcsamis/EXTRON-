@@ -20,7 +20,7 @@ import java.util.Locale
 object LongMemoryTools {
 
     val TOOL_NAMES = setOf(
-        "memory_save", "memory_recall", "memory_forget", "memory_update", "project_update", "person_note",
+        "memory_save", "memory_recall", "search_past_conversations", "memory_forget", "memory_update", "project_update", "person_note",
         "profile_get", "memory_stats", "memory_export", "memory_approve", "open_memory_dashboard"
     )
 
@@ -69,6 +69,39 @@ object LongMemoryTools {
                     val h = JSONArray(); hist.forEach { (d, t) -> h.put(JSONObject().put("date", d).put("user_said", t.user.take(300)).put("arkitak_said", t.assistant.take(300))) }
                     ok("Found ${mem.size} saved memory(ies) and ${hist.size} conversation moment(s).").put("found", true).put("memories", a).put("conversations", h)
                 }
+                "search_past_conversations" -> {
+                    val q = args.optString("query").trim()
+                    if (q.isBlank()) return@withContext fail("What should I search past conversations for?")
+                    val dateRange = args.optString("date_range").trim().ifBlank { null }
+                    val limit = args.optInt("limit", 8).coerceIn(1, 20)
+                    val searchResult = LongMemory.searchAllHistory(ctx, q, dateRange, limit)
+                    val hits = searchResult.getOrElse { err ->
+                        return@withContext fail(err.message ?: "Invalid conversation search parameters.")
+                    }
+                    if (hits.isEmpty()) {
+                        return@withContext ok(
+                            "No past conversation moments matching '$q'${if (dateRange != null) " in '$dateRange'" else ""} were found. Say so honestly; do not guess."
+                        ).put("found", false).put("matches", JSONArray())
+                    }
+                    val arr = JSONArray()
+                    val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                    hits.forEach { hit ->
+                        arr.put(
+                            JSONObject()
+                                .put("date", hit.record.dayKey)
+                                .put("time", if (hit.record.timestampMs > 0L) timeFmt.format(Date(hit.record.timestampMs)) else hit.record.dayKey)
+                                .put("source", hit.record.source)
+                                .put("score", kotlin.math.round(hit.score * 100.0) / 100.0)
+                                .put("snippet", hit.snippet)
+                                .put("user_said", hit.record.userText.take(350))
+                                .put("arkitak_said", hit.record.assistantText.take(350))
+                        )
+                    }
+                    ok("Found ${hits.size} matching conversation moment(s).")
+                        .put("found", true)
+                        .put("count", hits.size)
+                        .put("matches", arr)
+                }
                 "memory_forget" -> {
                     val id = args.optString("id"); val q = args.optString("query")
                     val targets = if (id.isNotBlank()) LongMemory.all(ctx).filter { it.id == id } else LongMemory.search(ctx, q, null, 5)
@@ -81,7 +114,7 @@ object LongMemoryTools {
                     LongMemory.audit(ctx, "memory_forget", true, "${targets.size} deleted")
                     ok("Deleted ${targets.size} memory(ies).")
                 }
-                "memory_update" -> if (LongMemory.update(ctx, args.optString("id"), args.optString("text"))) ok("Updated.") else fail("Could not update (unknown id, or the text contains a password/PIN).")
+                "memory_update" -> if (LongMemory.update(ctx, args.optString("id"), args.optString("text"))) ok("Updated.") else fail("Could not update (unknown id, or the text contains a secret such as a password, PIN, card number, API key, or government ID).")
                 "project_update" -> {
                     val pname = args.optString("name").trim()
                     if (pname.isEmpty()) return@withContext fail("Which project?")
@@ -167,6 +200,12 @@ object LongMemoryTools {
             listOf(Triple("id", "STRING", "The pending id"), Triple("approve", "BOOLEAN", "True to save, false to drop")), listOf("id")),
         tool("memory_recall", "Searches the saved memories AND the last 15 days of conversation. Use for 'do you remember...', 'what did I say about...', 'when did we talk about...'. If it finds nothing, say so; never invent.",
             listOf(Triple("query", "STRING", "What to look for"), Triple("category", "STRING", "Optional category"), Triple("days", "INTEGER", "How many days of conversation to search (1-15)")), listOf("query")),
+        tool("search_past_conversations", "Searches full past conversation history (active JSONL logs, archived gzip logs, and recent chat history) by keywords and optional date_range ('today', 'yesterday', 'last_7_days', 'YYYY-MM-DD', 'YYYY-MM-DD..YYYY-MM-DD'). Returns chronological snippets and dates. Never invent results if nothing matches.",
+            listOf(
+                Triple("query", "STRING", "Keywords or phrase from the past discussion"),
+                Triple("date_range", "STRING", "Optional filter: today, yesterday, last_7_days, last_week, YYYY-MM-DD, or YYYY-MM-DD..YYYY-MM-DD"),
+                Triple("limit", "INTEGER", "Max results to return (1-20, default 8)")
+            ), listOf("query")),
         tool("memory_forget", "Deletes saved memories that match. NEVER on the first call: it returns what would be deleted. Read it to the user, get a clear yes, then call again with confirmed=true.",
             listOf(Triple("id", "STRING", "Memory id"), Triple("query", "STRING", "Or words describing it"), Triple("confirmed", "BOOLEAN", "True only after the user said yes"))),
         tool("memory_update", "Corrects the text of a saved memory.", listOf(Triple("id", "STRING", "Memory id"), Triple("text", "STRING", "New text")), listOf("id", "text")),

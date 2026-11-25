@@ -127,7 +127,13 @@ object AutonomousToolPlanner {
         Regex("(?i)(english|ইংরেজি|vocab|word\\s*practice|english\\s*tutor|quiz|revision)") to
             listOf("english_tutor"),
         Regex("(?i)(strike\\s*mode|panic\\s*mode|focus\\s*mode|class\\s*mode|office\\s*mode|excuse|অসুস্থ|স্ট্রাইক|প্যানিক|ফোকাস)") to
-            listOf("focus_discipline_mode", "panic_mode", "power_settings")
+            listOf("focus_discipline_mode", "panic_mode", "power_settings"),
+        Regex("(?i)(cron|schedule\\s+task|scheduled\\s+task|every\\s+\\d+\\s+(?:min|hour)|daily\\s+at|pause\\s+task|resume\\s+task|cancel\\s+task|রুটিন\\s*টাস্ক|সিডিউল\\s*করো)") to
+            listOf("schedule_task", "list_scheduled_tasks", "pause_scheduled_task", "resume_scheduled_task", "cancel_scheduled_task"),
+        Regex("(?i)(past\\s+conversation|previous\\s+chat|search\\s+chat|search\\s+history|what\\s+did\\s+we\\s+discuss|আগে\\s+কি\\s+বলেছিলাম|পুরনো\\s+কথা)") to
+            listOf("search_past_conversations", "memory_recall"),
+        Regex("(?i)(analyze\\s+image|last\\s+photo|attached\\s+photo|gallery\\s+photo|ছবি\\s+দেখ|ছবি\\s+বিশ্লেষণ)") to
+            listOf("analyze_image", "camera_look")
     )
 
     private val KNOWN_APP_EXTRACTOR = Regex(
@@ -357,11 +363,19 @@ object AutonomousToolPlanner {
             )
         }
 
+        val matchedSkill = runCatching {
+            com.jarvis.assistant.automation.skills.AutomationSkillStore.forContext(ctx)
+                .findBestMatch(goal = cleanGoal, targetPackage = env.foregroundPackage)
+        }.getOrNull()
+
         val reasoning = buildString {
             append("Evaluated ${doc.tools.size} registered tools against live state (")
             append("locked=${env.isDeviceLocked}, a11y=${env.accessibilityReady}, shizuku=${env.shizukuReady}, net=${env.networkConnected}")
             append("). Planned ${plannedSteps.size} step(s): ")
             append(plannedSteps.joinToString(" -> ") { it.toolId })
+            if (matchedSkill != null) {
+                append(" | Procedural skill match: '${matchedSkill.skill.goalDescription}' (confidence=${"%.2f".format(matchedSkill.skill.confidence)}, steps=${matchedSkill.skill.actions.size})")
+            }
             append(".")
         }
 

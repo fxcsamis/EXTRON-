@@ -388,14 +388,25 @@ class JarvisConversationService : Service() {
             else com.jarvis.assistant.automation.agent.AgentTaskEngine.requestCancellation()
         }
 
+        internal val STRICT_OWNER_TOOLS = setOf(
+            "send_sms", "read_sms", "read_call_log", "add_contact", "call_control",
+            "file_manager", "send_file_to_telegram", "permission_center", "unlock_phone", "unlock_app",
+            "vault_list", "open_vault", "shizuku", "grant_shizuku_access", "deny_shizuku_access",
+            "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
+            "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation"
+        )
+
         internal fun strictOwnerAllowed(
             distance: Float,
             threshold: Float,
             strictConstant: Float,
             ageMs: Long,
             unlocked: Boolean,
-            voiceOnly: Boolean
+            voiceOnly: Boolean,
+            isAutonomousTaskRunning: Boolean = false,
+            allowAutonomousBypass: Boolean = true
         ): Boolean {
+            if (allowAutonomousBypass && isAutonomousTaskRunning) return true
             if (ageMs > 30_000L) return false
             val strictLimit = minOf(threshold, strictConstant)
             if (distance <= strictLimit) return true
@@ -781,6 +792,8 @@ class JarvisConversationService : Service() {
     @Volatile private var lastTurnPcmAudio: ByteArray? = null
     @Volatile private var pendingChallengeTool: PendingToolCall? = null
     @Volatile private var lastTrainingHandledText: String = ""
+    @Volatile private var skillReplayAttemptedForTurn: Boolean = false
+    @Volatile private var lastDelegatedPlanOutcome: com.jarvis.assistant.automation.agent.DelegatedPlanOutcome? = null
 
     private fun isEffectiveVoiceLockActive(): Boolean {
         return if (com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(applicationContext)) {
@@ -1936,7 +1949,7 @@ class JarvisConversationService : Service() {
                             // Security invariant: active training NEVER unlocks protected/device tools for bystanders.
                             if (trainingOn && name != "voice_auth_status" &&
                                 (name in com.jarvis.assistant.audio.auth.VoicePermissionPolicy.SENSITIVE_TOOLS ||
-                                    name in setOf("open_app", "open_website", "search_in_chrome", "click_ui_element", "type_text", "scroll_screen", "press_key"))
+                                    name in setOf("open_app", "open_website", "search_in_chrome", "click_ui_element", "type_text", "scroll_screen", "press_key", "execute_tool_batch", "plan_and_execute"))
                             ) {
                                 liveWebSocket?.sendToolResponse(
                                     callId,
@@ -1955,6 +1968,19 @@ class JarvisConversationService : Service() {
                                 return
                             }
                             handleToolCallExecution(callId, name, args)
+                        }
+
+                        override fun onToolCallBatch(calls: List<com.jarvis.assistant.automation.tools.ToolBatchExecutor.BatchToolCall>) {
+                            com.jarvis.assistant.util.DebugLog.add("tool_call_batch", "${calls.size} calls: ${calls.joinToString { it.name }}")
+                            val hasNoIncomingSpeech = !hasSpeechInCurrentUtterance && currentTurnUserText.isEmpty()
+                            val isOwnerVerifiedOrAutonomous = isCurrentTurnOwnerVoiceVerified || hasNoIncomingSpeech || isAutonomousTaskRunning
+
+                            if (isEffectiveVoiceLockActive() && !isOwnerVerifiedOrAutonomous) {
+                                Log.w("JarvisService", "QUEUED multi-tool batch of ${calls.size} calls: Owner verification pending.")
+                                calls.forEach { pendingToolCalls.add(PendingToolCall(it.callId, it.name, it.args)) }
+                                return
+                            }
+                            handleToolCallBatchExecution(calls)
                         }
                     }
                 ).apply {
@@ -2407,8 +2433,7 @@ class JarvisConversationService : Service() {
     private var pendingGenericCommand: com.jarvis.assistant.automation.command.JarvisCommand? = null
 
     /**
-     * Executes a tool call from Gemini. Called both from the direct onToolCall path
-     * (when owner is already verified) and from processPendingToolCalls (after verification completes).
+     * Executes a single tool call from Gemini inside [toolExecutionMutex].
      */
     private fun handleToolCallExecution(callId: String, name: String, args: JSONObject) {
         val job = serviceScope.launch(Dispatchers.IO) {
@@ -2421,206 +2446,341 @@ class JarvisConversationService : Service() {
                     val timeoutMs = automationToolTimeoutMs(name, args)
                     try {
                         val app = application as? JarvisApp ?: return@withLock
-
-                        hasExecutedCommandInCurrentTurn = true
-                        lastCommandExecutionTime = System.currentTimeMillis()
-                        suppressAudioUntilTurnComplete = false
-
-                        // Unified sensitive-operation & SD vault gate (runs before execution timeout).
-                        val isSensitiveTool = name in com.jarvis.assistant.audio.auth.VoicePermissionPolicy.SENSITIVE_TOOLS ||
-                            (name == "panic_mode" && args.optString("action", "").lowercase(Locale.ROOT) in setOf("arm", "disarm"))
-                        if (isSensitiveTool) {
-                            if (_isSilentTask.value) {
-                                val avail = com.jarvis.assistant.audio.auth.VoiceSecurityGate.checkAvailability(applicationContext, preferences)
-                                if (!avail.allowed) {
-                                    silentTaskErrors.add(avail.message)
-                                    val denied = JSONObject()
-                                        .put("success", false)
-                                        .put("message", avail.message)
-                                        .put("profile_unavailable", avail.profileUnavailable)
-                                        .put("requires_native_fallback", avail.requiresNativeFallback)
-                                    liveWebSocket?.sendToolResponse(callId, name, denied)
-                                    return@withLock
-                                }
-                            } else {
-                                val ageMs = if (lastOwnerMatchTimestamp > 0L) System.currentTimeMillis() - lastOwnerMatchTimestamp else 999_999L
-                                val gate = com.jarvis.assistant.audio.auth.VoiceSecurityGate.authorizeSensitiveOperation(
-                                    ctx = applicationContext,
-                                    prefs = preferences,
-                                    toolName = name,
-                                    toolArgs = args,
-                                    speakerVector = lastTurnSpeakerVector,
-                                    pcmAudio = lastTurnPcmAudio,
-                                    isTurnOwnerVerified = isCurrentTurnOwnerVoiceVerified,
-                                    lastMatchDistance = lastOwnerMatchDistance,
-                                    lastThreshold = lastOwnerMatchThreshold,
-                                    lastMatchAgeMs = ageMs
-                                )
-                                if (!gate.allowed) {
-                                    val denied = JSONObject().apply {
-                                        put("success", false)
-                                        put("message", gate.message)
-                                        put("profile_unavailable", gate.profileUnavailable)
-                                        put("requires_native_fallback", gate.requiresNativeFallback)
-                                        if (gate.requiresChallenge && !gate.challengePrompt.isNullOrBlank()) {
-                                            pendingChallengeTool = PendingToolCall(callId, name, args)
-                                            put("requires_challenge", true)
-                                            put("challenge_prompt", gate.challengePrompt)
-                                            put("system_directive", "ANTI-SPOOFING CHALLENGE REQUIRED: Ask the owner verbatim: '${gate.challengePrompt}' and wait for their reply.")
-                                        }
-                                    }
-                                    liveWebSocket?.sendToolResponse(callId, name, denied)
-                                    return@withLock
-                                }
-                            }
-                        }
-
-                        // Wait for owner Telegram confirmation OUTSIDE the tool execution timeout so 60s confirmations never abort early.
-                        val isTelegramTask = _isSilentTask.value || activeVoiceTelegramTaskId != null
-                        val skipExplicitUnlockConfirm = _isSilentTask.value && name == "unlock_phone"
-                        if (isTelegramTask && !skipExplicitUnlockConfirm && com.jarvis.assistant.remote.SensitiveRemoteToolPolicy.isSensitive(name)) {
-                            val taskKey = if (_isSilentTask.value) activeSilentTaskId else activeVoiceTelegramTaskId.orEmpty()
-                            val approvalKey = "$taskKey:$name"
-                            if (!approvedTelegramSensitiveTools.contains(approvalKey)) {
-                                val argSummary = args.toString().take(160)
-                                val confirmed = com.jarvis.assistant.remote.TelegramBridge.requestSensitiveToolConfirmation(
-                                    applicationContext, taskKey, name, argSummary
-                                )
-                                if (!confirmed) {
-                                    if (_isSilentTask.value) silentTaskErrors.add("Sensitive tool '$name' was not confirmed in Telegram.")
-                                    liveWebSocket?.sendToolResponse(callId, name, JSONObject().apply {
-                                        put("success", false)
-                                        put("verified", false)
-                                        put("message", "Cancelled: the owner did not confirm '$name' with YES in Telegram.")
-                                    })
-                                    return@withLock
-                                }
-                                approvedTelegramSensitiveTools.add(approvalKey)
-                            }
-                        }
-
-                        // Lock-aware execution: keep lock-safe tools locked, and auto-unlock before tools that need an unlocked phone.
-                        val lockRequired = isTelegramTask &&
-                            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.requiresUnlockedPhone(name) &&
-                            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.isDeviceLocked(applicationContext)
-                        if (lockRequired) {
-                            if (_isSilentTask.value) {
-                                com.jarvis.assistant.remote.TelegramBridge.updateThinkingPhase(
-                                    com.jarvis.assistant.remote.TelegramBridge.ThinkingPhase.PROCESSING,
-                                    "Unlocking phone"
-                                )
-                            }
-                            val unlockRes = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
-                                com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy
-                                    .ensureUnlockedForToolIfNeeded(applicationContext, name)
-                            }
-                            if (unlockRes == null || !unlockRes.ok) {
-                                val errMsg = unlockRes?.message
-                                    ?: "Phone is locked and automatic unlock timed out for '$name'."
-                                if (_isSilentTask.value) silentTaskErrors.add(errMsg)
-                                liveWebSocket?.sendToolResponse(callId, name, JSONObject().apply {
-                                    put("success", false)
-                                    put("locked", true)
-                                    put("needs_unlock", true)
-                                    put("message", errMsg)
-                                })
-                                return@withLock
-                            }
-                            if (_isSilentTask.value) {
-                                silentTaskActions.add("unlock_phone (auto)")
-                            }
-                        }
-
-                        if (_isSilentTask.value) {
-                            com.jarvis.assistant.remote.TelegramBridge.updateThinkingPhase(
-                                phaseForTool(name),
-                                detailForTool(name, args)
-                            )
-                        }
-
                         withTimeout(timeoutMs) {
-                            val isAutomationTool = name in setOf(
-                                "open_app", "open_website", "search_in_chrome",
-                                "click_ui_element", "type_text", "scroll_screen", "press_key"
-                            )
-                            if (isAutomationTool && autonomousHardStop) {
-                                Log.w("JarvisService", "Automation tool '$name' refused: hard stop is active.")
-                                liveWebSocket?.sendToolResponse(callId, name, JSONObject().apply {
-                                    put("success", false)
-                                    put("autonomous_status", "STOPPED")
-                                    put("message", "STOPPED: automation was halted (repeated failures or too many steps). Do NOT call any more tools. Tell the user honestly, in one or two short sentences, what you actually completed and where you got stuck, then wait for their next instruction.")
-                                })
-                                return@withTimeout
-                            }
-                            if (isAutomationTool) {
-                                if (preferences.isSilentExecutionMode) audioPlayer?.flush()
-                                autonomousContinuationAttempts = 0
-                                autonomousWaitingForUser = false
-                                if (!isAutonomousTaskRunning) {
-                                    synchronized(autonomousSpokenFingerprints) {
-                                        autonomousSpokenFingerprints.clear()
-                                        autonomousSpokenUpdateCount = 0
-                                    }
-                                    isAutonomousTaskRunning = true
-                                    autonomousStepCount = 1
-                                    isGoogleFlowCreationTask = false
-                                    flowPromptVerified = false
-                                    flowGenerationVerified = false
-                                    lastVerifiedFlowPrompt = ""
-                                    val userText = currentTurnUserText.toString().trim()
-                                    autonomousTaskGoal = if (userText.isNotEmpty()) userText else "Complete $name automation task"
-                                    com.jarvis.assistant.automation.agent.AgentTaskEngine.begin(autonomousTaskGoal, "gemini-live-tools")
-                                    bulkEndOfListVerified = false
-                                    bulkNoProgressScrollCount = 0
-                                    lastBulkScreenSignature = null
-                                    val activeRoot = com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance?.getActiveRootNode()
-                                    val activeElements = com.jarvis.assistant.vision.UiGroundingEngine().scanScreen(activeRoot)
-                                    isGoogleFlowCreationTask = com.jarvis.assistant.vision.UiGroundingEngine().isGoogleFlowSurface(activeElements) &&
-                                        isFlowCreationIntent(autonomousTaskGoal)
-                                    Log.i("JarvisService", "Started autonomous task loop with goal: '$autonomousTaskGoal'")
-                                } else {
-                                    autonomousStepCount++
-                                    Log.i("JarvisService", "Autonomous task advancing to step $autonomousStepCount")
+                            val response = executeSingleToolUnlocked(callId, name, args, fromBatch = false, app = app)
+                            liveWebSocket?.sendToolResponse(callId, name, response)
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        val secs = timeoutMs / 1000L
+                        Log.e("JarvisService", "Tool call '$name' (callId=$callId) timed out after $secs seconds.")
+                        val timeoutResult = JSONObject().apply {
+                            put("success", false)
+                            put("message", "Tool execution timed out after $secs seconds.")
+                        }
+                        com.jarvis.assistant.util.DebugLog.add("tool_result", "$name: timed out after ${secs}s", ok = false)
+                        liveWebSocket?.sendToolResponse(callId, name, timeoutResult)
+                    } catch (e: CancellationException) {
+                        Log.i("JarvisService", "Tool call '$name' (callId=$callId) was cancelled.")
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e("JarvisService", "Tool call '$name' execution failed: ${e.message}", e)
+                        val errResult = JSONObject().apply {
+                            put("success", false)
+                            put("message", "Error: ${e.message}")
+                        }
+                        com.jarvis.assistant.util.DebugLog.add("tool_result", "$name: ${e.message}", ok = false)
+                        liveWebSocket?.sendToolResponse(callId, name, errResult)
+                    } finally {
+                        isExecutingTool = false
+                    }
+                }
+            } finally {
+                if (thisJob != null) activeToolJobs.remove(thisJob)
+            }
+        }
+        activeToolJob = job
+    }
+
+    /**
+     * Executes a multi-tool batch sequentially inside a single lock, capped at 5 calls, stopping
+     * immediately on first failure, and enforcing non-bypassable per-call owner verification.
+     */
+    private fun handleToolCallBatchExecution(calls: List<com.jarvis.assistant.automation.tools.ToolBatchExecutor.BatchToolCall>) {
+        val job = serviceScope.launch(Dispatchers.IO) {
+            val thisJob = coroutineContext[Job]
+            if (thisJob != null) activeToolJobs.add(thisJob)
+            try {
+                toolExecutionMutex.withLock {
+                    if (!isActive) return@withLock
+                    isExecutingTool = true
+                    try {
+                        val app = application as? JarvisApp ?: return@withLock
+                        val report = com.jarvis.assistant.automation.tools.ToolBatchExecutor.executeBatch(
+                            calls = calls,
+                            strictOwnerTools = strictOwnerTools,
+                            strictOwnerCheck = { toolName -> strictOwnerOk(toolName, allowAutonomousBypass = false) },
+                            callExecutor = { call ->
+                                val timeoutMs = automationToolTimeoutMs(call.name, call.args)
+                                withTimeout(timeoutMs) {
+                                    executeSingleToolUnlocked(call.callId, call.name, call.args, fromBatch = true, app = app)
                                 }
                             }
-
-                            if (name in setOf("click_ui_element", "type_text", "scroll_screen", "press_key")) {
-                                val expectedPackage = expectedPackageForTask(autonomousTaskGoal)
-                                val activePackage = com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance
-                                    ?.getActiveRootNode()?.packageName?.toString()?.lowercase(Locale.ROOT).orEmpty()
-                                if (expectedPackage != null && !activePackage.contains(expectedPackage)) {
-                                    Log.w("JarvisService", "Blocked stale cross-app action '$name': task expects '$expectedPackage', foreground is '$activePackage'.")
-                                    val screenSummary = com.jarvis.assistant.vision.VisualTaskOrchestrator.getInstance().inspectScreen(waitForContent = true)
-                                    val mismatchResult = JSONObject().apply {
+                        )
+                        val responses = ArrayList<Triple<String, String, JSONObject>>(calls.size)
+                        val executedByIndex = report.stepResults.associateBy { it.stepIndex }
+                        for ((idx, call) in calls.withIndex()) {
+                            val step = executedByIndex[idx]
+                            if (step != null) {
+                                responses += Triple(call.callId, call.name, step.result)
+                            } else {
+                                responses += Triple(
+                                    call.callId,
+                                    call.name,
+                                    JSONObject().apply {
                                         put("success", false)
-                                        put("verified", false)
-                                        put("message", "Action blocked because the foreground app does not match the user's current task. Expected an app matching '$expectedPackage', but the current app is '$activePackage'. Reopen the intended app and inspect it before continuing.")
-                                        put("current_screen_elements", screenSummary)
+                                        put("skipped", true)
+                                        put("stopped_early", true)
+                                        report.failedStepIndex?.let { put("failed_step_index", it) }
+                                        report.failedToolName?.let { put("failed_tool", it) }
+                                        put("message", "Skipped because batch stopped at step ${(report.failedStepIndex ?: 0) + 1} (${report.failedToolName ?: "unknown"}): ${report.failureReason ?: "failed"}")
                                     }
-                                    liveWebSocket?.sendToolResponse(callId, name, mismatchResult)
-                                    return@withTimeout
-                                }
+                                )
                             }
+                        }
+                        liveWebSocket?.sendToolResponses(responses)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e("JarvisService", "Tool batch execution failed: ${e.message}", e)
+                    } finally {
+                        isExecutingTool = false
+                    }
+                }
+            } finally {
+                if (thisJob != null) activeToolJobs.remove(thisJob)
+            }
+        }
+        activeToolJob = job
+    }
 
-                if (!_isSilentTask.value && name in strictOwnerTools && !strictOwnerOk(name)) {
-                    Log.w("JarvisService", "Blocked sensitive tool '$name': strict owner voice gate rejected (dist=$lastOwnerMatchDistance, thr=$lastOwnerMatchThreshold)")
-                    liveWebSocket?.sendToolResponse(callId, name, JSONObject().apply {
+    private suspend fun executeSingleToolUnlocked(
+        callId: String,
+        name: String,
+        args: JSONObject,
+        fromBatch: Boolean,
+        app: JarvisApp
+    ): JSONObject {
+        hasExecutedCommandInCurrentTurn = true
+        lastCommandExecutionTime = System.currentTimeMillis()
+        suppressAudioUntilTurnComplete = false
+
+        val trainingOn = com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingActive(applicationContext)
+        if (trainingOn && name != "voice_auth_status" &&
+            (name in com.jarvis.assistant.audio.auth.VoicePermissionPolicy.SENSITIVE_TOOLS ||
+                name in setOf("open_app", "open_website", "search_in_chrome", "click_ui_element", "type_text", "scroll_screen", "press_key", "execute_tool_batch", "plan_and_execute"))
+        ) {
+            return JSONObject()
+                .put("success", false)
+                .put("message", "Voice Training Mode is active. Say \"Voice training done\" or \"Cancel voice training\" before running device or sensitive actions.")
+        }
+
+        // Unified sensitive-operation & SD vault gate (runs before execution).
+        val isSensitiveTool = name in com.jarvis.assistant.audio.auth.VoicePermissionPolicy.SENSITIVE_TOOLS ||
+            (name == "panic_mode" && args.optString("action", "").lowercase(Locale.ROOT) in setOf("arm", "disarm"))
+        if (isSensitiveTool) {
+            if (_isSilentTask.value) {
+                val avail = com.jarvis.assistant.audio.auth.VoiceSecurityGate.checkAvailability(applicationContext, preferences)
+                if (!avail.allowed) {
+                    silentTaskErrors.add(avail.message)
+                    return JSONObject()
+                        .put("success", false)
+                        .put("message", avail.message)
+                        .put("profile_unavailable", avail.profileUnavailable)
+                        .put("requires_native_fallback", avail.requiresNativeFallback)
+                }
+            } else {
+                val ageMs = if (lastOwnerMatchTimestamp > 0L) System.currentTimeMillis() - lastOwnerMatchTimestamp else 999_999L
+                val gate = com.jarvis.assistant.audio.auth.VoiceSecurityGate.authorizeSensitiveOperation(
+                    ctx = applicationContext,
+                    prefs = preferences,
+                    toolName = name,
+                    toolArgs = args,
+                    speakerVector = lastTurnSpeakerVector,
+                    pcmAudio = lastTurnPcmAudio,
+                    isTurnOwnerVerified = isCurrentTurnOwnerVoiceVerified,
+                    lastMatchDistance = lastOwnerMatchDistance,
+                    lastThreshold = lastOwnerMatchThreshold,
+                    lastMatchAgeMs = ageMs
+                )
+                if (!gate.allowed) {
+                    return JSONObject().apply {
+                        put("success", false)
+                        put("message", gate.message)
+                        put("profile_unavailable", gate.profileUnavailable)
+                        put("requires_native_fallback", gate.requiresNativeFallback)
+                        if (gate.requiresChallenge && !gate.challengePrompt.isNullOrBlank()) {
+                            pendingChallengeTool = PendingToolCall(callId, name, args)
+                            put("requires_challenge", true)
+                            put("challenge_prompt", gate.challengePrompt)
+                            put("system_directive", "ANTI-SPOOFING CHALLENGE REQUIRED: Ask the owner verbatim: '${gate.challengePrompt}' and wait for their reply.")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Wait for owner Telegram confirmation cleanly before sensitive remote steps.
+        val isTelegramTask = _isSilentTask.value || activeVoiceTelegramTaskId != null
+        val skipExplicitUnlockConfirm = _isSilentTask.value && name == "unlock_phone"
+        if (isTelegramTask && !skipExplicitUnlockConfirm && com.jarvis.assistant.remote.SensitiveRemoteToolPolicy.isSensitive(name)) {
+            val taskKey = if (_isSilentTask.value) activeSilentTaskId else activeVoiceTelegramTaskId.orEmpty()
+            val approvalKey = "$taskKey:$name"
+            if (!approvedTelegramSensitiveTools.contains(approvalKey)) {
+                val argSummary = args.toString().take(160)
+                val confirmed = com.jarvis.assistant.remote.TelegramBridge.requestSensitiveToolConfirmation(
+                    applicationContext, taskKey, name, argSummary
+                )
+                if (!confirmed) {
+                    if (_isSilentTask.value) silentTaskErrors.add("Sensitive tool '$name' was not confirmed in Telegram.")
+                    return JSONObject().apply {
                         put("success", false)
                         put("verified", false)
-                        put("message", "This action needs a stronger owner voice check. Nothing was done. Ask the owner to say the request again clearly, close to the phone.")
-                    })
-                    return@withTimeout
+                        put("message", "Cancelled: the owner did not confirm '$name' with YES in Telegram.")
+                    }
                 }
+                approvedTelegramSensitiveTools.add(approvalKey)
+            }
+        }
 
-                if (_isSilentTask.value) {
-                    silentTaskSteps++
-                    silentTaskActions.add(name)
+        // Lock-aware execution: keep lock-safe tools locked, and auto-unlock before tools that need an unlocked phone.
+        val lockRequired = isTelegramTask &&
+            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.requiresUnlockedPhone(name) &&
+            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.isDeviceLocked(applicationContext)
+        if (lockRequired) {
+            if (_isSilentTask.value) {
+                com.jarvis.assistant.remote.TelegramBridge.updateThinkingPhase(
+                    com.jarvis.assistant.remote.TelegramBridge.ThinkingPhase.PROCESSING,
+                    "Unlocking phone"
+                )
+            }
+            val unlockRes = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+                com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy
+                    .ensureUnlockedForToolIfNeeded(applicationContext, name)
+            }
+            if (unlockRes == null || !unlockRes.ok) {
+                val errMsg = unlockRes?.message
+                    ?: "Phone is locked and automatic unlock timed out for '$name'."
+                if (_isSilentTask.value) silentTaskErrors.add(errMsg)
+                return JSONObject().apply {
+                    put("success", false)
+                    put("locked", true)
+                    put("needs_unlock", true)
+                    put("message", errMsg)
                 }
+            }
+            if (_isSilentTask.value) {
+                silentTaskActions.add("unlock_phone (auto)")
+            }
+        }
 
-                Log.i("JarvisService", "Handling native toolCall: $name with args: $args")
-                val result = JSONObject()
+        if (_isSilentTask.value) {
+            com.jarvis.assistant.remote.TelegramBridge.updateThinkingPhase(
+                phaseForTool(name),
+                detailForTool(name, args)
+            )
+        }
 
-                when (name) {
+        val isAutomationTool = name in setOf(
+            "open_app", "open_website", "search_in_chrome",
+            "click_ui_element", "type_text", "scroll_screen", "press_key"
+        )
+        if (isAutomationTool && autonomousHardStop) {
+            Log.w("JarvisService", "Automation tool '$name' refused: hard stop is active.")
+            return JSONObject().apply {
+                put("success", false)
+                put("autonomous_status", "STOPPED")
+                put("message", "STOPPED: automation was halted (repeated failures or too many steps). Do NOT call any more tools. Tell the user honestly, in one or two short sentences, what you actually completed and where you got stuck, then wait for their next instruction.")
+            }
+        }
+        if (isAutomationTool) {
+            if (preferences.isSilentExecutionMode) audioPlayer?.flush()
+            autonomousContinuationAttempts = 0
+            autonomousWaitingForUser = false
+            if (!isAutonomousTaskRunning) {
+                synchronized(autonomousSpokenFingerprints) {
+                    autonomousSpokenFingerprints.clear()
+                    autonomousSpokenUpdateCount = 0
+                }
+                isAutonomousTaskRunning = true
+                autonomousStepCount = 1
+                skillReplayAttemptedForTurn = false
+                isGoogleFlowCreationTask = false
+                flowPromptVerified = false
+                flowGenerationVerified = false
+                lastVerifiedFlowPrompt = ""
+                val userText = currentTurnUserText.toString().trim()
+                autonomousTaskGoal = if (userText.isNotEmpty()) userText else "Complete $name automation task"
+                if (!fromBatch) {
+                    com.jarvis.assistant.automation.agent.AgentTaskEngine.begin(autonomousTaskGoal, "gemini-live-tools")
+                }
+                com.jarvis.assistant.automation.skills.SkillSessionTracker.startSession(
+                    autonomousTaskGoal,
+                    expectedPackageForTask(autonomousTaskGoal).orEmpty()
+                )
+                bulkEndOfListVerified = false
+                bulkNoProgressScrollCount = 0
+                lastBulkScreenSignature = null
+                val activeRoot = com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance?.getActiveRootNode()
+                val activeElements = com.jarvis.assistant.vision.UiGroundingEngine().scanScreen(activeRoot)
+                isGoogleFlowCreationTask = com.jarvis.assistant.vision.UiGroundingEngine().isGoogleFlowSurface(activeElements) &&
+                    isFlowCreationIntent(autonomousTaskGoal)
+                Log.i("JarvisService", "Started autonomous task loop with goal: '$autonomousTaskGoal'")
+
+                // Procedural Skill Fast-Path: check matching saved skill before full screen exploration
+                if (!fromBatch && userText.isNotEmpty() && name in setOf("open_app", "click_ui_element", "type_text")) {
+                    skillReplayAttemptedForTurn = true
+                    val orchestrator = com.jarvis.assistant.vision.VisualTaskOrchestrator.getInstance()
+                    when (val replay = orchestrator.tryExecuteMatchingSkill(autonomousTaskGoal, expectedPackageForTask(autonomousTaskGoal))) {
+                        is com.jarvis.assistant.automation.skills.SkillReplayRunner.ReplayOutcome.ReplayedSuccessfully -> {
+                            return JSONObject().apply {
+                                put("success", true)
+                                put("verified", true)
+                                put("skill_replayed", true)
+                                put("skill_id", replay.skill.id)
+                                put("executed_steps", replay.executedSteps)
+                                put("message", "Replayed saved skill '${replay.skill.goalDescription}' (${replay.executedSteps} steps). ${replay.lastResult.message}")
+                                if (replay.lastResult.currentStateSummary.isNotBlank()) {
+                                    put("current_screen_elements", replay.lastResult.currentStateSummary)
+                                }
+                            }
+                        }
+                        is com.jarvis.assistant.automation.skills.SkillReplayRunner.ReplayOutcome.FallbackRequired -> {
+                            Log.w("JarvisService", "Saved skill replay failed at step ${replay.failedStepIndex + 1} (${replay.reason}); falling back to normal exploration.")
+                        }
+                        com.jarvis.assistant.automation.skills.SkillReplayRunner.ReplayOutcome.NoMatchingSkill -> Unit
+                    }
+                }
+            } else {
+                autonomousStepCount++
+                Log.i("JarvisService", "Autonomous task advancing to step $autonomousStepCount")
+            }
+        }
+
+        if (name in setOf("click_ui_element", "type_text", "scroll_screen", "press_key")) {
+            val expectedPackage = expectedPackageForTask(autonomousTaskGoal)
+            val activePackage = com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance
+                ?.getActiveRootNode()?.packageName?.toString()?.lowercase(Locale.ROOT).orEmpty()
+            if (expectedPackage != null && !activePackage.contains(expectedPackage)) {
+                Log.w("JarvisService", "Blocked stale cross-app action '$name': task expects '$expectedPackage', foreground is '$activePackage'.")
+                val screenSummary = com.jarvis.assistant.vision.VisualTaskOrchestrator.getInstance().inspectScreen(waitForContent = true)
+                return JSONObject().apply {
+                    put("success", false)
+                    put("verified", false)
+                    put("message", "Action blocked because the foreground app does not match the user's current task. Expected an app matching '$expectedPackage', but the current app is '$activePackage'. Reopen the intended app and inspect it before continuing.")
+                    put("current_screen_elements", screenSummary)
+                }
+            }
+        }
+
+        if (!_isSilentTask.value && name in strictOwnerTools && !strictOwnerOk(name, allowAutonomousBypass = !fromBatch)) {
+            Log.w("JarvisService", "Blocked sensitive tool '$name': strict owner voice gate rejected (dist=$lastOwnerMatchDistance, thr=$lastOwnerMatchThreshold, fromBatch=$fromBatch)")
+            return JSONObject().apply {
+                put("success", false)
+                put("verified", false)
+                put("blocked_by_owner_gate", true)
+                put("message", "This action needs a stronger owner voice check. Nothing was done. Ask the owner to say the request again clearly, close to the phone.")
+            }
+        }
+
+        if (_isSilentTask.value) {
+            silentTaskSteps++
+            silentTaskActions.add(name)
+        }
+
+        Log.i("JarvisService", "Handling native toolCall: $name with args: $args")
+        val result = JSONObject()
+
+        when (name) {
                     "open_app" -> {
                         val appName = args.optString("app_name", "")
                         val appNumber = if (args.has("app_number")) args.optInt("app_number", 1) else null
@@ -3645,6 +3805,26 @@ class JarvisConversationService : Service() {
                             autonomousLoopJob = null
                             result.put("success", engineCompleted)
                             result.put("message", if (engineCompleted) "Task completed and locally verified: $summary" else "Task completion was rejected because local verification did not pass.")
+                            if (engineCompleted) {
+                                val fgPkg = com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance
+                                    ?.getActiveRootNode()?.packageName?.toString()?.lowercase(Locale.ROOT).orEmpty()
+                                val skillOutcome = com.jarvis.assistant.automation.skills.SkillSessionTracker.saveIfNonTrivial(
+                                    store = com.jarvis.assistant.automation.skills.AutomationSkillStore.forContext(applicationContext),
+                                    goalOverride = autonomousTaskGoal,
+                                    packageOverride = fgPkg.ifBlank { expectedPackageForTask(autonomousTaskGoal) }
+                                )
+                                when (skillOutcome) {
+                                    is com.jarvis.assistant.automation.skills.AutomationSkillStore.SaveSkillOutcome.Saved -> {
+                                        result.put("skill_saved", true)
+                                        result.put("saved_skill_id", skillOutcome.skill.id)
+                                    }
+                                    is com.jarvis.assistant.automation.skills.AutomationSkillStore.SaveSkillOutcome.Updated -> {
+                                        result.put("skill_saved", true)
+                                        result.put("saved_skill_id", skillOutcome.skill.id)
+                                    }
+                                    else -> Unit
+                                }
+                            }
                             lastCompletedTaskSummary = summary
                             if (preferences.isSilentExecutionMode) {
                                 result.put("system_directive", "SILENT EXECUTION: Do NOT speak or play audio. Task completed silently.")
@@ -3725,7 +3905,7 @@ class JarvisConversationService : Service() {
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
 
-                    "memory_save", "memory_recall", "memory_forget", "memory_update", "project_update", "person_note",
+                    "memory_save", "memory_recall", "search_past_conversations", "memory_forget", "memory_update", "project_update", "person_note",
                     "profile_get", "memory_stats", "memory_export", "memory_approve", "open_memory_dashboard" -> {
                         val r = com.jarvis.assistant.longmem.LongMemoryTools.handle(name, applicationContext, args)
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
@@ -3888,6 +4068,89 @@ class JarvisConversationService : Service() {
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
 
+                    in com.jarvis.assistant.automation.scheduler.CronJobTools.TOOL_NAMES -> {
+                        val r = com.jarvis.assistant.automation.scheduler.CronJobTools.handle(name, applicationContext, args)
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
+                    "analyze_image" -> {
+                        val r = com.jarvis.assistant.ui.camera.VisionAnalyzeTool.analyze(applicationContext, args)
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
+                    "execute_tool_batch" -> {
+                        val parsed = com.jarvis.assistant.automation.tools.ToolBatchExecutor.parseCallsFromArgs(args)
+                        if (parsed.isFailure) {
+                            result.put("success", false)
+                            result.put("message", parsed.exceptionOrNull()?.message ?: "Invalid batch arguments.")
+                        } else {
+                            val batchReport = com.jarvis.assistant.automation.tools.ToolBatchExecutor.executeBatch(
+                                calls = parsed.getOrThrow(),
+                                strictOwnerTools = strictOwnerTools,
+                                strictOwnerCheck = { innerName -> strictOwnerOk(innerName, allowAutonomousBypass = false) },
+                                callExecutor = { innerCall ->
+                                    executeSingleToolUnlocked(
+                                        callId = innerCall.callId,
+                                        name = innerCall.name,
+                                        args = innerCall.args,
+                                        fromBatch = true,
+                                        app = app
+                                    )
+                                }
+                            )
+                            val reportJson = batchReport.toJson()
+                            reportJson.keys().forEach { k -> result.put(k, reportJson.get(k)) }
+                        }
+                    }
+
+                    "plan_and_execute" -> {
+                        val goal = args.optString("goal", "").ifBlank {
+                            currentTurnUserText.toString().trim()
+                        }
+                        val subTasksJson = args.optJSONArray("subtasks")
+                        val originChannel = if (_isSilentTask.value) "telegram" else "voice"
+                        val wasAutonomousBefore = isAutonomousTaskRunning
+                        val delegatedOutcome = com.jarvis.assistant.automation.agent.SubTaskPlanOrchestrator.execute(
+                            goal = goal,
+                            explicitSubTasks = subTasksJson,
+                            channel = originChannel,
+                            strictOwnerTools = strictOwnerTools,
+                            strictOwnerCheck = { innerName -> strictOwnerOk(innerName, allowAutonomousBypass = false) },
+                            engineScopePrefix = "plan-and-execute",
+                            subTaskExecutor = { subTask ->
+                                com.jarvis.assistant.automation.agent.SubTaskPlanOrchestrator.executeWithAutonomousFallback(
+                                    ctx = applicationContext,
+                                    subTask = subTask,
+                                    strictOwnerTools = strictOwnerTools,
+                                    strictOwnerCheck = { innerName -> strictOwnerOk(innerName, allowAutonomousBypass = false) },
+                                    singleToolRunner = { resolvedTool, resolvedArgs ->
+                                        executeSingleToolUnlocked(
+                                            callId = subTask.id,
+                                            name = resolvedTool,
+                                            args = resolvedArgs,
+                                            fromBatch = true,
+                                            app = app
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                        isAutonomousTaskRunning = wasAutonomousBefore
+                        lastDelegatedPlanOutcome = delegatedOutcome
+                        lastCompletedTaskSummary = delegatedOutcome.finalSummary
+                        if (_isSilentTask.value) {
+                            delegatedOutcome.outcomes
+                                .filter { !it.success }
+                                .forEach { o ->
+                                    silentTaskErrors.add(
+                                        "Step ${o.stepIndex + 1} (${o.toolName.ifBlank { o.goal }}): ${o.error ?: o.summary}"
+                                    )
+                                }
+                        }
+                        val outJson = delegatedOutcome.toJson()
+                        outJson.keys().forEach { k -> result.put(k, outJson.get(k)) }
+                    }
+
                     else -> {
                         Log.w("JarvisService", "Unknown toolCall name: $name")
                         result.put("success", false)
@@ -3897,6 +4160,14 @@ class JarvisConversationService : Service() {
 
                 if (isAutomationTool && name != "task_completed") {
                     val toolSuccess = result.optBoolean("success", true)
+                    val fgPkg = com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance
+                        ?.getActiveRootNode()?.packageName?.toString().orEmpty()
+                    com.jarvis.assistant.automation.skills.SkillSessionTracker.recordToolAction(
+                        toolName = name,
+                        args = args,
+                        foregroundPackage = fgPkg,
+                        succeeded = toolSuccess
+                    )
                     com.jarvis.assistant.automation.agent.AgentTaskEngine.recordVerifiedStep(
                         name,
                         result.optString("message", "Tool action completed"),
@@ -3940,45 +4211,15 @@ class JarvisConversationService : Service() {
                     }
                 }
 
-                            com.jarvis.assistant.util.DebugLog.add(
-                                "tool_result", "$name: ${result.optString("message", "").take(120)}",
-                                ok = result.optBoolean("success", true) && !result.has("error")
-                            )
-                            com.jarvis.assistant.selfimprove.SelfImprove.onTool(applicationContext, name, result.optBoolean("success", true) && !result.has("error"), result.optString("message", ""))
-                            if (name in com.jarvis.assistant.longmem.LongMemory.AUDITED_TOOLS) {
-                                com.jarvis.assistant.longmem.LongMemory.audit(applicationContext, name, result.optBoolean("success", true) && !result.has("error"), result.optString("message", ""))
-                            }
-                            liveWebSocket?.sendToolResponse(callId, name, result)
-                        }
-                    } catch (e: TimeoutCancellationException) {
-                        val secs = timeoutMs / 1000L
-                        Log.e("JarvisService", "Tool call '$name' (callId=$callId) timed out after $secs seconds.")
-                        val timeoutResult = JSONObject().apply {
-                            put("success", false)
-                            put("message", "Tool execution timed out after $secs seconds.")
-                        }
-                        com.jarvis.assistant.util.DebugLog.add("tool_result", "$name: timed out after ${secs}s", ok = false)
-                        liveWebSocket?.sendToolResponse(callId, name, timeoutResult)
-                    } catch (e: CancellationException) {
-                        Log.i("JarvisService", "Tool call '$name' (callId=$callId) was cancelled.")
-                        throw e
-                    } catch (e: Exception) {
-                        Log.e("JarvisService", "Tool call '$name' execution failed: ${e.message}", e)
-                        val errResult = JSONObject().apply {
-                            put("success", false)
-                            put("message", "Error: ${e.message}")
-                        }
-                        com.jarvis.assistant.util.DebugLog.add("tool_result", "$name: ${e.message}", ok = false)
-                        liveWebSocket?.sendToolResponse(callId, name, errResult)
-                    } finally {
-                        isExecutingTool = false
-                    }
-                }
-            } finally {
-                if (thisJob != null) activeToolJobs.remove(thisJob)
-            }
+        com.jarvis.assistant.util.DebugLog.add(
+            "tool_result", "$name: ${result.optString("message", "").take(120)}",
+            ok = result.optBoolean("success", true) && !result.has("error")
+        )
+        com.jarvis.assistant.selfimprove.SelfImprove.onTool(applicationContext, name, result.optBoolean("success", true) && !result.has("error"), result.optString("message", ""))
+        if (name in com.jarvis.assistant.longmem.LongMemory.AUDITED_TOOLS) {
+            com.jarvis.assistant.longmem.LongMemory.audit(applicationContext, name, result.optBoolean("success", true) && !result.has("error"), result.optString("message", ""))
         }
-        activeToolJob = job
+        return result
     }
 
 
@@ -4138,18 +4379,11 @@ class JarvisConversationService : Service() {
     @Volatile private var lastOwnerMatchThreshold = 0f
     @Volatile private var lastOwnerMatchTimestamp = 0L
 
-    private val strictOwnerTools = setOf(
-        "send_sms", "read_sms", "read_call_log", "add_contact", "call_control",
-        "file_manager", "send_file_to_telegram", "permission_center", "unlock_phone", "unlock_app",
-        "vault_list", "open_vault", "shizuku", "grant_shizuku_access", "deny_shizuku_access",
-        "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
-        "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation"
-    )
+    private val strictOwnerTools = STRICT_OWNER_TOOLS
     private val strictVoiceOnlyTools = setOf("unlock_phone", "unlock_app", "vault_list", "open_vault")
 
-    private fun strictOwnerOk(toolName: String): Boolean {
+    private fun strictOwnerOk(toolName: String, allowAutonomousBypass: Boolean = true): Boolean {
         if (!(preferences.isOwnerVoiceEnabled && preferences.hasOwnerVoiceProfile())) return true
-        if (isAutonomousTaskRunning) return true
         val ageMs = System.currentTimeMillis() - lastOwnerMatchTimestamp
         val voiceOnly = toolName in strictVoiceOnlyTools
         val strictLimit = minOf(lastOwnerMatchThreshold, com.jarvis.assistant.audio.OwnerVoiceManager.STRICT_THRESHOLD)
@@ -4164,7 +4398,9 @@ class JarvisConversationService : Service() {
             strictConstant = com.jarvis.assistant.audio.OwnerVoiceManager.STRICT_THRESHOLD,
             ageMs = ageMs,
             unlocked = unlocked,
-            voiceOnly = voiceOnly
+            voiceOnly = voiceOnly,
+            isAutonomousTaskRunning = isAutonomousTaskRunning,
+            allowAutonomousBypass = allowAutonomousBypass
         )
     }
 
@@ -4228,17 +4464,31 @@ class JarvisConversationService : Service() {
     }
 
     private fun processPendingToolCalls(verified: Boolean) {
+        val drained = mutableListOf<PendingToolCall>()
         var pending = pendingToolCalls.poll()
         while (pending != null) {
-            val tc = pending
-            if (verified) {
-                Log.i("JarvisService", "EXECUTING queued tool call '${tc.name}' (callId=${tc.callId}): Owner verified.")
-                handleToolCallExecution(tc.callId, tc.name, tc.args)
-            } else {
+            drained += pending
+            pending = pendingToolCalls.poll()
+        }
+        if (drained.isEmpty()) return
+        if (!verified) {
+            drained.forEach { tc ->
                 Log.w("JarvisService", "REJECTED queued tool call '${tc.name}' (callId=${tc.callId}): Speaker is NOT verified owner.")
                 liveWebSocket?.sendToolResponse(tc.callId, tc.name, JSONObject().put("error", "Access denied: Voice does not match owner."))
             }
-            pending = pendingToolCalls.poll()
+            return
+        }
+        if (drained.size == 1) {
+            val tc = drained.first()
+            Log.i("JarvisService", "EXECUTING queued tool call '${tc.name}' (callId=${tc.callId}): Owner verified.")
+            handleToolCallExecution(tc.callId, tc.name, tc.args)
+        } else {
+            Log.i("JarvisService", "EXECUTING queued multi-tool batch of ${drained.size} calls sequentially: Owner verified.")
+            handleToolCallBatchExecution(
+                drained.map {
+                    com.jarvis.assistant.automation.tools.ToolBatchExecutor.BatchToolCall(it.callId, it.name, it.args)
+                }
+            )
         }
     }
 
@@ -5199,6 +5449,7 @@ class JarvisConversationService : Service() {
         silentTaskSteps = 0
         silentTaskActions.clear()
         silentTaskErrors.clear()
+        lastDelegatedPlanOutcome = null
         silentTaskFinished = false
         SilentTaskPolicy.isSilentTaskActive = true
         _isSilentTask.value = true
@@ -5236,13 +5487,29 @@ class JarvisConversationService : Service() {
         silentTaskWatchdogJob?.cancel()
         silentTaskWatchdogJob = null
         val finishedId = activeSilentTaskId
-        val outcome = com.jarvis.assistant.remote.RemoteTaskOutcome(
-            success = success,
-            steps = silentTaskSteps,
-            whatChanged = silentTaskActions.distinct().joinToString(", ").ifBlank { rawText.take(240) },
-            errors = silentTaskErrors.joinToString("; "),
-            rawText = rawText
-        )
+        val delegated = lastDelegatedPlanOutcome
+        lastDelegatedPlanOutcome = null
+        val outcome = if (delegated != null) {
+            val base = delegated.toRemoteTaskOutcome()
+            val mergedErrors = listOf(base.errors, silentTaskErrors.joinToString("; "))
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString("; ")
+            base.copy(
+                success = success && base.success,
+                steps = maxOf(base.steps, silentTaskSteps),
+                errors = mergedErrors.take(400),
+                rawText = rawText.ifBlank { base.rawText }
+            )
+        } else {
+            com.jarvis.assistant.remote.RemoteTaskOutcome(
+                success = success,
+                steps = silentTaskSteps,
+                whatChanged = silentTaskActions.distinct().joinToString(", ").ifBlank { rawText.take(240) },
+                errors = silentTaskErrors.joinToString("; "),
+                rawText = rawText
+            )
+        }
         val restoreStandby = wasStandbyBeforeSilentTask && !KeepAlive.isUserStopped(this) && !KeepAlive.isSnoozed(this)
         wasStandbyBeforeSilentTask = false
         _isSilentTask.value = false

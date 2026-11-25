@@ -895,6 +895,72 @@ internal object CoreToolDeclarations {
                 })
                 put("required", JSONArray().put("goal"))
             })
+        },
+
+        JSONObject().apply {
+            put("name", "execute_tool_batch")
+            put("description", "Executes an ordered sequence of up to 5 tool calls sequentially in a single turn. Stops immediately on the first failed step and reports the exact failed step index, tool name, and reason. Every tool inside the batch still enforces strict owner voice authorization and sensitive confirmations.")
+            put("parameters", JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", JSONObject().apply {
+                    put("calls", JSONObject().apply {
+                        put("type", "ARRAY")
+                        put("description", "Ordered array of 1 to 5 tool call objects ({name, args}).")
+                        put("items", JSONObject().apply {
+                            put("type", "OBJECT")
+                            put("properties", JSONObject().apply {
+                                put("name", JSONObject().apply {
+                                    put("type", "STRING")
+                                    put("description", "Exact tool function name to invoke.")
+                                })
+                                put("args", JSONObject().apply {
+                                    put("type", "OBJECT")
+                                    put("description", "JSON arguments object for that tool call.")
+                                })
+                            })
+                            put("required", JSONArray().put("name"))
+                        })
+                    })
+                })
+                put("required", JSONArray().put("calls"))
+            })
+        },
+
+        JSONObject().apply {
+            put("name", "plan_and_execute")
+            put("description", "Breaks a multi-goal or multi-app request into an explicit ordered list of discrete, independently executable sub-tasks BEFORE acting, runs each sub-task in sequence via AgentTaskEngine (reusing existing tools/automation), enforces non-bypassable strict owner authorization per sensitive sub-task, continues non-blocked remaining steps on failure, and returns one combined summary without intermediate spam.")
+            put("parameters", JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", JSONObject().apply {
+                    put("goal", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Overall multi-part request from the owner (e.g. 'check unread messages on WhatsApp and Instagram, then turn on Do Not Disturb').")
+                    })
+                    put("subtasks", JSONObject().apply {
+                        put("type", "ARRAY")
+                        put("description", "Optional explicit ordered array of up to 8 discrete sub-tasks ({goal, tool_name?, args?}). When omitted, ARKITAK deterministically decomposes 'goal' into ordered sub-tasks before acting.")
+                        put("items", JSONObject().apply {
+                            put("type", "OBJECT")
+                            put("properties", JSONObject().apply {
+                                put("goal", JSONObject().apply {
+                                    put("type", "STRING")
+                                    put("description", "Single discrete sub-goal executable independently.")
+                                })
+                                put("tool_name", JSONObject().apply {
+                                    put("type", "STRING")
+                                    put("description", "Optional target ARKITAK tool function name for this sub-task.")
+                                })
+                                put("args", JSONObject().apply {
+                                    put("type", "OBJECT")
+                                    put("description", "Optional JSON arguments object for tool_name.")
+                                })
+                            })
+                            put("required", JSONArray().put("goal"))
+                        })
+                    })
+                })
+                put("required", JSONArray().put("goal"))
+            })
         }
     )
 }

@@ -160,7 +160,12 @@ object SdCardMemory {
         // Until an old copy was restored, never touch the copies that survive uninstall (they hold the old memory).
         val ts = all.filter { restoreDone(ctx) || !it.survivesUninstall }
         if (ts.isEmpty()) return null
-        val text = toJson(list)
+        val safeList = list.filterNot {
+            MemorySecretScanner.looksLikeSecret(it.rawText) ||
+                MemorySecretScanner.looksLikeSecret(it.key) ||
+                MemorySecretScanner.looksLikeSecret(it.value)
+        }
+        val text = toJson(safeList)
         var ok = 0
         var last = ""
         for (t in ts) {
@@ -199,9 +204,9 @@ object SdCardMemory {
                 timestamp = o.optLong("timestamp", System.currentTimeMillis())
             )
             if (e.value.contains("Tadipaar", true) || e.rawText.contains("Tadipaar", true)) continue // sample data of the original project
+            if (MemorySecretScanner.looksLikeSecret(e.rawText) || MemorySecretScanner.looksLikeSecret(e.value)) continue
             if (!have.add(e.category + "|" + e.key + "|" + e.value)) continue
-            repo.importMemory(e)
-            n++
+            if (repo.importMemory(e) >= 0L) n++
         }
         Log.i(TAG, "restored $n memories from ${f.path}")
         return n

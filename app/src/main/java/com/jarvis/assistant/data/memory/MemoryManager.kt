@@ -101,6 +101,11 @@ class MemoryManager(
             return "I didn't catch what you'd like me to remember, ${ownerLabel()}."
         }
 
+        if (MemorySecretScanner.looksLikeSecret(clean)) {
+            Log.w(TAG, "Refused to store secret-like content in rememberFact.")
+            return "Security notice: passwords, PINs, API keys, card numbers, and government IDs are never saved to memory, ${ownerLabel()}. Store sensitive credentials in the Vault instead."
+        }
+
         learnPreferencesFromConversation(clean)
 
         val lower = clean.lowercase(Locale.ROOT)
@@ -118,12 +123,15 @@ class MemoryManager(
         }
 
         val key = clean.take(40).trim()
-        repository.saveMemory(
+        val rowId = repository.saveMemory(
             rawText = clean,
             category = category,
             key = key,
             value = clean
         )
+        if (rowId < 0L) {
+            return "Security notice: that looks sensitive and was not saved to memory, ${ownerLabel()}."
+        }
         Log.i(TAG, "Saved long-term memory in category '$category': $clean")
         val response = "Got it, ${ownerLabel()} — I've saved that to memory: $clean."
         chatRepository.addTurn(clean, response)
@@ -220,6 +228,10 @@ class MemoryManager(
             .trim()
 
         if (clean.isBlank() || clean.equals("my favorite song", ignoreCase = true) || clean.equals("favorite song", ignoreCase = true)) return
+        if (MemorySecretScanner.looksLikeSecret(clean)) {
+            Log.w(TAG, "Blocked secret-like query in trackSongPlay.")
+            return
+        }
 
         val currentFav = preferences.recordSongPlay(clean)
         Log.i(TAG, "Tracked song play: '$clean'. Current top favorite: '$currentFav'")
@@ -278,6 +290,10 @@ class MemoryManager(
     fun learnPreferencesFromConversation(userSpeech: String) {
         val clean = userSpeech.trim()
         if (clean.isBlank() || clean.length < 3) return
+        if (MemorySecretScanner.looksLikeSecret(clean)) {
+            Log.w(TAG, "Skipping preference extraction because input looks like a secret.")
+            return
+        }
 
         scope.launch(Dispatchers.IO) {
             try {

@@ -190,13 +190,14 @@ class MemoryActivity : AppCompatActivity() {
                 val category = spinner.selectedItem.toString()
                 if (fact.isNotBlank()) {
                     lifecycleScope.launch {
-                        memoryRepo.saveMemory(
+                        val rowId = memoryRepo.saveMemory(
                             rawText = fact,
                             category = category,
                             key = fact.take(30).trim(),
                             value = fact
                         )
-                        com.jarvis.assistant.ui.popup.HudPopup.toast(this@MemoryActivity, "Memory saved")
+                        val msg = if (rowId >= 0L) "Memory saved" else "Blocked: secrets belong in the Vault"
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(this@MemoryActivity, msg)
                     }
                 }
             }
@@ -228,14 +229,15 @@ class MemoryActivity : AppCompatActivity() {
                 val newFact = editText.text.toString().trim()
                 if (newFact.isNotBlank()) {
                     lifecycleScope.launch {
-                        memoryRepo.updateMemory(
+                        val ok = memoryRepo.updateMemory(
                             memory.copy(
                                 rawText = newFact,
                                 value = newFact,
                                 timestamp = System.currentTimeMillis()
                             )
                         )
-                        com.jarvis.assistant.ui.popup.HudPopup.toast(this@MemoryActivity, "Memory updated")
+                        val msg = if (ok) "Memory updated" else "Blocked: secrets belong in the Vault"
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(this@MemoryActivity, msg)
                     }
                 }
             }

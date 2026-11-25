@@ -385,6 +385,21 @@ object TelegramAgent {
         ) {
             return true
         }
+        val looksLikeBackgroundTool = norm.contains("schedule_task") ||
+            norm.contains("list_scheduled_tasks") ||
+            norm.contains("pause_scheduled_task") ||
+            norm.contains("resume_scheduled_task") ||
+            norm.contains("cancel_scheduled_task") ||
+            norm.contains("scheduled task") ||
+            norm.contains("cron") ||
+            norm.contains("search_past_conversations") ||
+            norm.contains("search past") ||
+            norm.contains("past conversation") ||
+            norm.contains("analyze_image") ||
+            ((norm.contains("last_photo") || norm.contains("attached")) && norm.contains("image"))
+        if (looksLikeBackgroundTool) {
+            return true
+        }
         return false
     }
 
