@@ -73,10 +73,16 @@ class ScheduledTaskInstrumentedTest {
         val wm = WorkManager.getInstance(context)
         assertEquals(WorkInfo.State.ENQUEUED, wm.getWorkInfoById(workId).get().state)
 
-        // Trigger the initial delay on real Android WorkManager engine inside emulator
+        // Trigger the initial delay on real Android WorkManager engine inside emulator.
+        // ScheduledTaskWorker is a CoroutineWorker (runs doWork() on Dispatchers.Default), so await terminal state.
         testDriver!!.setInitialDelayMet(workId)
 
-        val finishedInfo = wm.getWorkInfoById(workId).get()
+        var finishedInfo = wm.getWorkInfoById(workId).get()
+        val finishDeadlineMs = System.currentTimeMillis() + 10_000L
+        while (!finishedInfo.state.isFinished && System.currentTimeMillis() < finishDeadlineMs) {
+            kotlinx.coroutines.delay(50L)
+            finishedInfo = wm.getWorkInfoById(workId).get()
+        }
         assertEquals(WorkInfo.State.SUCCEEDED, finishedInfo.state)
 
         val afterRun = db.scheduledTaskDao().getById(created.id)
@@ -97,7 +103,13 @@ class ScheduledTaskInstrumentedTest {
 
         val cancelled = ScheduledTaskManager.cancelTask(context, created.id).getOrThrow()
         assertEquals(ScheduledTaskEntity.STATUS_CANCELLED, cancelled.status)
-        assertEquals(WorkInfo.State.CANCELLED, wm.getWorkInfoById(resumedWorkId).get().state)
+        var cancelledInfo = wm.getWorkInfoById(resumedWorkId).get()
+        val cancelDeadlineMs = System.currentTimeMillis() + 5_000L
+        while (!cancelledInfo.state.isFinished && System.currentTimeMillis() < cancelDeadlineMs) {
+            kotlinx.coroutines.delay(50L)
+            cancelledInfo = wm.getWorkInfoById(resumedWorkId).get()
+        }
+        assertEquals(WorkInfo.State.CANCELLED, cancelledInfo.state)
     }
 
     @Test
