@@ -1,12 +1,19 @@
 package com.jarvis.assistant.automation.browser
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Intent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import com.jarvis.assistant.automation.tools.ArkitakToolCatalog
 import com.jarvis.assistant.terminal.LocalHttpServer
+import com.jarvis.assistant.vision.UiGroundingEngine
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -24,12 +31,26 @@ import java.net.URL
 class BrowserAutomationInstrumentedTest {
 
     private lateinit var context: Context
+    private lateinit var uiDevice: UiDevice
     private lateinit var webRoot: File
     private var serverPort: Int = -1
 
     @Before
     fun setUp() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
         context = ApplicationProvider.getApplicationContext()
+        uiDevice = UiDevice.getInstance(instrumentation)
+        // Ensure interactive windows are exposed through UiAutomation on API 34+
+        runCatching {
+            val uiAuto = instrumentation.uiAutomation
+            val info = uiAuto.serviceInfo
+            if (info != null &&
+                (info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) == 0
+            ) {
+                info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                uiAuto.serviceInfo = info
+            }
+        }
         webRoot = File(context.cacheDir, "arkitak_browser_test_root").apply {
             deleteRecursively()
             mkdirs()
@@ -44,10 +65,41 @@ class BrowserAutomationInstrumentedTest {
 
     @After
     fun tearDown() {
+        runCatching { uiDevice.pressHome() }
         if (serverPort > 0) {
             LocalHttpServer.stop(serverPort)
         }
         webRoot.deleteRecursively()
+    }
+
+    private fun findBrowserRoot(expectedPackage: String): AccessibilityNodeInfo? {
+        val uiAuto = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val windows = runCatching { uiAuto.windows }.getOrDefault(emptyList())
+        val appWindowRoot = windows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.isActive }
+            .firstNotNullOfOrNull { window ->
+                val root = runCatching { window.root }.getOrNull()
+                if (root?.packageName?.toString() == expectedPackage) root else null
+            }
+        if (appWindowRoot != null) return appWindowRoot
+
+        val activeRoot = runCatching { uiAuto.rootInActiveWindow }.getOrNull()
+        if (activeRoot?.packageName?.toString() == expectedPackage) return activeRoot
+
+        return null
+    }
+
+    private fun describeVisibleWindows(): String {
+        val uiAuto = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val windows = runCatching { uiAuto.windows }.getOrDefault(emptyList())
+        val activePkg = runCatching { uiAuto.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        val devicePkg = runCatching { uiDevice.currentPackageName }.getOrNull()
+        val windowList = windows.joinToString("; ") { w ->
+            val pkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
+            "type=${w.type},active=${w.isActive},pkg=$pkg"
+        }
+        return "devicePkg=$devicePkg, activeRootPkg=$activePkg, windows=[$windowList]"
     }
 
     @Test
@@ -104,24 +156,73 @@ class BrowserAutomationInstrumentedTest {
         // Direct CDP is NEVER faked on stock Android
         assertFalse(result.cdpSupported)
 
-        if (resolution.packageName != null) {
-            assertTrue("Expected localUrl to launch in ${resolution.packageName}", result.launched)
+        val browserPkg = resolution.packageName
+        if (browserPkg != null) {
+            assertTrue("Expected localUrl to launch in $browserPkg", result.launched)
             assertTrue(result.success)
             assertEquals(localUrl, result.normalizedUrl)
             assertEquals(1, launchedIntents.size)
             assertEquals(Intent.ACTION_VIEW, launchedIntents.single().action)
             assertEquals(localUrl, launchedIntents.single().dataString)
 
-            // Inspect emulator foreground via UiAutomation to prove the browser intent took effect without crashing
-            val uiAuto = InstrumentationRegistry.getInstrumentation().uiAutomation
-            var uiAutoRoot = uiAuto.rootInActiveWindow
-            var attempts = 0
-            while (uiAutoRoot == null && attempts < 10) {
-                Thread.sleep(200L)
-                uiAutoRoot = uiAuto.rootInActiveWindow
-                attempts++
+            // Wait up to 15s for cold-start browser / WebView window to settle on CI emulator
+            uiDevice.wait(Until.hasObject(By.pkg(browserPkg)), 10_000L)
+            var browserRoot = findBrowserRoot(browserPkg)
+            val deadlineMs = System.currentTimeMillis() + 5_000L
+            while (browserRoot == null && System.currentTimeMillis() < deadlineMs) {
+                Thread.sleep(250L)
+                browserRoot = findBrowserRoot(browserPkg)
             }
-            assertNotNull("Expected valid UI window after launching browser", uiAutoRoot)
+
+            val foregroundMatched = uiDevice.currentPackageName == browserPkg
+            assertTrue(
+                "Expected browser window for $browserPkg after launching ($localUrl), state=${describeVisibleWindows()}",
+                browserRoot != null || foregroundMatched
+            )
+
+            // When UiAutomation exposes the live browser tree, exercise the real grounding & extraction pipeline
+            if (browserRoot != null) {
+                val grounding = UiGroundingEngine()
+                // Give Chromium WebView a brief window to populate rendered text/form nodes if available
+                var elements = emptyList<com.jarvis.assistant.vision.UiElementInfo>()
+                val contentDeadlineMs = System.currentTimeMillis() + 3_000L
+                while (System.currentTimeMillis() < contentDeadlineMs) {
+                    val freshRoot = findBrowserRoot(browserPkg) ?: browserRoot
+                    UiGroundingEngine.invalidateScanCache()
+                    elements = grounding.scanScreen(freshRoot)
+                    val hasPageText = elements.any { el ->
+                        val label = el.primaryLabel
+                        label.contains("ARKITAK", ignoreCase = true) ||
+                            label.contains("Save Note", ignoreCase = true) ||
+                            label.contains("Operator Note", ignoreCase = true)
+                    }
+                    if (hasPageText) break
+                    Thread.sleep(250L)
+                }
+
+                val activeRoot = findBrowserRoot(browserPkg) ?: browserRoot
+                assertTrue(
+                    "Expected at least one accessible UI node inside $browserPkg",
+                    elements.isNotEmpty()
+                )
+
+                val extracted = BrowserAutomationEngine.browseAndExtract(
+                    context = context,
+                    rawUrl = localUrl,
+                    goal = "Extract summary paragraph and check Operator Note form",
+                    launcher = { true },
+                    accessibilityRootProvider = { findBrowserRoot(browserPkg) ?: activeRoot },
+                    uiWaiter = { _ ->
+                        val rootNow = findBrowserRoot(browserPkg) ?: activeRoot
+                        UiGroundingEngine.invalidateScanCache()
+                        rootNow to grounding.scanScreen(rootNow)
+                    }
+                )
+                assertFalse(extracted.cdpSupported)
+                assertTrue(extracted.accessibilityAvailable)
+                assertNotNull(extracted.snapshot)
+                assertEquals(browserPkg, extracted.snapshot?.foregroundPackage)
+            }
         } else {
             // Minimal AOSP emulator without any browser still reports honestly instead of faking
             assertFalse(result.launched)
