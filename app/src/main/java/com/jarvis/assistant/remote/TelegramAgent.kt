@@ -396,6 +396,8 @@ object TelegramAgent {
             norm.contains("search past") ||
             norm.contains("past conversation") ||
             norm.contains("analyze_image") ||
+            norm.contains("run_remote_command") ||
+            Regex("\\b(?:ssh|remote\\s+(?:server|host|command))\\b").containsMatchIn(norm) ||
             ((norm.contains("last_photo") || norm.contains("attached")) && norm.contains("image"))
         if (looksLikeBackgroundTool) {
             return true

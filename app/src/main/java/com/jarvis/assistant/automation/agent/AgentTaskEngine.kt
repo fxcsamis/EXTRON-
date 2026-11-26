@@ -236,7 +236,7 @@ object AgentTaskEngine {
         }
         SerializedActionExecutor.cancelAllPendingActions()
         publish(context)
-        Log.i(TAG, "Task ${context.taskId} cancellation requested")
+        runCatching { Log.i(TAG, "Task ${context.taskId} cancellation requested") }
     }
 
     @Synchronized

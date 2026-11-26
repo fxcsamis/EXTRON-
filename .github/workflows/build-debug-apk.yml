@@ -26,7 +26,7 @@ jobs:
       # Runs JVM + Robolectric unit tests via system `gradle` (repo intentionally omits `./gradlew`).
       # Any unit test failure MUST fail this job.
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --stacktrace
+        run: timeout -k 30s 15m gradle :app:testDebugUnitTest --stacktrace
       # Pre-existing legacy lint errors exist outside the admin/panic modules; report cleanly without crashing CI.
       - name: Run Android Lint (report)
         run: |

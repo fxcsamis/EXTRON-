@@ -193,6 +193,13 @@ class SettingsFragment : Fragment() {
             focusState.isActive -> "Focus Active (${focusState.mode}) • Strike $strikeLvl/4"
             else -> "24/7 sleep, routine, 3 PM English tutor • Strike $strikeLvl/4"
         }
+
+        val sshCount = com.jarvis.assistant.terminal.ssh.SshHostStore.getInstance(ctx).listHosts().size
+        binding.tvRemoteSshStatus.text = if (sshCount == 0) {
+            "No remote servers added • Encrypted keys & host pinning"
+        } else {
+            "$sshCount encrypted SSH host(s) configured • Tap to manage"
+        }
     }
 
     private fun setupClickListeners() {
@@ -260,6 +267,12 @@ class SettingsFragment : Fragment() {
 
         binding.rowTerminal.setOnClickListener {
             startActivity(Intent(requireContext(), com.jarvis.assistant.terminal.TerminalActivity::class.java))
+        }
+
+        binding.rowRemoteSshHosts.setOnClickListener {
+            com.jarvis.assistant.terminal.ssh.SshHostsUi.showManagerDialog(requireContext()) {
+                if (_binding != null) loadUserData()
+            }
         }
 
         // Section 3: Appearance & Security

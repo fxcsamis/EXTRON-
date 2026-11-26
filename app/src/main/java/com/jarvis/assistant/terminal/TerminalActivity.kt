@@ -362,6 +362,7 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     private fun showSetup() {
+        val sshCount = com.jarvis.assistant.terminal.ssh.SshHostStore.getInstance(this).listHosts().size
         val items = arrayOf(
             "1. Allow ARKITAK to run commands in Termux",
             "2. Open Termux (the one-time command is copied)",
@@ -372,6 +373,7 @@ class TerminalActivity : AppCompatActivity() {
             "7. Install Claude Code",
             "8. Screen lock permission (Device Admin: ${TerminalSetup.deviceAdminStatus(this)})",
             "9. Read unseen messages (Notification access: ${TerminalSetup.notificationAccessStatus(this)})",
+            "10. Remote SSH hosts ($sshCount configured)",
             "Show status"
         )
         AlertDialog.Builder(this)
@@ -395,6 +397,7 @@ class TerminalActivity : AppCompatActivity() {
                     6 -> submit("setup claude")
                     7 -> TerminalSetup.requestDeviceAdmin(this)
                     8 -> TerminalSetup.openNotificationAccessSettings(this)
+                    9 -> com.jarvis.assistant.terminal.ssh.SshHostsUi.showManagerDialog(this)
                     else -> submit("status")
                 }
             }

@@ -24,8 +24,26 @@ object SerializedActionExecutor {
     val isBusy: Boolean
         get() = mutex.isLocked
 
+    private fun safeLogD(msg: String) {
+        try { Log.d(TAG, msg) } catch (_: Throwable) {}
+    }
+
+    private fun safeLogI(msg: String) {
+        try { Log.i(TAG, msg) } catch (_: Throwable) {}
+    }
+
+    private fun safeLogW(msg: String) {
+        try { Log.w(TAG, msg) } catch (_: Throwable) {}
+    }
+
+    private fun safeLogE(msg: String, tr: Throwable? = null) {
+        try {
+            if (tr != null) Log.e(TAG, msg, tr) else Log.e(TAG, msg)
+        } catch (_: Throwable) {}
+    }
+
     fun cancelAllPendingActions() {
-        Log.w(TAG, "Cancelling all active/pending UI actions")
+        safeLogW("Cancelling all active/pending UI actions")
         isCancelled.set(true)
         taskGeneration.incrementAndGet()
     }
@@ -52,20 +70,20 @@ object SerializedActionExecutor {
         val submittedGeneration = expectedGeneration ?: taskGeneration.get()
         return withContext(Dispatchers.IO) {
         if (isCancelled.get() || submittedGeneration != taskGeneration.get()) {
-            Log.w(TAG, "Action '$actionName' rejected: Task is cancelled")
+            safeLogW("Action '$actionName' rejected: Task is cancelled")
             return@withContext null
         }
 
         val startTime = System.currentTimeMillis()
-        Log.d(TAG, "Requesting lock for UI action: '$actionName'")
+        safeLogD("Requesting lock for UI action: '$actionName'")
 
         mutex.withLock {
             if (isCancelled.get() || submittedGeneration != taskGeneration.get()) {
-                Log.w(TAG, "Action '$actionName' aborted after lock acquisition: Task is cancelled")
+                safeLogW("Action '$actionName' aborted after lock acquisition: Task is cancelled")
                 return@withLock null
             }
 
-            Log.i(TAG, ">>> STARTING SERIALIZED ACTION: '$actionName'")
+            safeLogI(">>> STARTING SERIALIZED ACTION: '$actionName'")
             try {
                 val result = withTimeoutOrNull(timeoutMs) {
                     block()
@@ -73,16 +91,16 @@ object SerializedActionExecutor {
 
                 val elapsed = System.currentTimeMillis() - startTime
                 if (result == null) {
-                    Log.e(TAG, "!!! ACTION TIMED OUT after ${elapsed}ms: '$actionName'")
+                    safeLogE("!!! ACTION TIMED OUT after ${elapsed}ms: '$actionName'")
                 } else {
-                    Log.i(TAG, "<<< COMPLETED ACTION '$actionName' in ${elapsed}ms")
+                    safeLogI("<<< COMPLETED ACTION '$actionName' in ${elapsed}ms")
                 }
                 return@withLock result
             } catch (e: CancellationException) {
-                Log.w(TAG, "Action '$actionName' was cancelled: ${e.message}")
+                safeLogW("Action '$actionName' was cancelled: ${e.message}")
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Exception during action '$actionName': ${e.message}", e)
+                safeLogE("Exception during action '$actionName': ${e.message}", e)
                 return@withLock null
             }
         }

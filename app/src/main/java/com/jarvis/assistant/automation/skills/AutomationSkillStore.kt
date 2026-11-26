@@ -67,7 +67,7 @@ class AutomationSkillStore(private val storageFile: File) {
 
         val secretReasons = inspectSkillForSecrets(cleanGoal, actions)
         if (secretReasons.isNotEmpty()) {
-            Log.w(TAG, "Refused saving procedural skill containing sensitive data: $secretReasons")
+            runCatching { Log.w(TAG, "Refused saving procedural skill containing sensitive data: $secretReasons") }
             return SaveSkillOutcome.RejectedSecret(secretReasons)
         }
 
@@ -212,7 +212,7 @@ class AutomationSkillStore(private val storageFile: File) {
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed reading automation skills: ${e.message}")
+            runCatching { Log.w(TAG, "Failed reading automation skills: ${e.message}") }
             emptyList()
         }
     }
@@ -228,7 +228,7 @@ class AutomationSkillStore(private val storageFile: File) {
                 tmp.delete()
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed saving automation skills: ${e.message}", e)
+            runCatching { Log.e(TAG, "Failed saving automation skills: ${e.message}", e) }
         }
     }
 

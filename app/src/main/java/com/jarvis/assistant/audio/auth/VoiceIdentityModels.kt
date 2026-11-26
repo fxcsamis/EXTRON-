@@ -76,7 +76,7 @@ object VoicePermissionPolicy {
         "shizuku", "grant_shizuku_access", "deny_shizuku_access",
         "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
         "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media",
-        "shizuku_automation" -> VoicePermission.SYSTEM_ADMIN
+        "shizuku_automation", "run_remote_command" -> VoicePermission.SYSTEM_ADMIN
         else -> VoicePermission.BASIC_TOOLS
     }
 
@@ -102,7 +102,8 @@ object VoicePermissionPolicy {
         "shizuku_hardware_battery",
         "shizuku_storage_network",
         "shizuku_diagnostics_ui_media",
-        "shizuku_automation"
+        "shizuku_automation",
+        "run_remote_command"
     )
 
     fun requiresChallengeResponse(toolName: String): Boolean =

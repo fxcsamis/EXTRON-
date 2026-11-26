@@ -65,6 +65,7 @@ object LockStateTaskPolicy {
         "toggle_bluetooth",
         "tool_registry",
         "plan_autonomous_task",
+        "execute_tool_batch",
         "plan_and_execute",
         "life_activity_monitor",
         "routine_scheduler",
@@ -76,7 +77,8 @@ object LockStateTaskPolicy {
         "resume_scheduled_task",
         "cancel_scheduled_task",
         "search_past_conversations",
-        "analyze_image"
+        "analyze_image",
+        "run_remote_command"
     )
 
     val UNLOCK_REQUIRED_TOOLS: Set<String> = setOf(
@@ -87,6 +89,7 @@ object LockStateTaskPolicy {
         "send_messenger_message",
         "open_app",
         "open_website",
+        "browse_and_extract",
         "search_in_chrome",
         "search_and_play_youtube",
         "play_music",

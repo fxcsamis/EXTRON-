@@ -961,6 +961,52 @@ internal object CoreToolDeclarations {
                 })
                 put("required", JSONArray().put("goal"))
             })
+        },
+
+        JSONObject().apply {
+            put("name", "browse_and_extract")
+            put("description", "Opens a validated http/https URL in Chrome using ARKITAK's Accessibility automation engine (not CDP, which is unavailable on stock non-rooted Android), replays any saved site Skill if available, and extracts readable page text, buttons/links, and form inputs for further reading or form interaction.")
+            put("parameters", JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", JSONObject().apply {
+                    put("url", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Target http:// or https:// website URL or domain name to browse.")
+                    })
+                    put("goal", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "What information to extract or what form action to complete on that page.")
+                    })
+                })
+                put("required", JSONArray().put("url"))
+            })
+        },
+
+        JSONObject().apply {
+            put("name", "run_remote_command")
+            put("description", "Executes a shell command over SSH on a user-configured remote server alias (stored encrypted in Settings -> Remote SSH Hosts). Protected by CommandRisk parity plus stricter remote SSH safety rules and strict owner voice authorization. Always set confirmed=true ONLY after the owner explicitly confirms a flagged risky command.")
+            put("parameters", JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", JSONObject().apply {
+                    put("host_alias", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Alias of the saved SSH host profile (e.g. \"homelab\"). Pass \"list\" only via Settings UI; here give the saved host alias.")
+                    })
+                    put("command", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Shell command to run on the remote SSH host.")
+                    })
+                    put("confirmed", JSONObject().apply {
+                        put("type", "BOOLEAN")
+                        put("description", "True only if the owner explicitly approved a flagged risky remote command.")
+                    })
+                    put("timeout_seconds", JSONObject().apply {
+                        put("type", "INTEGER")
+                        put("description", "Optional execution timeout in seconds (5-120, default 30).")
+                    })
+                })
+                put("required", JSONArray().put("host_alias").put("command"))
+            })
         }
     )
 }

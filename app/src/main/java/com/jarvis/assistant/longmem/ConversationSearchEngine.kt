@@ -36,7 +36,7 @@ object ConversationSearchEngine {
 
     private val NON_WORD = Regex("""[^\p{L}\p{M}\p{N}]+""")
     private val ISO_DAY = Regex("""^\d{4}-\d{2}-\d{2}$""")
-    private val RELATIVE_DAYS = Regex("""^(?:last[_\s-]*)?(\d+)\s*(d|day|days|w|week|weeks)$""", RegexOption.IGNORE_CASE)
+    private val RELATIVE_DAYS = Regex("""^(?:last[_\s-]*)?(\d+)[_\s-]*(d|day|days|w|week|weeks)$""", RegexOption.IGNORE_CASE)
 
     fun tokenize(text: String): List<String> = text
         .lowercase(Locale.ROOT)

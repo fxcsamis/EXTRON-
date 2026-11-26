@@ -191,8 +191,8 @@ object ArkitakToolCatalog {
             n in setOf("click_ui_element", "type_text", "scroll_screen", "press_key", "inspect_screen", "look_at_screen", "screen_monitor", "task_completed") -> "ui_automation"
             n in setOf("open_app", "close_app", "open_telegram_chat", "open_facebook_story", "check_messenger_unread") -> "app_navigation"
             n in setOf("unlock_phone", "unlock_app", "lock_screen", "wake_screen", "vault_list", "open_vault", "panic_mode", "voice_auth_status") -> "security_lock"
-            n in setOf("open_website", "search_in_chrome", "builtin_chrome_search", "public_api", "download_file") -> "web_research"
-            n.contains("terminal") || n == "ask_claude_code" || n == "open_terminal" -> "terminal_dev"
+            n in setOf("open_website", "search_in_chrome", "builtin_chrome_search", "browse_and_extract", "public_api", "download_file") -> "web_research"
+            n.contains("terminal") || n == "ask_claude_code" || n == "open_terminal" || n == "run_remote_command" -> "terminal_dev"
             n in setOf("send_whatsapp_message", "whatsapp_call", "call_contact", "send_sms", "read_sms", "read_call_log", "read_unread_messages", "contact_lookup", "add_contact", "call_control", "call_assistant", "chat_proxy", "telegram_remote") -> "communication"
             n in setOf("search_and_play_youtube", "search_youtube", "youtube_accessibility_action", "media_playback_control", "play_music", "set_music_app", "nickname_finder") -> "media"
             n in setOf("memory_save", "memory_recall", "search_past_conversations", "memory_forget", "memory_update", "project_update", "person_note", "profile_get", "memory_stats", "memory_export", "memory_approve", "open_memory_dashboard", "remember_fact", "forget_fact", "save_learned_task", "forget_learned_task", "start_learning_mode", "stop_learning_mode", "memory_storage", "feedback_note", "self_review", "improvement_lessons", "self_improve_settings") -> "memory_knowledge"
@@ -233,7 +233,7 @@ object ArkitakToolCatalog {
         val n = name.lowercase(Locale.ROOT)
         val d = description.lowercase(Locale.ROOT)
         val perms = LinkedHashSet<String>()
-        if (n in setOf("click_ui_element", "type_text", "scroll_screen", "press_key", "inspect_screen", "open_facebook_story", "check_messenger_unread", "youtube_accessibility_action", "start_learning_mode")) {
+        if (n in setOf("click_ui_element", "type_text", "scroll_screen", "press_key", "inspect_screen", "browse_and_extract", "open_facebook_story", "check_messenger_unread", "youtube_accessibility_action", "start_learning_mode")) {
             perms += "BIND_ACCESSIBILITY_SERVICE"
         }
         if (n.startsWith("shizuku") || n in setOf("grant_shizuku_access", "deny_shizuku_access")) {
@@ -263,12 +263,13 @@ object ArkitakToolCatalog {
         val needsShizuku = n.startsWith("shizuku_") || n in setOf("shizuku", "grant_shizuku_access", "deny_shizuku_access")
         val needsA11y = n in setOf(
             "click_ui_element", "type_text", "scroll_screen", "press_key", "inspect_screen",
-            "open_facebook_story", "check_messenger_unread", "youtube_accessibility_action", "unlock_phone", "unlock_app"
+            "browse_and_extract", "open_facebook_story", "check_messenger_unread",
+            "youtube_accessibility_action", "unlock_phone", "unlock_app"
         )
         val needsNetwork = n in setOf(
-            "open_website", "search_in_chrome", "builtin_chrome_search", "search_and_play_youtube",
-            "search_youtube", "public_api", "download_file", "telegram_remote", "ask_claude_code",
-            "analyze_image"
+            "open_website", "search_in_chrome", "builtin_chrome_search", "browse_and_extract",
+            "search_and_play_youtube", "search_youtube", "public_api", "download_file",
+            "telegram_remote", "ask_claude_code", "analyze_image", "run_remote_command"
         ) || (d.contains("online") && d.contains("web"))
         val needsVaultPin = n in setOf("unlock_phone", "unlock_app")
         val fallback = when (n) {
@@ -306,7 +307,7 @@ object ArkitakToolCatalog {
         val d = description.lowercase(Locale.ROOT)
         val hasConfirmParam = params.any { it.name == "confirmed" || it.name == "confirm" }
         return when {
-            hasConfirmParam || n in setOf("panic_mode", "send_sms", "terminal_run", "terminal_task", "shizuku", "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit") ||
+            hasConfirmParam || n in setOf("panic_mode", "send_sms", "terminal_run", "terminal_task", "run_remote_command", "shizuku", "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit") ||
                 d.contains("confirmed=true") || d.contains("irreversible") -> ToolRiskLevel.HIGH_CONFIRMATION
             n in setOf("unlock_phone", "unlock_app", "grant_shizuku_access", "deny_shizuku_access", "call_contact", "whatsapp_call", "control_device_setting", "power_settings") -> ToolRiskLevel.MEDIUM
             else -> ToolRiskLevel.LOW

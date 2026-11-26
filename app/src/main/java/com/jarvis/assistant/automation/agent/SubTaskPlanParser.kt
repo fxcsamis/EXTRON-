@@ -18,7 +18,8 @@ object SubTaskPlanParser {
         "file_manager", "send_file_to_telegram", "permission_center", "unlock_phone", "unlock_app",
         "vault_list", "open_vault", "shizuku", "grant_shizuku_access", "deny_shizuku_access",
         "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
-        "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation"
+        "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media",
+        "shizuku_automation", "run_remote_command"
     )
 
     private val ACTION_VERB_LEAD = Regex(

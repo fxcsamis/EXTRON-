@@ -135,6 +135,8 @@ dependencies {
     // Self-hosted Device Owner QR provisioning HTTP server & QR generator
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("com.google.zxing:core:3.5.3")
+    // Pure-Java SSH2 client for remote terminal execution (Hermes ssh.py reimplementation)
+    implementation("com.github.mwiede:jsch:0.2.26")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
@@ -142,6 +144,8 @@ dependencies {
     testImplementation("androidx.test:core-ktx:1.6.1")
     testImplementation("org.conscrypt:conscrypt-openjdk-uber:2.5.2")
     testImplementation("androidx.work:work-testing:2.9.1")
+    testImplementation("org.apache.sshd:sshd-core:2.14.0")
+    testImplementation("org.slf4j:slf4j-simple:2.0.16")
     robolectricSdk("org.robolectric:android-all-instrumented:14-robolectric-10818077-i6")
 
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

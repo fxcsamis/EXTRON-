@@ -393,7 +393,8 @@ class JarvisConversationService : Service() {
             "file_manager", "send_file_to_telegram", "permission_center", "unlock_phone", "unlock_app",
             "vault_list", "open_vault", "shizuku", "grant_shizuku_access", "deny_shizuku_access",
             "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
-            "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation"
+            "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media",
+            "shizuku_automation", "run_remote_command"
         )
 
         internal fun strictOwnerAllowed(
@@ -552,7 +553,7 @@ class JarvisConversationService : Service() {
     }
 
     private fun phaseForTool(name: String): com.jarvis.assistant.remote.TelegramBridge.ThinkingPhase = when (name) {
-        "public_api", "search_in_chrome", "open_website", "builtin_chrome_search" ->
+        "public_api", "search_in_chrome", "open_website", "builtin_chrome_search", "browse_and_extract" ->
             com.jarvis.assistant.remote.TelegramBridge.ThinkingPhase.SEARCHING
         "memory_recall", "memory_stats", "profile_get", "inspect_screen", "look_at_screen",
         "file_manager", "send_file_to_telegram", "read_sms", "read_call_log",
@@ -564,7 +565,8 @@ class JarvisConversationService : Service() {
     private fun detailForTool(name: String, args: JSONObject): String? = when (name) {
         "send_file_to_telegram" -> args.optString("query").ifBlank { args.optString("path") }.take(32).ifBlank { null }
         "public_api" -> args.optString("recipe").ifBlank { args.optString("query") }.take(32).ifBlank { null }
-        "search_in_chrome", "open_website" -> args.optString("query").ifBlank { args.optString("url") }.take(32).ifBlank { null }
+        "search_in_chrome", "open_website", "browse_and_extract" -> args.optString("query").ifBlank { args.optString("url") }.take(32).ifBlank { null }
+        "run_remote_command" -> listOf(args.optString("host_alias"), args.optString("command")).filter { it.isNotBlank() }.joinToString(": ").take(32).ifBlank { null }
         "open_app" -> args.optString("app_name").take(24).ifBlank { null }
         else -> null
     }
@@ -1949,7 +1951,7 @@ class JarvisConversationService : Service() {
                             // Security invariant: active training NEVER unlocks protected/device tools for bystanders.
                             if (trainingOn && name != "voice_auth_status" &&
                                 (name in com.jarvis.assistant.audio.auth.VoicePermissionPolicy.SENSITIVE_TOOLS ||
-                                    name in setOf("open_app", "open_website", "search_in_chrome", "click_ui_element", "type_text", "scroll_screen", "press_key", "execute_tool_batch", "plan_and_execute"))
+                                    name in setOf("open_app", "open_website", "browse_and_extract", "search_in_chrome", "click_ui_element", "type_text", "scroll_screen", "press_key", "execute_tool_batch", "plan_and_execute"))
                             ) {
                                 liveWebSocket?.sendToolResponse(
                                     callId,
@@ -2557,7 +2559,7 @@ class JarvisConversationService : Service() {
         val trainingOn = com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingActive(applicationContext)
         if (trainingOn && name != "voice_auth_status" &&
             (name in com.jarvis.assistant.audio.auth.VoicePermissionPolicy.SENSITIVE_TOOLS ||
-                name in setOf("open_app", "open_website", "search_in_chrome", "click_ui_element", "type_text", "scroll_screen", "press_key", "execute_tool_batch", "plan_and_execute"))
+                name in setOf("open_app", "open_website", "browse_and_extract", "search_in_chrome", "click_ui_element", "type_text", "scroll_screen", "press_key", "execute_tool_batch", "plan_and_execute"))
         ) {
             return JSONObject()
                 .put("success", false)
@@ -2671,7 +2673,7 @@ class JarvisConversationService : Service() {
         }
 
         val isAutomationTool = name in setOf(
-            "open_app", "open_website", "search_in_chrome",
+            "open_app", "open_website", "browse_and_extract", "search_in_chrome",
             "click_ui_element", "type_text", "scroll_screen", "press_key"
         )
         if (isAutomationTool && autonomousHardStop) {
@@ -4148,6 +4150,40 @@ class JarvisConversationService : Service() {
                                 }
                         }
                         val outJson = delegatedOutcome.toJson()
+                        outJson.keys().forEach { k -> result.put(k, outJson.get(k)) }
+                    }
+
+                    "browse_and_extract" -> {
+                        val url = args.optString("url", "").trim()
+                        val goal = args.optString("goal", "").trim()
+                        val browseOutcome = com.jarvis.assistant.automation.browser.BrowserAutomationEngine.browseAndExtract(
+                            context = applicationContext,
+                            rawUrl = url,
+                            goal = goal,
+                            orchestrator = com.jarvis.assistant.vision.VisualTaskOrchestrator.getInstance(),
+                            launcher = { intent ->
+                                executeSerializedTaskMutation("browse-launch") {
+                                    com.jarvis.assistant.util.ActivityLauncherHelper.startActivitySafely(applicationContext, intent)
+                                }
+                            }
+                        )
+                        val outJson = browseOutcome.toJson()
+                        outJson.keys().forEach { k -> result.put(k, outJson.get(k)) }
+                    }
+
+                    "run_remote_command" -> {
+                        val hostAlias = args.optString("host_alias", "").trim()
+                        val command = args.optString("command", "")
+                        val confirmed = args.optBoolean("confirmed", false)
+                        val timeoutSec = args.optInt("timeout_seconds", 30).coerceIn(5, 120)
+                        val sshOutcome = com.jarvis.assistant.terminal.ssh.SshCommandRunner.runOnStoredHost(
+                            context = applicationContext,
+                            hostAlias = hostAlias,
+                            command = command,
+                            confirmed = confirmed,
+                            timeoutSeconds = timeoutSec
+                        )
+                        val outJson = sshOutcome.toJson()
                         outJson.keys().forEach { k -> result.put(k, outJson.get(k)) }
                     }
 

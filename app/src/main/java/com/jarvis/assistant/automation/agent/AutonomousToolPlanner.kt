@@ -110,10 +110,10 @@ object AutonomousToolPlanner {
         Regex("(?i)(torch|flashlight|ফ্ল্যাশ|টর্চ|লাইট)") to listOf("set_flashlight"),
         Regex("(?i)(sms|message\\s*read|unread|মেসেজ|ইনবক্স|কল কর|call\\s+)") to
             listOf("read_unread_messages", "call_contact", "send_whatsapp_message"),
-        Regex("(?i)(website|url|google|browse|ওয়েবসাইট)") to listOf("open_website", "search_in_chrome", "builtin_chrome_search"),
+        Regex("(?i)(website|url|google|browse|extract|scrape|ওয়েবসাইট)") to listOf("open_website", "browse_and_extract", "search_in_chrome", "builtin_chrome_search"),
         Regex("(?i)(file|folder|sdcard|sd card|ফাইল|ফোল্ডার|স্টোরেজ)") to listOf("file_manager", "send_file_to_telegram"),
         Regex("(?i)(remember|memory|মনে রাখ|মেমোরি)") to listOf("remember_fact", "memory_recall"),
-        Regex("(?i)(screen|স্ক্রিন|দেখ)") to listOf("inspect_screen", "look_at_screen"),
+        Regex("(?i)(screen(?!\\s*time)|স্ক্রিন(?!\\s*টাইম)|দেখ)") to listOf("inspect_screen", "look_at_screen"),
         Regex("(?i)(nmap|vuln|security\\s*audit|permission\\s*risk|privacy|সাইবার|সিকিউরিটি|অডিট)") to
             listOf("shizuku_permissions_audit", "shizuku_storage_network", "terminal_run"),
         Regex("(?i)(dns|ssl|domain|whois|ip\\s*check|reputation|phish|scam|osint|verify\\s*link|যাচাই)") to
@@ -133,7 +133,11 @@ object AutonomousToolPlanner {
         Regex("(?i)(past\\s+conversation|previous\\s+chat|search\\s+chat|search\\s+history|what\\s+did\\s+we\\s+discuss|আগে\\s+কি\\s+বলেছিলাম|পুরনো\\s+কথা)") to
             listOf("search_past_conversations", "memory_recall"),
         Regex("(?i)(analyze\\s+image|last\\s+photo|attached\\s+photo|gallery\\s+photo|ছবি\\s+দেখ|ছবি\\s+বিশ্লেষণ)") to
-            listOf("analyze_image", "camera_look")
+            listOf("analyze_image", "camera_look"),
+        Regex("(?i)(\\bssh\\b|remote\\s+(?:server|host|command)|run_remote_command|vps|homelab)") to
+            listOf("run_remote_command"),
+        Regex("(?i)(multi[- ]?step|delegate|sub[- ]?task|plan\\s+and\\s+execute|all\\s+my\\s+social)") to
+            listOf("plan_and_execute", "execute_tool_batch")
     )
 
     private val KNOWN_APP_EXTRACTOR = Regex(
@@ -192,7 +196,12 @@ object AutonomousToolPlanner {
         }.filter { it.second >= 10 }
             .sortedByDescending { it.second }
 
-        val primaryTools = selectMinimalToolChain(cleanGoal, ranked.map { it.first })
+        val topScore = ranked.firstOrNull()?.second ?: 0
+        val minTierScore = minOf(25, maxOf(10, (topScore * 0.55).toInt()))
+        val topTierRanked = ranked.filter { it.second >= minTierScore }
+            .ifEmpty { ranked.take(1) }
+
+        val primaryTools = selectMinimalToolChain(cleanGoal, topTierRanked.map { it.first })
         val matchedCapabilities = primaryTools.flatMap { it.capabilities }.distinct().take(12)
 
         // 2. Resolve dependency DAG & preconditions dynamically
@@ -504,12 +513,11 @@ object AutonomousToolPlanner {
     private fun selectMinimalToolChain(goal: String, candidates: List<ToolRegistryEntry>): List<ToolRegistryEntry> {
         if (candidates.isEmpty()) return emptyList()
         val lower = goal.lowercase(Locale.ROOT)
-        val selected = mutableListOf<ToolRegistryEntry>()
 
         // Preserve logical order: explicit lock/unlock -> settings -> app/web launch -> in-app UI actions -> domain queries
         val orderPriority = listOf(
             "unlock_phone", "lock_screen", "control_device_setting", "shizuku",
-            "open_app", "open_telegram_chat", "open_website", "search_in_chrome",
+            "open_app", "open_telegram_chat", "open_website", "browse_and_extract", "search_in_chrome",
             "search_and_play_youtube", "search_youtube", "play_music",
             "click_ui_element", "type_text", "scroll_screen",
             "send_whatsapp_message", "call_contact", "whatsapp_call",
@@ -517,27 +525,39 @@ object AutonomousToolPlanner {
             "read_unread_messages", "file_manager", "send_file_to_telegram",
             "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
             "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation",
-            "life_activity_monitor", "routine_scheduler", "english_tutor", "focus_discipline_mode"
+            "app_usage", "device_status", "life_activity_monitor", "routine_scheduler", "english_tutor",
+            "panic_mode", "power_settings", "focus_discipline_mode",
+            "terminal_run", "run_remote_command"
         )
+        val priorityIndex = orderPriority.withIndex().associate { it.value to it.index }
 
         val candidateById = candidates.associateBy { it.id }
-        for (id in orderPriority) {
-            val match = candidateById[id] ?: continue
+        val filtered = candidates.filter { match ->
+            val id = match.id
             // Avoid selecting open_app when user explicitly asked for a pure website URL or youtube playback
             if (id == "open_app" && (lower.contains(".com") || lower.contains("http") || lower.contains("website")) &&
                 "open_website" in candidateById
-            ) continue
+            ) return@filter false
+            // Avoid pairing telegram messaging/remote tools for simple "open Telegram" requests
+            if (id in setOf("open_telegram_chat", "telegram_remote", "send_file_to_telegram") &&
+                "open_app" in candidateById &&
+                !listOf("chat", "message", "contact", "group", "channel", "send", "read", "reply", "dm", "remote", "bot", "pair", "file", "upload", "চ্যাট", "মেসেজ", "ফাইল", "পাঠা")
+                    .any { lower.contains(it) }
+            ) return@filter false
             // Avoid duplicate type/click unless goal mentions typing/searching
             if (id in setOf("click_ui_element", "type_text") &&
                 !listOf("type", "search", "write", "likho", "লিখ", "click", "tap", "generate", "story").any { lower.contains(it) }
-            ) continue
-            selected += match
-            if (selected.size >= 4) break
+            ) return@filter false
+            true
         }
-        if (selected.isEmpty()) {
-            selected += candidates.first()
-        }
-        return selected.distinctBy { it.id }
+
+        // Take top 4 highest-scoring filtered candidates, then order by dependency execution priority
+        val topSelected = (if (filtered.isNotEmpty()) filtered else listOf(candidates.first()))
+            .distinctBy { it.id }
+            .take(4)
+            .sortedBy { priorityIndex[it.id] ?: Int.MAX_VALUE }
+
+        return topSelected
     }
 
     private fun extractTargetAppName(goal: String): String {

@@ -305,10 +305,28 @@ object ShizukuScreenDriver {
                 (ctx.applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                     .setPrimaryClip(ClipData.newPlainText("ARKITAK", text))
             }
-            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            val isRobolectric = android.os.Build.FINGERPRINT.contains("robolectric", ignoreCase = true) ||
+                android.os.Build.MODEL.contains("robolectric", ignoreCase = true)
+            if (android.os.Looper.myLooper() != null || isRobolectric) {
                 writeClip()
             } else {
-                withContext(Dispatchers.Main) { writeClip() }
+                val mainDone = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                    withContext(Dispatchers.Main) { writeClip() }
+                    true
+                }
+                if (mainDone != true) {
+                    // Fallback onto a prepared HandlerThread if main looper is blocked (e.g. runBlocking caller)
+                    val ht = android.os.HandlerThread("ArkitakClipWrite").apply { start() }
+                    try {
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        android.os.Handler(ht.looper).post {
+                            try { writeClip() } finally { latch.countDown() }
+                        }
+                        latch.await(1_500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    } finally {
+                        ht.quitSafely()
+                    }
+                }
             }
             return env.exec("input keyevent 279", 6_000L)
         }

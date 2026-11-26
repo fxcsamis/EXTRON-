@@ -45,7 +45,7 @@ data class UiWaitResult(
  * and executes precise, closed-loop verified actions on the Android OS.
  */
 class VisualTaskOrchestrator(
-    private val groundingEngine: UiGroundingEngine = UiGroundingEngine(),
+    internal val groundingEngine: UiGroundingEngine = UiGroundingEngine(),
     private val shizukuReady: () -> Boolean = { com.jarvis.assistant.shizuku.ShizukuManager.hasPermission() },
     private val shizukuEnv: com.jarvis.assistant.shizuku.tools.ShellEnv = com.jarvis.assistant.shizuku.tools.LiveShellEnv,
     private val appContextProvider: () -> Context? = {

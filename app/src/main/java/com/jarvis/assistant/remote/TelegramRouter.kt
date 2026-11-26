@@ -383,7 +383,8 @@ object SensitiveRemoteToolPolicy {
         "shizuku_hardware_battery",
         "shizuku_storage_network",
         "shizuku_diagnostics_ui_media",
-        "shizuku_automation"
+        "shizuku_automation",
+        "run_remote_command"
     )
 
     val SENSITIVE_PREFIXES = listOf("unlock_", "vault_")
