@@ -195,6 +195,18 @@
                         android:textSize="12.5sp"
                         android:textAllCaps="false" />
                 </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnGrantAllPermissions"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_chip_selected"
+                    android:text="Grant All Permissions Silently"
+                    android:textColor="?attr/themeTextPrimary"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold"
+                    android:textAllCaps="false" />
             </LinearLayout>
 
             <!-- 2. Wireless Debugging Detection Card -->

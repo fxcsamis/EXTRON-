@@ -196,6 +196,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     private var whatsAppDeleteArmTime = 0L
     private var deleteStage = 0
     private var lastShadeDismissElapsedMs = 0L
+    private var lastSubActivityInspectElapsedMs = 0L
 
     private var shadeRetryJob: Runnable? = null
 
@@ -297,10 +298,37 @@ class JarvisAccessibilityService : AccessibilityService() {
             val previous = _uiChanges.value
             _uiChanges.value = UiChange(previous.revision + 1, pkg, event.eventType, System.currentTimeMillis())
         }
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg.isNotBlank()) {
-            try {
-                com.jarvis.assistant.lifemonitor.FocusAndDisciplineController.onForegroundAppChanged(this, pkg)
-            } catch (_: Throwable) {}
+        val isWindowChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        val isContentOrScroll = event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        if (pkg.isNotBlank() && (isWindowChange || isContentOrScroll)) {
+            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+            val shouldInspect = isWindowChange || (nowElapsed - lastSubActivityInspectElapsedMs >= 450L)
+            if (shouldInspect) {
+                lastSubActivityInspectElapsedMs = nowElapsed
+                try {
+                    val snapshot = com.jarvis.assistant.lifemonitor.InAppActivityClassifier.extractSignals(
+                        root = rootInActiveWindow,
+                        packageName = pkg,
+                        className = cls
+                    )
+                    val subActivity = com.jarvis.assistant.lifemonitor.InAppActivityClassifier.classify(snapshot)
+                    val nowWall = System.currentTimeMillis()
+                    com.jarvis.assistant.lifemonitor.SubActivityTracker.onScreenObserved(
+                        this,
+                        pkg,
+                        subActivity,
+                        nowWall
+                    )
+                    com.jarvis.assistant.lifemonitor.FocusAndDisciplineController.evaluateLiveScreen(
+                        ctx = this,
+                        pkg = pkg,
+                        subActivity = subActivity,
+                        backPerformer = { performGlobalAction(GLOBAL_ACTION_BACK) },
+                        nowMs = nowWall
+                    )
+                } catch (_: Throwable) {}
+            }
         }
 
         // Auto-extract incoming OTP / verification codes from notifications (SMS, WhatsApp, banking)

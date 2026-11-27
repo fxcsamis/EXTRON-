@@ -78,7 +78,13 @@ object LockStateTaskPolicy {
         "cancel_scheduled_task",
         "search_past_conversations",
         "analyze_image",
-        "run_remote_command"
+        "run_remote_command",
+        "gaming_monitor_control",
+        "gaming_smart_cooling",
+        "gaming_app_freeze",
+        "gaming_command_center",
+        "gaming_gesture_lock",
+        "autonomous_intelligence"
     )
 
     val UNLOCK_REQUIRED_TOOLS: Set<String> = setOf(
@@ -110,7 +116,9 @@ object LockStateTaskPolicy {
         "open_memory_dashboard",
         "run_feature_check",
         "device_action",
-        "agent_screenshot"
+        "agent_screenshot",
+        "gaming_mode_control",
+        "gaming_overlay_config"
     )
 
     @Volatile

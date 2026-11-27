@@ -189,9 +189,64 @@ object ShizukuTool {
                     }
                 }
                 "install_apk" -> fromOp(sys.installApk(args.optString("path")))
+                "install_split_apks" -> {
+                    val pathsList = mutableListOf<String>()
+                    val arr = args.optJSONArray("paths")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(pathsList::add)
+                        }
+                    }
+                    if (pathsList.isEmpty()) {
+                        args.optString("path").split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }.forEach(pathsList::add)
+                    }
+                    fromOp(sys.installSplitApks(pathsList))
+                }
                 "uninstall" -> {
                     val (pkg, err) = resolvePackage(app, args.optString("package").ifBlank { args.optString("name") })
                     if (pkg == null) fail(err ?: "Unknown app.") else fromOp(sys.uninstallPackage(pkg, pkgName, args.optBoolean("confirmed", false)))
+                }
+                "suspend_app", "unsuspend_app" -> {
+                    val (pkg, err) = resolvePackage(app, args.optString("package").ifBlank { args.optString("name") })
+                    val doSuspend = action == "suspend_app"
+                    if (pkg == null) fail(err ?: "Unknown app.")
+                    else fromOp(sys.suspendPackage(pkg, doSuspend, pkgName, args.optBoolean("confirmed", false)))
+                }
+                "hide_app", "unhide_app" -> {
+                    val (pkg, err) = resolvePackage(app, args.optString("package").ifBlank { args.optString("name") })
+                    val doHide = action == "hide_app"
+                    if (pkg == null) fail(err ?: "Unknown app.")
+                    else fromOp(sys.hidePackage(pkg, doHide, pkgName, args.optBoolean("confirmed", false)))
+                }
+                "roles" -> {
+                    val op = args.optString("operation", "list")
+                    val role = args.optString("role").ifBlank { args.optString("what") }
+                    val rawPkg = args.optString("package").ifBlank { args.optString("name") }
+                    val resolvedPkg = if (rawPkg.isNotBlank()) resolvePackage(app, rawPkg).first ?: rawPkg else ""
+                    fromOp(sys.manageRole(op, role, resolvedPkg, args.optBoolean("confirmed", false)))
+                }
+                "overlays" -> {
+                    val op = args.optString("operation", "list")
+                    val pkg = args.optString("package").ifBlank { args.optString("name") }
+                    fromOp(sys.manageOverlays(op, pkg, args.optBoolean("confirmed", false)))
+                }
+                "shortcuts" -> {
+                    val rawPkg = args.optString("package").ifBlank { args.optString("name") }
+                    val pkg = if (rawPkg.isNotBlank()) resolvePackage(app, rawPkg).first ?: rawPkg else ""
+                    fromOp(sys.inspectShortcuts(pkg))
+                }
+                "content_query" -> fromOp(
+                    sys.contentQuery(
+                        uri = args.optString("uri"),
+                        projection = args.optString("projection"),
+                        where = args.optString("where")
+                    )
+                )
+                "statusbar" -> fromOp(sys.statusBarAction(args.optString("operation", "expand_notifications")))
+                "reset_appops" -> {
+                    val (pkg, err) = resolvePackage(app, args.optString("package").ifBlank { pkgName })
+                    if (pkg == null) fail(err ?: "Unknown app.")
+                    else fromOp(sys.resetAppOps(pkg, pkgName, args.optBoolean("confirmed", false)))
                 }
                 "clear_data" -> {
                     val (pkg, err) = resolvePackage(app, args.optString("package").ifBlank { args.optString("name") })
@@ -240,7 +295,8 @@ object ShizukuTool {
             "action",
             "status, start_server, reconnect, pairing_instructions, list_pending, list_authorized, diagnostics, capabilities, " +
                 "request, grant_all, grant, shell, tap, swipe, long_press, text, key, open_app, force_stop, screenshot, toggle, set, " +
-                "install_apk, uninstall, clear_data, grant_permission, list_apps, app_info, processes, appops, current_app, battery, info, reboot"
+                "install_apk, install_split_apks, uninstall, suspend_app, unsuspend_app, hide_app, unhide_app, roles, overlays, " +
+                "shortcuts, content_query, statusbar, reset_appops, clear_data, grant_permission, list_apps, app_info, processes, appops, current_app, battery, info, reboot"
         )
         s("which", "For grant: permission name (microphone, camera, contacts, sms, calls, calendar, location, location_always, storage, all_files, write_settings, overlay, usage_access, notification_access, dnd_access, accessibility, battery, exact_alarm, device_admin, secure_settings, dump or all)")
         s("command", "For shell: the command line")
@@ -250,10 +306,16 @@ object ShizukuTool {
         i("x", "Screen x for tap/swipe/long_press"); i("y", "Screen y"); i("x2", "Swipe end x"); i("y2", "Swipe end y"); i("duration", "Milliseconds for swipe/long_press")
         s("text", "Text to type (English letters only)")
         s("key", "Key name (home, back, recents, power, enter, volume_up, volume_down, wakeup, sleep, ...) or a number")
-        s("package", "App package name or the app's name for open_app/force_stop/uninstall/clear_data/grant_permission/app_info/appops")
+        s("package", "App package name or the app's name for open_app/force_stop/uninstall/suspend_app/hide_app/clear_data/grant_permission/app_info/appops/reset_appops")
         s("op", "AppOp name when setting or updating AppOps (e.g. SYSTEM_ALERT_WINDOW)")
         s("mode", "AppOp mode: allow, ignore, deny, default")
-        s("path", "File path for install_apk or screenshot")
+        s("operation", "Operation for roles (list/add/remove), overlays (list/enable/disable), or statusbar (expand_notifications/expand_settings/collapse)")
+        s("role", "Android Role name for roles (e.g. android.app.role.ASSISTANT)")
+        s("uri", "content:// URI for content_query")
+        s("projection", "Optional column projection for content_query")
+        s("where", "Optional SQL filter for content_query")
+        s("path", "File path for install_apk, screenshot, or comma-separated paths for install_split_apks")
+        p.put("paths", JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING")).put("description", "Array of APK paths for install_split_apks"))
         s("what", "For toggle: wifi, data, bluetooth, airplane, battery_saver, rotation, location, dnd, nfc, stay_awake. For set: brightness, volume, screen_timeout")
         s("state", "on or off (for toggle)")
         i("value", "Number for set")
@@ -263,7 +325,8 @@ object ShizukuTool {
             "description",
             "Built-in Advanced System Access & Shizuku control: check Wireless ADB & Shizuku status (action=status), start/reconnect the server (start_server/reconnect), " +
                 "give pairing instructions (pairing_instructions), list pending or authorized apps (list_pending/list_authorized), inspect diagnostics or capability audit (diagnostics/capabilities), " +
-                "grant ARKITAK permissions silently (grant_all/grant), inspect processes/apps/AppOps, control toggles/settings, or run a guarded shell command. " +
+                "grant ARKITAK permissions silently (grant_all/grant), install single/split APKs, suspend/hide/force-stop packages, control Roles/Overlays/StatusBar/Shortcuts/ContentProviders, " +
+                "inspect processes/apps/AppOps, control toggles/settings, or run a guarded shell command. " +
                 "To grant or deny a pending app's Shizuku permission by voice, use grant_shizuku_access or deny_shizuku_access."
         ).put("parameters", JSONObject().put("type", "OBJECT").put("properties", p))
     }

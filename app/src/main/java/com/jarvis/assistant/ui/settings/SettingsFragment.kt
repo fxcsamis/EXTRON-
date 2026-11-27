@@ -28,6 +28,12 @@ class SettingsFragment : Fragment() {
     private val preferences by lazy { JarvisApp.instance.preferences }
     private var pendingNativeAuthCallback: ((Boolean, String) -> Unit)? = null
 
+    private val smsPermissionLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        if (_binding != null) loadUserData()
+    }
+
     private val keyguardAuthLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -200,6 +206,28 @@ class SettingsFragment : Fragment() {
         } else {
             "$sshCount encrypted SSH host(s) configured • Tap to manage"
         }
+
+        val smsOn = com.jarvis.assistant.offline.OfflineMode.smsEnabled(ctx)
+        val smsOwner = com.jarvis.assistant.offline.OfflineMode.ownerNumber(ctx)
+        val smsPinSet = com.jarvis.assistant.offline.OfflineMode.hasPin(ctx)
+        val hasSmsPerms = ctx.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            ctx.checkSelfPermission(android.Manifest.permission.SEND_SMS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        binding.tvSmsRemoteStatus.text = when {
+            !hasSmsPerms -> "SMS permission missing • Tap to configure & grant"
+            smsOn && smsOwner.isNotBlank() -> "ACTIVE • Owner: $smsOwner • Direct + ARK auth"
+            smsOn && smsPinSet -> "ACTIVE • Password-protected (`ARK <pw> cmd`)"
+            else -> "Disabled • Tap to enable two-way SMS replies"
+        }
+
+        val gamingPrefs = com.jarvis.assistant.gaming.data.GamingPreferencesStore.getInstance(ctx)
+        val gMode = gamingPrefs.activeRunMode.value
+        val gOverlay = gamingPrefs.overlayConfig.value
+        val privMode = com.jarvis.assistant.gaming.privilege.PrivilegeBridge.getInstance(ctx).currentMode.value
+        binding.tvGamingHubStatus.text = "Mode: ${gMode.label} • Backend: ${privMode.displayName}"
+        binding.tvOverlayCustomizerStatus.text =
+            "${gOverlay.layoutMode.label} • ${gOverlay.presentationMode.label} • ${if (gOverlay.enabled) "ON" else "OFF"}"
     }
 
     private fun setupClickListeners() {
@@ -249,6 +277,14 @@ class SettingsFragment : Fragment() {
             startActivity(Intent(requireContext(), com.jarvis.assistant.lifemonitor.DailyLifeDashboardActivity::class.java))
         }
 
+        binding.rowGamingHub.setOnClickListener {
+            startActivity(Intent(requireContext(), com.jarvis.assistant.gaming.ui.GamingHubActivity::class.java))
+        }
+
+        binding.rowOverlayCustomizer.setOnClickListener {
+            startActivity(Intent(requireContext(), com.jarvis.assistant.gaming.ui.OverlayConfigActivity::class.java))
+        }
+
         binding.rowPermissions.setOnClickListener {
             startActivity(Intent(requireContext(), PermissionActivity::class.java))
         }
@@ -273,6 +309,10 @@ class SettingsFragment : Fragment() {
             com.jarvis.assistant.terminal.ssh.SshHostsUi.showManagerDialog(requireContext()) {
                 if (_binding != null) loadUserData()
             }
+        }
+
+        binding.rowSmsRemote.setOnClickListener {
+            showTwoWaySmsDialog()
         }
 
         // Section 3: Appearance & Security
@@ -613,6 +653,100 @@ class SettingsFragment : Fragment() {
                     preferences.userName = newName
                     loadUserData()
                 }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showTwoWaySmsDialog() {
+        val ctx = requireContext()
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val container = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+
+        val toggle = androidx.appcompat.widget.SwitchCompat(ctx).apply {
+            text = "Enable Two-Way SMS AI & Remote Control"
+            isChecked = com.jarvis.assistant.offline.OfflineMode.smsEnabled(ctx)
+        }
+        val ownerInput = EditText(ctx).apply {
+            hint = "Owner phone number (e.g. +88017...)"
+            setText(com.jarvis.assistant.offline.OfflineMode.ownerNumber(ctx))
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+        }
+        val pinInput = EditText(ctx).apply {
+            hint = if (com.jarvis.assistant.offline.OfflineMode.hasPin(ctx)) {
+                "Command password set (enter new 6-32 alphanumeric to change)"
+            } else {
+                "Command password (6-32 letters/digits for ARK <pw>)"
+            }
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val needPerms = listOf(
+            android.Manifest.permission.RECEIVE_SMS,
+            android.Manifest.permission.SEND_SMS
+        ).filter { ctx.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+
+        container.addView(toggle)
+        container.addView(ownerInput)
+        container.addView(pinInput)
+
+        if (needPerms.isNotEmpty()) {
+            container.addView(android.widget.Button(ctx).apply {
+                text = "Grant RECEIVE_SMS & SEND_SMS Permissions"
+                setOnClickListener {
+                    smsPermissionLauncher.launch(needPerms.toTypedArray())
+                }
+            })
+        }
+
+        com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
+            .setTitle("Two-Way SMS AI & Remote Control")
+            .setMessage(
+                "Reply to incoming SMS even when voice Live WebSocket is offline/reconnecting.\n" +
+                    "• Owner Number: lets you text ARKITAK directly without prefix (destructive actions still require ARK <pw>).\n" +
+                    "• Command Password: send 'ARK <password> <command>' from any allowed number."
+            )
+            .setView(container)
+            .setPositiveButton("Save") { _, _ ->
+                val rawOwner = ownerInput.text?.toString().orEmpty().trim()
+                val rawPin = pinInput.text?.toString().orEmpty().trim()
+                if (rawOwner.isNotBlank() && rawOwner.count { it.isDigit() } < 7) {
+                    Toast.makeText(ctx, "Enter a valid owner phone number (at least 7 digits).", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                if (rawPin.isNotBlank() && !com.jarvis.assistant.offline.OfflineMode.isValidPassword(rawPin)) {
+                    Toast.makeText(ctx, "Password must be 6-32 English letters/digits (no spaces).", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                if (toggle.isChecked && rawOwner.isBlank() && rawPin.isBlank() && !com.jarvis.assistant.offline.OfflineMode.hasPin(ctx)) {
+                    Toast.makeText(ctx, "Set an Owner Number or Command Password to enable Two-Way SMS.", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+
+                com.jarvis.assistant.offline.OfflineMode.setOwnerNumber(ctx, rawOwner.ifBlank { null })
+                if (rawPin.isNotBlank()) {
+                    com.jarvis.assistant.offline.OfflineMode.setPin(ctx, rawPin)
+                }
+                com.jarvis.assistant.offline.OfflineMode.setSmsEnabled(ctx, toggle.isChecked)
+
+                if (toggle.isChecked && needPerms.isNotEmpty()) {
+                    smsPermissionLauncher.launch(needPerms.toTypedArray())
+                }
+                loadUserData()
+                Toast.makeText(
+                    ctx,
+                    if (toggle.isChecked) "Two-Way SMS Control enabled." else "Two-Way SMS Control disabled.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNeutralButton("Clear Owner Chat") { _, _ ->
+                val curOwner = com.jarvis.assistant.offline.OfflineMode.ownerNumber(ctx)
+                if (curOwner.isNotBlank()) {
+                    com.jarvis.assistant.offline.OfflineMode.clearSmsThread(ctx, curOwner)
+                }
+                Toast.makeText(ctx, "Cleared stored SMS conversation history.", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
             .show()

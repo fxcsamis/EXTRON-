@@ -94,9 +94,14 @@ object ShizukuPermissionEngine {
                 val mutating = pkg != ctx.packageName
                 guardedExec(env, "cmd appops set ${q(pkg)} ${q(op)} $mode", "AppOp $op=$mode on $pkg", mutating = mutating, confirmed = confirmed)
             }
+            "reset_appops" -> {
+                val (pkg, err) = resolvePackage(ctx, rawPkg)
+                if (pkg == null) return ShizukuShellSupport.fail(err ?: "Specify package.")
+                guardedExec(env, "cmd appops reset ${q(pkg)}", "Reset AppOps for $pkg", mutating = true, confirmed = confirmed)
+            }
             else -> ShizukuShellSupport.fail(
                 "Unknown permissions_audit action '$action'. Valid: audit_app, permission_groups, risk_scoring, " +
-                    "special_access_audit, snapshot_save, snapshot_diff, grant_permission, revoke_permission, set_appop."
+                    "special_access_audit, snapshot_save, snapshot_diff, grant_permission, revoke_permission, set_appop, reset_appops."
             )
         }
     }

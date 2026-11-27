@@ -3,9 +3,15 @@ package com.jarvis.assistant.lifemonitor
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Phases 6, 7 & 8 — Guardian & Enforcement Controller for Focus, Strike Levels,
@@ -37,14 +43,46 @@ object FocusAndDisciplineController {
         "com.android.systemui"
     )
 
+    enum class LiveScreenDecision {
+        ALLOW,
+        EXIT_SUB_ACTIVITY,
+        BLOCK_FULL_APP
+    }
+
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cacheLoaded = AtomicBoolean(false)
+    private val activeInterventionsById = ConcurrentHashMap<String, BehavioralInterventionEntity>()
+
     @Volatile
     private var lastBlockerLaunchMs = 0L
+
+    @Volatile
+    private var lastBackBlockMs = 0L
 
     fun isEmergencyOrSystemApp(pkg: String, selfPkg: String): Boolean {
         if (pkg.isBlank() || pkg == selfPkg) return true
         val lower = pkg.lowercase(Locale.US)
         if ("inputmethod" in lower || "keyboard" in lower || "launcher" in lower) return true
         return SAFE_EMERGENCY_PREFIXES.any { lower.startsWith(it) }
+    }
+
+    fun refreshActiveInterventionsCache(interventions: List<BehavioralInterventionEntity>) {
+        activeInterventionsById.clear()
+        interventions
+            .filter { it.status in setOf("ACTIVE", "ESCALATED") && it.interventionType != "NONE" }
+            .forEach { activeInterventionsById[it.id] = it }
+        cacheLoaded.set(true)
+    }
+
+    fun ensureCacheLoadedAsync(ctx: Context) {
+        if (cacheLoaded.get()) return
+        val app = ctx.applicationContext
+        bgScope.launch {
+            runCatching {
+                val active = LifeMonitorDatabase.getInstance(app).behavioralInterventionDao().getActive()
+                refreshActiveInterventionsCache(active)
+            }
+        }
     }
 
     suspend fun startFocusSession(
@@ -175,28 +213,99 @@ object FocusAndDisciplineController {
     }
 
     fun onForegroundAppChanged(ctx: Context, pkg: String) {
+        evaluateLiveScreen(ctx, pkg, InAppActivityClassifier.SUB_ALL, backPerformer = { false })
+    }
+
+    /**
+     * Evaluates the live foreground package and detected in-app sub-activity against Focus Mode,
+     * Strike Level >= 3, and active multi-day Behavioral Interventions:
+     * - Returns [LiveScreenDecision.BLOCK_FULL_APP] and shows [FocusBlockerActivity] for Focus/Strike or `FULL_APP_RESTRICT`.
+     * - Returns [LiveScreenDecision.EXIT_SUB_ACTIVITY] and invokes [backPerformer] (`GLOBAL_ACTION_BACK`)
+     *   ONLY on targeted sub-activities (e.g. Reels/Shorts/Stories) while keeping parent app Feed/DMs open.
+     */
+    fun evaluateLiveScreen(
+        ctx: Context,
+        pkg: String,
+        subActivity: String,
+        backPerformer: () -> Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): LiveScreenDecision {
         val app = ctx.applicationContext
-        if (isEmergencyOrSystemApp(pkg, app.packageName)) return
-        val distractions = LifeMonitorPreferences.getDistractionPackages(app)
-        if (pkg !in distractions) return
+        if (isEmergencyOrSystemApp(pkg, app.packageName)) return LiveScreenDecision.ALLOW
+        ensureCacheLoadedAsync(app)
 
         val focus = LifeMonitorPreferences.getActiveFocusState(app)
         val strikeLevel = LifeMonitorPreferences.getStrikeLevel(app)
-        val excuseActive = LifeMonitorPreferences.getActiveExcuse(app) != null
-        val shouldGuard = focus.isActive || (strikeLevel >= 3 && !excuseActive)
-        if (!shouldGuard) return
+        val excuseActive = LifeMonitorPreferences.getActiveExcuse(app, nowMs) != null
+        val distractions = LifeMonitorPreferences.getDistractionPackages(app)
+        val isDistractionPkg = pkg in distractions
 
-        val now = System.currentTimeMillis()
-        if (now - lastBlockerLaunchMs < 3500L) return
-        lastBlockerLaunchMs = now
+        // 1. Focus Mode or Strike >= 3 always guards whole distraction package
+        if (isDistractionPkg && (focus.isActive || (strikeLevel >= 3 && !excuseActive))) {
+            launchBlockerThrottled(
+                app = app,
+                pkg = pkg,
+                mode = if (focus.isActive) focus.mode else "STRIKE_LIMIT",
+                title = if (focus.isActive) focus.title else "Digital Discipline Guard",
+                endMs = focus.scheduledEndMs,
+                nowMs = nowMs
+            )
+            return LiveScreenDecision.BLOCK_FULL_APP
+        }
 
+        if (excuseActive) return LiveScreenDecision.ALLOW
+
+        // 2. Check whole-app behavioral restriction
+        val fullAppRule = activeInterventionsById.values.firstOrNull {
+            it.targetPackage == pkg &&
+                it.interventionType == "FULL_APP_RESTRICT" &&
+                (it.subActivity == InAppActivityClassifier.SUB_ALL || it.subActivity == subActivity)
+        }
+        if (fullAppRule != null) {
+            launchBlockerThrottled(
+                app = app,
+                pkg = pkg,
+                mode = "BEHAVIOR_GUARD",
+                title = "${fullAppRule.targetLabel}: ${fullAppRule.reason.take(90)}",
+                endMs = 0L,
+                nowMs = nowMs
+            )
+            return LiveScreenDecision.BLOCK_FULL_APP
+        }
+
+        // 3. Check targeted sub-activity Back-navigation guard (closes Reels/Shorts/Stories only)
+        if (subActivity != InAppActivityClassifier.SUB_ALL) {
+            val subRule = activeInterventionsById["$pkg|$subActivity"]
+            if (subRule != null && subRule.interventionType == "ACTIVITY_BACK_BLOCK") {
+                if (nowMs - lastBackBlockMs >= 1200L) {
+                    lastBackBlockMs = nowMs
+                    runCatching { backPerformer() }
+                    SubActivityTracker.recordBlockedBounceAsync(app, pkg, subActivity, nowMs)
+                }
+                return LiveScreenDecision.EXIT_SUB_ACTIVITY
+            }
+        }
+
+        return LiveScreenDecision.ALLOW
+    }
+
+    private fun launchBlockerThrottled(
+        app: Context,
+        pkg: String,
+        mode: String,
+        title: String,
+        endMs: Long,
+        nowMs: Long
+    ) {
+        if (nowMs - lastBlockerLaunchMs < 3500L) return
+        lastBlockerLaunchMs = nowMs
         try {
             val intent = Intent(app, FocusBlockerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 putExtra(FocusBlockerActivity.EXTRA_BLOCKED_PKG, pkg)
-                putExtra(FocusBlockerActivity.EXTRA_FOCUS_MODE, if (focus.isActive) focus.mode else "STRIKE_LIMIT")
-                putExtra(FocusBlockerActivity.EXTRA_FOCUS_TITLE, if (focus.isActive) focus.title else "Digital Discipline Guard")
-                putExtra(FocusBlockerActivity.EXTRA_END_MS, focus.scheduledEndMs)
+                putExtra(FocusBlockerActivity.EXTRA_FOCUS_MODE, mode)
+                putExtra(FocusBlockerActivity.EXTRA_FOCUS_TITLE, title)
+                putExtra(FocusBlockerActivity.EXTRA_END_MS, endMs)
             }
             app.startActivity(intent)
         } catch (_: Throwable) {

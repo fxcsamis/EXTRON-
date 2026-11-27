@@ -30,7 +30,7 @@ class SystemAccessServiceTest {
             shellRunner = { _, _ -> throw AssertionError("Should not execute shell when disconnected") }
         )
         val capsDisconnected = disconnected.auditCapabilities(context)
-        assertEquals(16, capsDisconnected.size)
+        assertEquals(19, capsDisconnected.size)
         assertTrue(capsDisconnected.all { it.availability == CapabilityAvailability.UNAVAILABLE_DISCONNECTED })
 
         val refused = disconnected.runShell("pm list packages")

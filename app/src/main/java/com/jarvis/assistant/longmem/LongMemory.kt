@@ -105,7 +105,8 @@ object LongMemory {
         "shizuku", "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
         "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation",
         "schedule_task", "pause_scheduled_task", "resume_scheduled_task", "cancel_scheduled_task", "analyze_image",
-        "execute_tool_batch", "plan_and_execute", "browse_and_extract", "run_remote_command"
+        "execute_tool_batch", "plan_and_execute", "browse_and_extract", "run_remote_command", "autonomous_intelligence",
+        "gaming_mode_control", "gaming_app_freeze", "gaming_command_center", "gaming_smart_cooling"
     )
 
     // ------------------------------------------------------------------ storage

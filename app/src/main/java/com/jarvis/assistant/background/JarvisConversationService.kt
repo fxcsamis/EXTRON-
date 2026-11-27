@@ -394,7 +394,8 @@ class JarvisConversationService : Service() {
             "vault_list", "open_vault", "shizuku", "grant_shizuku_access", "deny_shizuku_access",
             "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
             "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media",
-            "shizuku_automation", "run_remote_command"
+            "shizuku_automation", "run_remote_command",
+            "gaming_app_freeze", "gaming_command_center"
         )
 
         internal fun strictOwnerAllowed(
@@ -4070,6 +4071,11 @@ class JarvisConversationService : Service() {
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
 
+                    in com.jarvis.assistant.gaming.GamingTools.TOOL_NAMES -> {
+                        val r = com.jarvis.assistant.gaming.GamingTools.handle(name, applicationContext, args)
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
                     in com.jarvis.assistant.automation.scheduler.CronJobTools.TOOL_NAMES -> {
                         val r = com.jarvis.assistant.automation.scheduler.CronJobTools.handle(name, applicationContext, args)
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
@@ -4184,6 +4190,12 @@ class JarvisConversationService : Service() {
                             timeoutSeconds = timeoutSec
                         )
                         val outJson = sshOutcome.toJson()
+                        outJson.keys().forEach { k -> result.put(k, outJson.get(k)) }
+                    }
+
+                    "autonomous_intelligence" -> {
+                        val outJson = com.jarvis.assistant.automation.agent.AutonomousIntelligenceEngine
+                            .handleToolCommand(applicationContext, args)
                         outJson.keys().forEach { k -> result.put(k, outJson.get(k)) }
                     }
 

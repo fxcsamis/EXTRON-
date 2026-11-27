@@ -31,6 +31,7 @@ import com.jarvis.assistant.shizuku.ShizukuAccessStatus
 import com.jarvis.assistant.shizuku.ShizukuAppRequest
 import com.jarvis.assistant.shizuku.ShizukuConnectionState
 import com.jarvis.assistant.shizuku.ShizukuCoordinator
+import com.jarvis.assistant.shizuku.ShizukuGrant
 import com.jarvis.assistant.shizuku.ShizukuPermissionManager
 import com.jarvis.assistant.shizuku.ShizukuStatusSnapshot
 import com.jarvis.assistant.shizuku.SystemAccessService
@@ -174,6 +175,21 @@ class AdvancedAccessActivity : AppCompatActivity() {
             renderCapabilitiesAudit()
         }
 
+        binding.btnGrantAllPermissions.setOnClickListener {
+            binding.btnGrantAllPermissions.isEnabled = false
+            lifecycleScope.launch {
+                val report = withContext(Dispatchers.IO) {
+                    ShizukuGrant.grantAll(this@AdvancedAccessActivity)
+                }
+                ShizukuCoordinator.refreshState(this@AdvancedAccessActivity)
+                binding.btnGrantAllPermissions.isEnabled =
+                    ShizukuCoordinator.snapshot.value.state == ShizukuConnectionState.CONNECTED
+                renderCapabilitiesAudit()
+                renderDiagnostics(ShizukuCoordinator.logs.value)
+                HudPopup.toast(this@AdvancedAccessActivity, report.summary(), long = true)
+            }
+        }
+
         binding.btnFilterPending.setOnClickListener { selectFilter(RequestFilter.PENDING) }
         binding.btnFilterAuthorized.setOnClickListener { selectFilter(RequestFilter.GRANTED) }
         binding.btnFilterDenied.setOnClickListener { selectFilter(RequestFilter.DENIED) }
@@ -288,7 +304,10 @@ class AdvancedAccessActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnDisconnect.isEnabled = snap.state == ShizukuConnectionState.CONNECTED
+        val isConnected = snap.state == ShizukuConnectionState.CONNECTED
+        binding.btnDisconnect.isEnabled = isConnected
+        binding.btnGrantAllPermissions.isEnabled = isConnected
+        binding.btnGrantAllPermissions.alpha = if (isConnected) 1f else 0.5f
         renderCapabilitiesAudit()
     }
 

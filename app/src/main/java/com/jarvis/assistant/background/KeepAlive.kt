@@ -293,6 +293,7 @@ class BootReceiver : BroadcastReceiver() {
                 kotlinx.coroutines.runBlocking {
                     com.jarvis.assistant.lifemonitor.SmartRoutineScheduler.rescheduleAllAlarms(context.applicationContext)
                     com.jarvis.assistant.automation.scheduler.ScheduledTaskManager.rescheduleActiveOnBoot(context.applicationContext)
+                    com.jarvis.assistant.gaming.GamingModeEngine.getInstance(context.applicationContext).recoverAfterRebootIfNeeded()
                 }
             } catch (_: Throwable) {}
         }.start()

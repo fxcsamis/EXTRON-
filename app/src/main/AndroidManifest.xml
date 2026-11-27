@@ -216,6 +216,16 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTop" />
 
+        <activity
+            android:name=".gaming.ui.GamingHubActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".gaming.ui.OverlayConfigActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <receiver
             android:name=".lifemonitor.LifeAutomationReceiver"
             android:exported="false" />

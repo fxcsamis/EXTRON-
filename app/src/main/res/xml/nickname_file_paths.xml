@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <root-path name="root" path="." />
+    <files-path name="gaming_exports" path="gaming_exports/" />
 </paths>

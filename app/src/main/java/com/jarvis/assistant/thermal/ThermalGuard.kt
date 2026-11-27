@@ -121,6 +121,13 @@ object ThermalGuard {
         val level = ThermalMonitor.levelOf(snap)
         val now = System.currentTimeMillis()
         val p = prefs(app)
+        try {
+            if (level >= Level.HOT) {
+                com.jarvis.assistant.gaming.thermal.SmartCoolingEngine.recordSnapshotIfElevated(
+                    app, snap, level, "ThermalGuard=${getState(app).name}"
+                )
+            }
+        } catch (_: Throwable) {}
 
         when (getState(app)) {
             State.IDLE -> {
@@ -200,6 +207,23 @@ object ThermalGuard {
         done += CoolingActions.lightCooling(app)
         if (clean) done += CoolingActions.cleanOthers(app, keep)
         if (aggressive) done += CoolingActions.aggressiveCooling(app, ThermalMonitor.heatApps(app))
+        try {
+            val gPrefs = com.jarvis.assistant.gaming.data.GamingPreferencesStore.getInstance(app)
+            if (gPrefs.thermalOverrideEnabled.value) {
+                com.jarvis.assistant.gaming.privilege.PrivilegeBridge.getInstance(app).exec("cmd thermalservice reset", 3_000L)
+                gPrefs.setThermalOverrideActive(false)
+                done += "reset thermal override to stock"
+            }
+            if (gPrefs.activeRunMode.value == com.jarvis.assistant.gaming.data.GamingRunMode.GAMING) {
+                com.jarvis.assistant.gaming.privilege.PrivilegeBridge.getInstance(app)
+                    .exec("cmd power set-fixed-performance-mode-enabled false", 3_000L)
+                gPrefs.setActiveRunMode(com.jarvis.assistant.gaming.data.GamingRunMode.COOLING, gPrefs.activeGamePackage.value)
+                done += "stepped down Gaming Mode to Cooling"
+            }
+            com.jarvis.assistant.gaming.thermal.SmartCoolingEngine.recordSnapshotIfElevated(
+                app, ThermalMonitor.snapshot(app), if (aggressive) Level.SEVERE else Level.HOT, done.joinToString("; ")
+            )
+        } catch (_: Throwable) {}
         if (ThermalMonitor.snapshot(app).charging) {
             done += "the phone is charging: tell the user to unplug the charger and take off the case"
         }

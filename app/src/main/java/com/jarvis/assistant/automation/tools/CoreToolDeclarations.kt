@@ -1007,6 +1007,21 @@ internal object CoreToolDeclarations {
                 })
                 put("required", JSONArray().put("host_alias").put("command"))
             })
+        },
+
+        JSONObject().apply {
+            put("name", "autonomous_intelligence")
+            put("description", "Controls or queries ARKITAK's Hermes closed-loop Autonomous Intelligence Worker (runs independently of Gemini Live WebSocket via WorkManager to sync usage, analyze multi-day behavioral trends, evaluate strikes, and monitor thermal safety).")
+            put("parameters", JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", JSONObject().apply {
+                    put("action", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "status, run_cycle, history, enable, or disable")
+                    })
+                })
+                put("required", JSONArray().put("action"))
+            })
         }
     )
 }

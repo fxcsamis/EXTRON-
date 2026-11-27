@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Telephony
 import android.telephony.SmsManager
+import android.telephony.SubscriptionManager
 import android.util.Log
 import com.jarvis.assistant.automation.notifications.ArkitakNotificationListenerService
 import com.jarvis.assistant.panic.PanicController
@@ -25,13 +26,15 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Offline SMS receiver:
+ * Offline & Two-Way SMS receiver:
  * 1. Separate SMS Panic Password (`PanicPinStore.verifySmsPassword`):
  *    - Works from ANY originating phone number even without mobile data/Wi-Fi or owner-number allowlist.
  *    - Enforces a 60s rate limit (`PanicPolicy.SMS_TRIGGER_COOLDOWN_MS`), arms Panic Mode locally,
  *      sweeps non-self notifications (cannot delete carrier SMS inbox entries unless default SMS app),
  *      captures GPS/last-known coordinates, and replies with a compact multipart SMS.
- * 2. Classic `ARK <password> <command>` offline commands gated by `OfflineMode`.
+ * 2. Classic `ARK <password> <command>` SMS pipeline (PIN-verified) -> [SmsAiBridge].
+ * 3. Direct Two-Way Owner SMS (when owner phone number is explicitly configured & sender matches)
+ *    -> [SmsAiBridge] with `pinVerified = false` (destructive commands require `ARK <password>`).
  */
 class SmsCommandReceiver : BroadcastReceiver() {
 
@@ -49,22 +52,45 @@ class SmsCommandReceiver : BroadcastReceiver() {
             return
         }
 
-        if (!OfflineMode.smsEnabled(context)) return
-        if (!OfflineMode.senderAllowed(context, sender)) return // not the owner's number: ignore silently
-        val m = Regex("^ark\\s+(\\S+)\\s*(.*)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(body) ?: return
+        if (!OfflineMode.smsEnabled(app)) return
 
-        when (OfflineMode.tryPin(context, m.groupValues[1], sender)) {
-            OfflineMode.PinResult.OK -> {
-                val cmd = m.groupValues[2].trim()
-                val reply = try {
-                    OfflineCommands.handle(context, cmd, null, viaSms = true)
-                        ?: "বুঝিনি। পাঠান: ARK <password> help"
-                } catch (e: Exception) {
-                    "Error: ${e.message}"
+        val arkMatch = Regex("^ark\\s+(\\S+)\\s*(.*)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(body)
+        if (arkMatch != null) {
+            if (!OfflineMode.senderAllowed(app, sender)) return
+            when (OfflineMode.tryPin(app, arkMatch.groupValues[1], sender)) {
+                OfflineMode.PinResult.OK -> {
+                    val cmd = arkMatch.groupValues[2].trim().ifBlank { "status" }
+                    dispatchTwoWaySms(app, sender, cmd, pinVerified = true)
                 }
-                sendSms(context, sender, reply)
+                else -> Log.w(TAG, "SMS command rejected (wrong PIN or locked)")
             }
-            else -> Log.w(TAG, "SMS command rejected (wrong PIN or locked)")
+            return
+        }
+
+        // Direct two-way SMS conversation from explicitly configured owner number
+        if (OfflineMode.isAuthorizedDirectOwnerSms(app, sender)) {
+            dispatchTwoWaySms(app, sender, body, pinVerified = false)
+        }
+    }
+
+    private fun dispatchTwoWaySms(app: Context, sender: String, messageText: String, pinVerified: Boolean) {
+        val pr = try { goAsync() } catch (_: Throwable) { null }
+        smsScope.launch {
+            try {
+                val reply = SmsAiBridge.processIncomingSms(
+                    ctx = app,
+                    sender = sender,
+                    text = messageText,
+                    pinVerified = pinVerified
+                )
+                if (reply.isNotBlank()) {
+                    sendSms(app, sender, reply)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Two-way SMS processing failed: ${t.message}")
+            } finally {
+                try { pr?.finish() } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -117,11 +143,7 @@ class SmsCommandReceiver : BroadcastReceiver() {
                 Log.w(TAG, "SEND_SMS permission missing")
                 return
             }
-            val sm: SmsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                context.getSystemService(SmsManager::class.java)
-            } else {
-                @Suppress("DEPRECATION") SmsManager.getDefault()
-            }
+            val sm: SmsManager = resolveSmsManager(context)
             val parts = sm.divideMessage(text)
             if (parts.size <= 1) {
                 sm.sendTextMessage(to, null, text, null, null)
@@ -131,6 +153,27 @@ class SmsCommandReceiver : BroadcastReceiver() {
         } catch (e: Exception) {
             Log.w(TAG, "SMS reply failed: ${e.message}")
         }
+    }
+
+    private fun resolveSmsManager(context: Context): SmsManager {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val base = context.getSystemService(SmsManager::class.java)
+            val subId = try {
+                SubscriptionManager.getDefaultSmsSubscriptionId()
+            } catch (_: Throwable) {
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID
+            }
+            if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                return try {
+                    base.createForSubscriptionId(subId)
+                } catch (_: Throwable) {
+                    base
+                }
+            }
+            return base
+        }
+        @Suppress("DEPRECATION")
+        return SmsManager.getDefault()
     }
 
     companion object {

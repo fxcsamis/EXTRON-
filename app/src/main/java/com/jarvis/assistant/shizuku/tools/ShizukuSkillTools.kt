@@ -74,10 +74,10 @@ object ShizukuSkillTools {
             "Advanced Android System Control via Shizuku: AM/PM/WM/Display/Power Managers, DeviceIdle/Doze, Battery Saver, App Standby Buckets, App Hibernation, Background Execution, System Services/Binder/APIs, getprop, Framework Info, Device State, Multi-User & Work Profile.",
             listOf(
                 Triple("action", "STRING", "activity_manager, package_manager, window_manager, display_manager, power_manager, device_idle, battery_saver, doze_analysis, app_standby, app_hibernation, background_execution, system_service_inspect, system_properties, framework_info, binder_services, system_apis, system_configuration, device_state, multi_user, work_profile"),
-                Triple("operation", "STRING", "inspect, list, top, tasks, processes, force_stop, kill_bg, enable, disable, whitelist_add, whitelist_remove, set, restrict, allow, on, off, threshold"),
+                Triple("operation", "STRING", "inspect, list, top, tasks, processes, force_stop, kill_bg, enable, disable, suspend, unsuspend, hide, unhide, install_split, ping, whitelist_add, whitelist_remove, set, restrict, allow, on, off, threshold"),
                 Triple("package", "STRING", "Target app name or package, if applicable"),
-                Triple("service", "STRING", "System service name for system_service_inspect"),
-                Triple("value", "STRING", "Parameter value (bucket name, property filter, hibernation bool, etc.)"),
+                Triple("service", "STRING", "System service name for system_service_inspect or binder_services"),
+                Triple("value", "STRING", "Parameter value (bucket name, property filter, hibernation bool, comma-separated split APK paths, etc.)"),
                 Triple("confirmed", "BOOLEAN", "true only after explicit user confirmation for mutating/destructive operations")
             )
         ),
@@ -96,9 +96,9 @@ object ShizukuSkillTools {
         ),
         decl(
             TOOL_PERMISSIONS_AUDIT,
-            "Permission, AppOps & Privacy Governance Engine: inspect app permissions & risk groups, compute 0-100 privacy risk score, audit special access (overlay, usage, notification listener, accessibility, restricted settings), save/diff permission baselines, and perform guarded pm grant/revoke/appops set.",
+            "Permission, AppOps & Privacy Governance Engine: inspect app permissions & risk groups, compute 0-100 privacy risk score, audit special access (overlay, usage, notification listener, accessibility, restricted settings), save/diff permission baselines, and perform guarded pm grant/revoke/appops set/reset.",
             listOf(
-                Triple("action", "STRING", "audit_app, permission_groups, risk_scoring, special_access_audit, snapshot_save, snapshot_diff, grant_permission, revoke_permission, set_appop"),
+                Triple("action", "STRING", "audit_app, permission_groups, risk_scoring, special_access_audit, snapshot_save, snapshot_diff, grant_permission, revoke_permission, set_appop, reset_appops"),
                 Triple("package", "STRING", "Target app name or package name"),
                 Triple("permission", "STRING", "Permission name for grant_permission/revoke_permission"),
                 Triple("op", "STRING", "AppOp name for set_appop"),

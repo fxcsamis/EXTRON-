@@ -195,6 +195,43 @@
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- Multi-Day Behavioral Trends & Sub-Activity Guard Card -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_jarvis_card"
+                android:padding="16dp"
+                android:layout_marginBottom="14dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="MULTI-DAY BEHAVIOR TRENDS &amp; GUARD"
+                    android:textColor="?attr/themeAccent"
+                    android:textSize="11sp"
+                    android:letterSpacing="0.06"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvBehaviorTrendsStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Analyzing multi-day behavioral trends..."
+                    android:textColor="?attr/themeTextPrimary"
+                    android:textSize="13.5sp"
+                    android:layout_marginTop="8dp" />
+
+                <Button
+                    android:id="@+id/btnRunBehaviorAnalysis"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:layout_marginTop="10dp"
+                    android:text="Run Multi-Day Trend &amp; Autonomous Analysis"
+                    android:textAllCaps="false" />
+            </LinearLayout>
+
             <!-- Focus, Strike & Panic Focus Card -->
             <LinearLayout
                 android:layout_width="match_parent"

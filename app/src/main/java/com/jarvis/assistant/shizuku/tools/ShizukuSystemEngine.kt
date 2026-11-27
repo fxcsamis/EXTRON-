@@ -50,7 +50,7 @@ object ShizukuSystemEngine {
                 guardedExec(env, cmd, "System Properties Analysis")
             }
             "framework_info" -> frameworkInfo(env)
-            "binder_services" -> binderServices(value.ifBlank { target }, env)
+            "binder_services" -> binderServices(op, args.optString("service", "").ifBlank { value.ifBlank { target } }, env)
             "system_apis" -> {
                 val filter = value.ifBlank { target }
                 val cmd = if (filter.isEmpty()) "cmd -l || service list | head -n 80"
@@ -122,6 +122,36 @@ object ShizukuSystemEngine {
                 if (pkg == null) return ShizukuShellSupport.fail(err ?: "Specify package.")
                 if (pkg == ctx.packageName) return ShizukuShellSupport.fail("Refusing to disable ARKITAK.")
                 guardedExec(env, "pm disable-user --user 0 ${q(pkg)}", "Disable package $pkg", mutating = true, confirmed = confirmed)
+            }
+            "suspend" -> {
+                val (pkg, err) = resolvePackage(ctx, target)
+                if (pkg == null) return ShizukuShellSupport.fail(err ?: "Specify package.")
+                if (pkg == ctx.packageName) return ShizukuShellSupport.fail("Refusing to suspend ARKITAK.")
+                guardedExec(env, "pm suspend --user 0 ${q(pkg)}", "Suspend package $pkg", mutating = true, confirmed = confirmed)
+            }
+            "unsuspend" -> {
+                val (pkg, err) = resolvePackage(ctx, target)
+                if (pkg == null) return ShizukuShellSupport.fail(err ?: "Specify package.")
+                guardedExec(env, "pm unsuspend --user 0 ${q(pkg)}", "Unsuspend package $pkg", mutating = true, confirmed = true)
+            }
+            "hide" -> {
+                val (pkg, err) = resolvePackage(ctx, target)
+                if (pkg == null) return ShizukuShellSupport.fail(err ?: "Specify package.")
+                if (pkg == ctx.packageName) return ShizukuShellSupport.fail("Refusing to hide ARKITAK.")
+                guardedExec(env, "pm hide --user 0 ${q(pkg)}", "Hide package $pkg", mutating = true, confirmed = confirmed)
+            }
+            "unhide" -> {
+                val (pkg, err) = resolvePackage(ctx, target)
+                if (pkg == null) return ShizukuShellSupport.fail(err ?: "Specify package.")
+                guardedExec(env, "pm unhide --user 0 ${q(pkg)}", "Unhide package $pkg", mutating = true, confirmed = true)
+            }
+            "install_split" -> {
+                val paths = value.split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+                if (paths.isEmpty()) return ShizukuShellSupport.fail("Provide comma-separated split APK paths in 'value'.")
+                if (!confirmed) return ShizukuShellSupport.confirmationRequired("Install ${paths.size} split APKs onto device?")
+                val res = com.jarvis.assistant.shizuku.SystemAccessService.getInstance().installSplitApks(paths)
+                if (res.success) ShizukuShellSupport.ok(res.message).put("output", res.output)
+                else ShizukuShellSupport.fail(res.message).put("output", res.output)
             }
             else -> {
                 if (target.isNotBlank()) {
@@ -214,7 +244,12 @@ object ShizukuSystemEngine {
         return r
     }
 
-    private fun binderServices(filter: String, env: ShellEnv): JSONObject {
+    private fun binderServices(op: String, filter: String, env: ShellEnv): JSONObject {
+        if (op == "ping" && filter.isNotBlank()) {
+            val res = com.jarvis.assistant.shizuku.SystemAccessService.getInstance().checkSystemService(filter)
+            return if (res.success) ShizukuShellSupport.ok(res.message).put("output", res.output)
+            else ShizukuShellSupport.fail(res.message).put("output", res.output)
+        }
         val cmd = if (filter.isEmpty()) "service list" else "service list | grep -i ${q(filter)}"
         val res = guardedExec(env, cmd, "Binder Service Discovery")
         if (res.optBoolean("success", false)) {

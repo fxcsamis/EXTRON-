@@ -91,6 +91,56 @@ object LifeMonitorTools {
             }
             "weekly_report" -> DailyWeeklyReportEngine.buildWeeklyReport(ctx)
             "daily_report", "summary" -> DailyWeeklyReportEngine.buildDailyReport(ctx)
+            "behavior_trends", "run_behavior_analysis" -> {
+                val windowDays = args.optInt("window_days", LongTermBehaviorAnalyzer.DEFAULT_WINDOW_DAYS)
+                val minDays = args.optInt("min_days", LongTermBehaviorAnalyzer.DEFAULT_MIN_DAYS_FOR_DECISION)
+                LongTermBehaviorAnalyzer.runAnalysisAndUpdateInterventions(ctx, windowDays, minDays).toJson()
+            }
+            "active_interventions" -> {
+                val active = LifeMonitorDatabase.getInstance(ctx).behavioralInterventionDao().getActive()
+                FocusAndDisciplineController.refreshActiveInterventionsCache(active)
+                val arr = JSONArray().apply { active.forEach { put(LongTermBehaviorAnalyzer.interventionToJson(it)) } }
+                JSONObject()
+                    .put("success", true)
+                    .put("count", active.size)
+                    .put("interventions", arr)
+                    .put("message", if (active.isEmpty()) "No active behavioral interventions." else "${active.size} active intervention(s).")
+            }
+            "in_app_breakdown" -> {
+                val dateKey = args.optString("date_key", LifeMonitorPreferences.dateKey())
+                val rows = LifeMonitorDatabase.getInstance(ctx).inAppActivityDailyDao().getForDate(dateKey)
+                val arr = JSONArray().apply {
+                    rows.forEach { r ->
+                        put(
+                            JSONObject()
+                                .put("packageName", r.packageName)
+                                .put("appLabel", r.appLabel)
+                                .put("subActivity", r.subActivity)
+                                .put("minutes", r.durationMs / 60_000L)
+                                .put("nightMinutes", r.nightDurationMs / 60_000L)
+                                .put("sessions", r.sessionCount)
+                                .put("blockedBounces", r.blockedBounceCount)
+                        )
+                    }
+                }
+                JSONObject()
+                    .put("success", true)
+                    .put("dateKey", dateKey)
+                    .put("items", arr)
+                    .put("message", "${rows.size} in-app activity slice(s) recorded for $dateKey.")
+            }
+            "relax_intervention" -> LongTermBehaviorAnalyzer.relaxOrDismissIntervention(
+                ctx = ctx,
+                idOrPackage = args.optString("target", args.optString("package", "")),
+                dismiss = false,
+                reason = args.optString("reason", "")
+            )
+            "dismiss_intervention" -> LongTermBehaviorAnalyzer.relaxOrDismissIntervention(
+                ctx = ctx,
+                idOrPackage = args.optString("target", args.optString("package", "")),
+                dismiss = true,
+                reason = args.optString("reason", "")
+            )
             else -> DailyWeeklyReportEngine.buildDailyReport(ctx)
         }
     }
@@ -262,9 +312,14 @@ object LifeMonitorTools {
     fun declarations(): List<JSONObject> = listOf(
         decl(
             "life_activity_monitor",
-            "Read-only OS telemetry sensor for digital usage, sleep/inactivity windows, weekly trend comparisons, permission checks, and user privacy pause/wipe.",
+            "Read-only OS telemetry sensor & longitudinal behavioral trend analyzer: daily/weekly usage, sleep/inactivity windows, in-app sub-activity breakdown (Reels/Shorts/Stories/DMs), multi-day trend interventions, relax/dismiss controls, and privacy pause/wipe.",
             listOf(
-                Triple("action", "STRING", "status, summary, daily_report, weekly_report, sleep_report, pause_monitoring, resume_monitoring, clear_data"),
+                Triple("action", "STRING", "status, summary, daily_report, weekly_report, sleep_report, behavior_trends, run_behavior_analysis, active_interventions, in_app_breakdown, relax_intervention, dismiss_intervention, pause_monitoring, resume_monitoring, clear_data"),
+                Triple("window_days", "INTEGER", "Longitudinal analysis window in days (7-30, default 14)"),
+                Triple("min_days", "INTEGER", "Minimum active days before restriction decision (3-14, default 5)"),
+                Triple("target", "STRING", "Intervention ID or package name for relax_intervention/dismiss_intervention"),
+                Triple("date_key", "STRING", "yyyy-MM-dd date filter for in_app_breakdown"),
+                Triple("reason", "STRING", "Optional reason for relax_intervention/dismiss_intervention"),
                 Triple("confirmed", "BOOLEAN", "Required true only after explicit user confirmation for clear_data")
             ),
             listOf("action")

@@ -108,8 +108,10 @@ object OfflineMode {
 
     // ---------------------------------------------------------------- SMS settings
 
+    fun hasPin(c: Context): Boolean = !p(c).getString(K_PIN, "").isNullOrEmpty()
+
     fun smsEnabled(c: Context): Boolean =
-        p(c).getBoolean(K_SMS_ON, false) && !p(c).getString(K_PIN, "").isNullOrEmpty()
+        p(c).getBoolean(K_SMS_ON, false) && (hasPin(c) || ownerNumber(c).isNotBlank())
 
     fun setSmsEnabled(c: Context, on: Boolean) {
         p(c).edit().putBoolean(K_SMS_ON, on).apply()
@@ -121,6 +123,8 @@ object OfflineMode {
 
     private const val GUARD = "arkitak_sms_guard"
     private const val K_OWNER = "sms_owner_number"
+    private const val K_THREAD_PREFIX = "sms_thread:"
+    private const val MAX_THREAD_TURNS = 12
     private const val MAX_SENDER_FAILS = 5
     private const val SENDER_LOCK_MS = 10 * 60_000L
     private const val GLOBAL_WINDOW_MS = 60 * 60_000L
@@ -190,9 +194,59 @@ object OfflineMode {
         return a.isNotEmpty() && a == digitsOf(sender)
     }
 
+    /** True when an explicit owner number is configured and [sender] matches it (allows direct SMS without `ARK <pw>`). */
+    fun isAuthorizedDirectOwnerSms(c: Context, sender: String): Boolean {
+        val ownerDigits = digitsOf(ownerNumber(c))
+        val senderDigits = digitsOf(sender)
+        return ownerDigits.length >= 7 && senderDigits.length >= 7 && ownerDigits == senderDigits
+    }
+
     private fun senderKey(sender: String): String {
         val d = digitsOf(sender)
         return if (d.length >= 6) d else sender.trim().lowercase(Locale.ROOT).take(24)
+    }
+
+    fun appendSmsTurn(c: Context, sender: String, role: String, text: String) {
+        val clean = text.trim().take(900)
+        if (clean.isEmpty()) return
+        val key = "$K_THREAD_PREFIX${senderKey(sender)}"
+        val arr = try {
+            org.json.JSONArray(p(c).getString(key, "[]"))
+        } catch (_: Exception) {
+            org.json.JSONArray()
+        }
+        arr.put(
+            org.json.JSONObject()
+                .put("r", if (role == "model") "model" else "user")
+                .put("t", clean)
+        )
+        val trimmed = org.json.JSONArray()
+        val start = (arr.length() - MAX_THREAD_TURNS).coerceAtLeast(0)
+        for (i in start until arr.length()) {
+            arr.optJSONObject(i)?.let { trimmed.put(it) }
+        }
+        p(c).edit().putString(key, trimmed.toString()).apply()
+    }
+
+    fun recentSmsTurns(c: Context, sender: String): List<Pair<String, String>> {
+        val key = "$K_THREAD_PREFIX${senderKey(sender)}"
+        val arr = try {
+            org.json.JSONArray(p(c).getString(key, "[]"))
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val out = ArrayList<Pair<String, String>>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val role = obj.optString("r", "user")
+            val msg = obj.optString("t", "").trim()
+            if (msg.isNotEmpty()) out += role to msg
+        }
+        return out
+    }
+
+    fun clearSmsThread(c: Context, sender: String) {
+        p(c).edit().remove("$K_THREAD_PREFIX${senderKey(sender)}").apply()
     }
 
     /**

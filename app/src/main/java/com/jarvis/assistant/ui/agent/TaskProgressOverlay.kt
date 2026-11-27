@@ -263,8 +263,19 @@ class TaskProgressOverlay(private val context: Context) {
                     preferences.taskOverlayY = params.y
                     return true
                 }
-                // Single tap on the avatar: small glass window with the task steps.
-                toggleSteps()
+                // Single tap on the avatar: open Bubble Gaming Control Panel when Bubble Gaming mode is active,
+                // otherwise open the small glass task steps window.
+                val gamingPrefs = com.jarvis.assistant.gaming.data.GamingPreferencesStore.getInstance(context)
+                val isBubbleGaming = gamingPrefs.overlayConfig.value.presentationMode ==
+                    com.jarvis.assistant.gaming.data.OverlayPresentationMode.BUBBLE &&
+                    (gamingPrefs.activeRunMode.value != com.jarvis.assistant.gaming.data.GamingRunMode.OFF ||
+                        gamingPrefs.monitorEnabled.value)
+                if (isBubbleGaming && lastSnapshot == null) {
+                    com.jarvis.assistant.gaming.overlay.FloatingPerformanceOverlay.getInstance(context)
+                        .toggleBubbleControlPanel()
+                } else {
+                    toggleSteps()
+                }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {

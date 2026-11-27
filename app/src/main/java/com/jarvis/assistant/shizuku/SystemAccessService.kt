@@ -37,7 +37,7 @@ data class SystemOpResult(
 /**
  * Centralized ARKITAK System-Level Capabilities Service (Part E).
  *
- * Exposes all 16 privileged Shizuku/ADB/Root system capabilities through honest, guarded
+ * Exposes full privileged Shizuku/ADB/Root system capabilities through honest, guarded
  * execution and live capability probing. Never fakes execution or claims success when disconnected
  * or restricted by UID 2000 (ADB shell) vs UID 0 (Root).
  */
@@ -249,9 +249,152 @@ class SystemAccessService(
         return SystemOpResult(r.ok, if (r.ok) "Installed $path." else "APK install failed: ${r.out.take(240)}", r.out)
     }
 
+    fun installSplitApks(apkPaths: List<String>, timeoutMs: Long = 180_000L): SystemOpResult {
+        val files = apkPaths.map { File(it.trim()) }.filter { it.path.isNotEmpty() }
+        if (files.isEmpty()) return SystemOpResult(false, "Provide at least one APK file path for split install.")
+        val missing = files.filterNot { it.exists() && it.isFile }
+        if (missing.isNotEmpty()) {
+            return SystemOpResult(false, "Split APK file(s) not found: ${missing.joinToString { it.path }}")
+        }
+        if (!isReady()) return notConnectedResult("Install split APKs")
+        val totalBytes = files.sumOf { it.length().coerceAtLeast(1L) }
+        val createRes = shellRunner("pm install-create -r -d -S $totalBytes", 20_000L)
+        if (!createRes.ok) {
+            return SystemOpResult(false, "pm install-create failed: ${createRes.out.take(200)}", createRes.out)
+        }
+        val sessionId = Regex("\\[(\\d+)]").find(createRes.out)?.groupValues?.getOrNull(1)
+            ?: return SystemOpResult(false, "Could not parse install session ID from: ${createRes.out.take(160)}", createRes.out)
+
+        for ((idx, file) in files.withIndex()) {
+            val safeName = file.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val writeRes = shellRunner(
+                "pm install-write -S ${file.length()} $sessionId ${idx}_$safeName ${q(file.absolutePath)}",
+                timeoutMs
+            )
+            if (!writeRes.ok) {
+                shellRunner("pm install-abandon $sessionId", 10_000L)
+                return SystemOpResult(
+                    false,
+                    "pm install-write failed on ${file.name}: ${writeRes.out.take(200)}",
+                    writeRes.out
+                )
+            }
+        }
+        val commitRes = shellRunner("pm install-commit $sessionId", timeoutMs)
+        if (!commitRes.ok) {
+            shellRunner("pm install-abandon $sessionId", 10_000L)
+            return SystemOpResult(false, "pm install-commit failed: ${commitRes.out.take(220)}", commitRes.out)
+        }
+        return SystemOpResult(
+            true,
+            "Installed ${files.size} split APK(s) via session $sessionId.",
+            commitRes.out
+        )
+    }
+
     fun uninstallPackage(packageName: String, selfPackage: String, confirmed: Boolean = false): SystemOpResult {
         if (packageName == selfPackage) return SystemOpResult(false, "I will not uninstall myself.")
         return runShell("pm uninstall ${q(packageName)}", confirmed = confirmed, timeoutMs = 30_000L)
+    }
+
+    fun suspendPackage(packageName: String, suspend: Boolean, selfPackage: String, confirmed: Boolean = false): SystemOpResult {
+        if (suspend && packageName == selfPackage) return SystemOpResult(false, "Refusing to suspend ARKITAK itself.")
+        val cmd = if (suspend) "pm suspend --user 0 ${q(packageName)}" else "pm unsuspend --user 0 ${q(packageName)}"
+        return runShell(cmd, confirmed = if (!suspend) true else confirmed, timeoutMs = 15_000L)
+    }
+
+    fun hidePackage(packageName: String, hide: Boolean, selfPackage: String, confirmed: Boolean = false): SystemOpResult {
+        if (hide && packageName == selfPackage) return SystemOpResult(false, "Refusing to hide ARKITAK itself.")
+        val cmd = if (hide) "pm hide --user 0 ${q(packageName)}" else "pm unhide --user 0 ${q(packageName)}"
+        return runShell(cmd, confirmed = if (!hide) true else confirmed, timeoutMs = 15_000L)
+    }
+
+    fun manageRole(op: String, role: String = "", packageName: String = "", confirmed: Boolean = false): SystemOpResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return SystemOpResult(false, "RoleManager shell commands require Android 10+ (API 29+).")
+        }
+        val cleanOp = op.lowercase(Locale.ROOT).trim()
+        return when (cleanOp) {
+            "list", "inspect" -> {
+                if (role.isBlank()) runShell("dumpsys role | head -n 90", confirmed = true)
+                else runShell("cmd role get-role-holders --user 0 ${q(role)}", confirmed = true)
+            }
+            "add" -> {
+                if (role.isBlank() || packageName.isBlank()) {
+                    SystemOpResult(false, "Provide both role name and package name to add role holder.")
+                } else {
+                    runShell("cmd role add-role-holder-as-user --user 0 ${q(role)} ${q(packageName)}", confirmed = confirmed)
+                }
+            }
+            "remove" -> {
+                if (role.isBlank() || packageName.isBlank()) {
+                    SystemOpResult(false, "Provide both role name and package name to remove role holder.")
+                } else {
+                    runShell("cmd role remove-role-holder-as-user --user 0 ${q(role)} ${q(packageName)}", confirmed = confirmed)
+                }
+            }
+            else -> SystemOpResult(false, "Unknown role operation '$op'. Use list, add, or remove.")
+        }
+    }
+
+    fun manageOverlays(op: String, overlayPackage: String = "", confirmed: Boolean = false): SystemOpResult {
+        val cleanOp = op.lowercase(Locale.ROOT).trim()
+        return when (cleanOp) {
+            "list", "inspect" -> runShell("cmd overlay list --user 0 | head -n 100", confirmed = true)
+            "enable" -> {
+                if (overlayPackage.isBlank()) SystemOpResult(false, "Specify overlay package name.")
+                else runShell("cmd overlay enable --user 0 ${q(overlayPackage)}", confirmed = confirmed)
+            }
+            "disable" -> {
+                if (overlayPackage.isBlank()) SystemOpResult(false, "Specify overlay package name.")
+                else runShell("cmd overlay disable --user 0 ${q(overlayPackage)}", confirmed = confirmed)
+            }
+            else -> SystemOpResult(false, "Unknown overlay operation '$op'. Use list, enable, or disable.")
+        }
+    }
+
+    fun inspectShortcuts(packageName: String = ""): SystemOpResult {
+        if (!isReady()) return notConnectedResult("Inspect shortcuts")
+        val cmd = if (packageName.isBlank()) {
+            "dumpsys shortcut | grep -E 'Package:|ShortcutInfo' | head -n 80"
+        } else {
+            "cmd shortcut get-shortcuts --user 0 ${q(packageName)} | head -n 90"
+        }
+        val r = shellRunner(cmd, 12_000L)
+        return SystemOpResult(r.ok, if (r.ok) "App shortcuts inspected." else "Shortcut query failed: ${r.out.take(200)}", r.out)
+    }
+
+    fun contentQuery(uri: String, projection: String = "", where: String = ""): SystemOpResult {
+        val cleanUri = uri.trim()
+        if (!cleanUri.startsWith("content://", ignoreCase = true)) {
+            return SystemOpResult(false, "Content query URI must start with content://")
+        }
+        if (!isReady()) return notConnectedResult("Content query")
+        val sb = StringBuilder("content query --uri ").append(q(cleanUri))
+        if (projection.isNotBlank()) sb.append(" --projection ").append(q(projection.trim()))
+        if (where.isNotBlank()) sb.append(" --where ").append(q(where.trim()))
+        sb.append(" | head -n 80")
+        val r = shellRunner(sb.toString(), 15_000L)
+        return SystemOpResult(r.ok, if (r.ok) "Queried $cleanUri." else "Content query failed: ${r.out.take(200)}", r.out)
+    }
+
+    fun statusBarAction(op: String): SystemOpResult {
+        if (!isReady()) return notConnectedResult("Status bar action")
+        val subCmd = when (op.lowercase(Locale.ROOT).trim()) {
+            "expand", "notifications", "expand_notifications" -> "expand-notifications"
+            "settings", "qs", "quick_settings", "expand_settings" -> "expand-settings"
+            "collapse", "close" -> "collapse"
+            else -> return SystemOpResult(false, "Unknown statusbar operation '$op'. Use expand_notifications, expand_settings, or collapse.")
+        }
+        val r = shellRunner("cmd statusbar $subCmd", 8_000L)
+        return SystemOpResult(r.ok, if (r.ok) "Status bar $subCmd executed." else "Status bar failed: ${r.out.take(180)}", r.out)
+    }
+
+    fun resetAppOps(packageName: String, selfPackage: String, confirmed: Boolean = false): SystemOpResult {
+        if (packageName == selfPackage && !confirmed) {
+            return SystemOpResult(false, "Confirm resetting ARKITAK's own AppOps before continuing.", requiresConfirmation = true)
+        }
+        return runShell("cmd appops reset ${q(packageName)}", confirmed = confirmed, timeoutMs = 12_000L)
     }
 
     // 9. Logcat & System Diagnostics
@@ -373,15 +516,18 @@ class SystemAccessService(
             availShell("shell", "Shell Command Execution", "Core", "Guarded sh -c via Shizuku UserService / IRemoteProcess"),
             availShell("binder", "Privileged Binder Calls", "IPC", "SystemServiceHelper + ShizukuBinderWrapper transactRemote"),
             availShell("packages", "Package & App Inspection", "Packages", "pm list packages, dumpsys package, enable/disable, trim"),
+            availShell("suspend_hide", "App Suspend & Hide Control", "Packages", "pm suspend/unsuspend & pm hide/unhide (--user 0)"),
             availShell("processes", "Process & Lifecycle Control", "Processes", "am force-stop, ps, dumpsys activity services"),
             availShell("permissions", "Runtime & Special Permissions", "Security", "pm grant/revoke, notification/accessibility/DND automation"),
-            availShell("appops", "AppOps Inspection & Control", "Security", "cmd appops get/set for special app access"),
+            availShell("appops", "AppOps Inspection, Set & Reset", "Security", "cmd appops get/set/reset for special app access"),
+            availShell("roles_overlays", "Roles & Resource Overlays", "System", "cmd role holder control & cmd overlay list/enable/disable"),
             availShell("settings", "System Settings & Properties", "Config", "settings get/put (system/secure/global) & getprop"),
-            availShell("installer", "APK Installer / Uninstaller", "Packages", "pm install -r -d & guarded pm uninstall"),
+            availShell("installer", "APK & Split-APK Session Installer", "Packages", "pm install -r -d, multi-APK install-create/write/commit & guarded uninstall"),
             availShell("diagnostics", "Dumpsys & Logcat Diagnostics", "Diagnostics", "dumpsys battery/thermal/connectivity & logcat -d"),
             availShell("display", "Display Size & Density Control", "Display", "wm size / wm density / screen brightness & timeout"),
             availShell("input", "Input Injection (Tap/Swipe/Keys)", "Automation", "input tap, input swipe, input keyevent, ASCII typing"),
             availShell("screenshot", "Shell Screenshot Capture", "Media", "screencap -p to PNG storage"),
+            availShell("content_statusbar", "Content Providers, Shortcuts & Status Bar", "System", "content query, cmd shortcut, cmd statusbar expand/collapse"),
             availShell("toggles", "Radios & System Toggles", "Hardware", "svc wifi/data/bluetooth/nfc, airplane, location, DND"),
             availShell("selinux_files", "Protected File Access", "Filesystem", "Shell-readable /sdcard, /data/local/tmp; root-only for /data/data", rootRequired = false),
             availShell("root_fs", "Kernel / Root-Only System Nodes", "Kernel", "Mounting /system rw or reading /data/data private app sandboxes", rootRequired = true),

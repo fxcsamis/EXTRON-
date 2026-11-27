@@ -259,4 +259,88 @@ class ShizukuEnginesTest {
         assertTrue(jsonFile.exists() && jsonFile.length() > 100)
         assertTrue(mdFile.exists() && mdFile.readText().contains("Capability Matrix"))
     }
+
+    @Test
+    fun fullShizukuRestoredCapabilitiesAndSafetyGuardrails() = runBlocking {
+        val ran = mutableListOf<String>()
+        val sys = SystemAccessService(
+            isBinderReady = { true },
+            serverUidProvider = { 2000 },
+            shellRunner = { cmd, _ ->
+                ran += cmd
+                when {
+                    cmd.startsWith("pm install-create") -> ShizukuManager.Result(true, 0, "Success: created install session [9012]")
+                    cmd.startsWith("pm install-write") -> ShizukuManager.Result(true, 0, "Success: streamed bytes")
+                    cmd.startsWith("pm install-commit") -> ShizukuManager.Result(true, 0, "Success")
+                    else -> ShizukuManager.Result(true, 0, "ok")
+                }
+            }
+        )
+
+        // Audit covers all 19 capability categories honestly
+        val caps = sys.auditCapabilities(context)
+        assertEquals(19, caps.size)
+        assertTrue(caps.any { it.id == "suspend_hide" && it.availability == CapabilityAvailability.AVAILABLE })
+        assertTrue(caps.any { it.id == "roles_overlays" && it.availability == CapabilityAvailability.AVAILABLE })
+        assertTrue(caps.any { it.id == "content_statusbar" && it.availability == CapabilityAvailability.AVAILABLE })
+        assertTrue(caps.any { it.id == "root_fs" && it.availability == CapabilityAvailability.ROOT_ONLY })
+
+        // Self-immunity: suspend/hide/reset on ARKITAK itself must be blocked/confirmed safely
+        val selfSuspend = sys.suspendPackage(context.packageName, true, context.packageName, confirmed = true)
+        assertFalse(selfSuspend.success)
+        val selfHide = sys.hidePackage(context.packageName, true, context.packageName, confirmed = true)
+        assertFalse(selfHide.success)
+
+        // Mutating actions require explicit confirmation before executing
+        val unconfirmedSuspend = sys.suspendPackage("com.example.demo", true, context.packageName, confirmed = false)
+        assertFalse(unconfirmedSuspend.success)
+        assertTrue(unconfirmedSuspend.requiresConfirmation)
+        assertTrue(ran.isEmpty())
+
+        val okSuspend = sys.suspendPackage("com.example.demo", true, context.packageName, confirmed = true)
+        assertTrue(okSuspend.success)
+        assertTrue(ran.last().contains("pm suspend --user 0 'com.example.demo'"))
+
+        val okHide = sys.hidePackage("com.example.demo", false, context.packageName, confirmed = true)
+        assertTrue(okHide.success)
+        assertTrue(ran.last().contains("pm unhide --user 0 'com.example.demo'"))
+
+        val okRole = sys.manageRole("add", "android.app.role.ASSISTANT", "com.example.demo", confirmed = true)
+        assertTrue(okRole.success)
+        assertTrue(ran.last().contains("cmd role add-role-holder-as-user --user 0 'android.app.role.ASSISTANT' 'com.example.demo'"))
+
+        val okOverlay = sys.manageOverlays("enable", "com.android.overlay.demo", confirmed = true)
+        assertTrue(okOverlay.success)
+        assertTrue(ran.last().contains("cmd overlay enable --user 0 'com.android.overlay.demo'"))
+
+        val okResetOps = sys.resetAppOps("com.example.demo", context.packageName, confirmed = true)
+        assertTrue(okResetOps.success)
+        assertTrue(ran.last().contains("cmd appops reset 'com.example.demo'"))
+
+        // Split APK session install creates temporary APKs, streams writes, and commits session 9012
+        val baseApk = File(context.cacheDir, "split_base.apk").apply { writeBytes(ByteArray(32) { 1 }) }
+        val abiApk = File(context.cacheDir, "split_arm64.apk").apply { writeBytes(ByteArray(16) { 2 }) }
+        try {
+            val splitRes = sys.installSplitApks(listOf(baseApk.absolutePath, abiApk.absolutePath))
+            assertTrue(splitRes.success)
+            assertTrue(ran.any { it.startsWith("pm install-create -r -d -S 48") })
+            assertTrue(ran.any { it.contains("pm install-write -S 32 9012") })
+            assertTrue(ran.any { it.contains("pm install-write -S 16 9012") })
+            assertTrue(ran.any { it == "pm install-commit 9012" })
+        } finally {
+            baseApk.delete()
+            abiApk.delete()
+        }
+
+        // Verify ShizukuTool declaration includes restored actions
+        val actionDesc = ShizukuTool.declaration()
+            .getJSONObject("parameters")
+            .getJSONObject("properties")
+            .getJSONObject("action")
+            .getString("description")
+        assertTrue(actionDesc.contains("install_split_apks"))
+        assertTrue(actionDesc.contains("suspend_app"))
+        assertTrue(actionDesc.contains("roles"))
+        assertTrue(actionDesc.contains("reset_appops"))
+    }
 }

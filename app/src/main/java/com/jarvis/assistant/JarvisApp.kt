@@ -167,6 +167,7 @@ class JarvisApp : Application() {
             appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 try { com.jarvis.assistant.lifemonitor.SmartRoutineScheduler.rescheduleAllAlarms(this@JarvisApp) } catch (_: Throwable) {}
                 try { com.jarvis.assistant.automation.scheduler.ScheduledTaskManager.rescheduleActiveOnBoot(this@JarvisApp) } catch (_: Throwable) {}
+                try { com.jarvis.assistant.automation.agent.AutonomousIntelligenceWorker.schedulePeriodic(this@JarvisApp) } catch (_: Throwable) {}
             }
         } catch (_: Throwable) {}
 

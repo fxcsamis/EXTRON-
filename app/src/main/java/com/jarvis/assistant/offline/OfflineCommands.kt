@@ -89,6 +89,7 @@ SMS দিয়ে: ARK <password> <কমান্ড>   যেমন: ARK akt
         if (!viaSms && has(t, "self review", "improvement report", "kemon korcho", "উন্নতির রিপোর্ট", "সেলফ রিভিউ")) {
             return try { com.jarvis.assistant.selfimprove.SelfImprove.summaryText(c) } catch (e: Exception) { "Review পড়া গেল না: ${e.message}" }
         }
+        gamingCmd(c, t, viaSms)?.let { return it }
         offlineCmd(c, t)?.let { return it }
         smsCmd(c, t, activity, viaSms)?.let { return it }
 
@@ -163,6 +164,59 @@ SMS দিয়ে: ARK <password> <কমান্ড>   যেমন: ARK akt
     }
 
     private fun gb(bytes: Long): String = "%.1f GB".format(bytes / 1073741824.0)
+
+    // ---------------------------------------------------------------- gaming / monitor / cooling offline shortcuts
+
+    private fun gamingCmd(c: Context, t: String, viaSms: Boolean): String? {
+        return try {
+            when {
+                !viaSms && (t == "gaming hub" || t == "gaming hub kholo" || t == "open gaming hub") -> {
+                    c.startActivity(Intent(c, com.jarvis.assistant.gaming.ui.GamingHubActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    "Gaming & Performance Monitor Hub খুলছি।"
+                }
+                !viaSms && (t == "overlay design" || t == "overlay customize" || t == "overly degain change") -> {
+                    c.startActivity(Intent(c, com.jarvis.assistant.gaming.ui.OverlayConfigActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    "Floating Overlay Customizer খুলছি।"
+                }
+                t == "fps monitor" || t == "fps monitoring" -> {
+                    com.jarvis.assistant.gaming.GamingModeEngine.getInstance(c)
+                        .startMonitor(setOf(com.jarvis.assistant.gaming.data.MetricModuleId.FPS))
+                }
+                t == "full monitor" || t == "full system monitor" || t == "monitor on" -> {
+                    com.jarvis.assistant.gaming.GamingModeEngine.getInstance(c).startMonitor(emptySet())
+                }
+                t == "monitor off" || t == "monitor stop" -> {
+                    com.jarvis.assistant.gaming.GamingModeEngine.getInstance(c).stopMonitor()
+                }
+                t == "game lock" || t == "game locked" || t == "game locked kora dao" -> {
+                    com.jarvis.assistant.gaming.overlay.GameGestureLockManager.getInstance(c).enableLock().second
+                }
+                t == "unlock game" || t == "game unlock" -> {
+                    com.jarvis.assistant.gaming.overlay.GameGestureLockManager.getInstance(c).disableLock()
+                }
+                t == "gaming mode" || t == "gaming mode on" -> kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    com.jarvis.assistant.gaming.GamingModeEngine.getInstance(c)
+                        .switchMode(com.jarvis.assistant.gaming.data.GamingRunMode.GAMING).messageBn
+                }
+                t == "balanced mode" || t == "balanced mode on" -> kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    com.jarvis.assistant.gaming.GamingModeEngine.getInstance(c)
+                        .switchMode(com.jarvis.assistant.gaming.data.GamingRunMode.BALANCED).messageBn
+                }
+                t == "gaming off" || t == "gaming mode off" -> kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    com.jarvis.assistant.gaming.GamingModeEngine.getInstance(c).deactivateAll().messageBn
+                }
+                t == "cooling mode" || t == "smart cooling" -> kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    com.jarvis.assistant.gaming.thermal.SmartCoolingEngine.runSmartCoolingPass(c).adviceBn
+                }
+                t == "unfreeze all" -> kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    com.jarvis.assistant.gaming.freeze.AppFreezeManager.getInstance(c).emergencyUnfreezeAll().message
+                }
+                else -> null
+            }
+        } catch (e: Exception) {
+            "Gaming কমান্ড চালানো যায়নি: ${e.message}"
+        }
+    }
 
     // ---------------------------------------------------------------- offline mode / sms settings
 

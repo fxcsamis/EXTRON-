@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class GeminiLiveWebSocket(
@@ -60,6 +61,8 @@ class GeminiLiveWebSocket(
 
     private var sessionRenewalJob: Job? = null
     private var reconnectJob: Job? = null
+    private val reconnectAttempts = AtomicInteger(0)
+    @Volatile private var lastErrorWasQuota = false
     @Volatile private var resumeHandle: String? = null
     @Volatile private var turnDoneSent = false
     private var turnDoneFallbackJob: Job? = null
@@ -70,6 +73,8 @@ class GeminiLiveWebSocket(
     fun connect(scope: CoroutineScope) {
         coroutineScope = scope
         isManuallyStopped.set(false)
+        reconnectAttempts.set(0)
+        lastErrorWasQuota = false
         initiateConnection()
     }
 
@@ -133,11 +138,13 @@ class GeminiLiveWebSocket(
                     val isQuotaError = reason.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
                                        reason.contains("quota", ignoreCase = true)
                     if (isQuotaError) {
+                        lastErrorWasQuota = true
                         Log.w(TAG, "Gemini rate-limited or connection collision (code=$code, reason=$reason). Retrying in cooldown...")
                         listener.onConnectionStateChanged("COOLDOWN • RETRYING")
                         scheduleReconnect()
                         return
                     }
+                    lastErrorWasQuota = false
 
                     if (code == 1008) {
                         val isModelError = reason.contains("BidiGenerateContent", ignoreCase = true) ||
@@ -193,14 +200,17 @@ class GeminiLiveWebSocket(
                     }
 
                     if (isQuotaError) {
+                        lastErrorWasQuota = true
                         Log.w(TAG, "Quota / rate limit hit (HTTP $code: $errorMsg). Retrying in cooldown...")
                         listener.onConnectionStateChanged("COOLDOWN • RETRYING")
                         scheduleReconnect()
                         return
                     }
+                    lastErrorWasQuota = false
 
                     if (!isManuallyStopped.get()) {
                         listener.onError("Connection lost: $errorMsg. Retrying...", isFatal = false, errorCode = "CONNECTION_ERROR")
+                        listener.onConnectionStateChanged("RECONNECTING...")
                         scheduleReconnect()
                     } else {
                         listener.onConnectionStateChanged("OFFLINE")
@@ -302,6 +312,8 @@ class GeminiLiveWebSocket(
             // 0. Server setupComplete handshake acknowledgment
             if (json.has("setupComplete")) {
                 Log.i(TAG, "Server acknowledged setup: setupComplete received. Session is now LIVE!")
+                reconnectAttempts.set(0)
+                lastErrorWasQuota = false
                 if (!isSetupComplete.getAndSet(true)) {
                     listener.onConnectionStateChanged("LIVE")
                     startSessionRenewal()
@@ -311,6 +323,8 @@ class GeminiLiveWebSocket(
 
             // Ensure session is marked ready if server sends content before explicit setupComplete
             if (!isSetupComplete.get() && (json.has("serverContent") || json.has("toolCall"))) {
+                reconnectAttempts.set(0)
+                lastErrorWasQuota = false
                 isSetupComplete.set(true)
                 listener.onConnectionStateChanged("LIVE")
                 startSessionRenewal()
@@ -593,10 +607,14 @@ class GeminiLiveWebSocket(
 
     private fun scheduleReconnect() {
         reconnectJob?.cancel()
+        val attempt = reconnectAttempts.getAndIncrement()
+        val expDelayMs = minOf(30_000L, 1_000L shl attempt.coerceAtMost(5))
+        val delayMs = if (lastErrorWasQuota) maxOf(expDelayMs, 5_000L) else expDelayMs
         reconnectJob = coroutineScope?.launch(Dispatchers.IO) {
-            delay(500)
+            Log.d(TAG, "Scheduling reconnect attempt #${attempt + 1} in ${delayMs}ms (quota=$lastErrorWasQuota)")
+            delay(delayMs)
             if (!isManuallyStopped.get()) {
-                Log.d(TAG, "Attempting auto-reconnect...")
+                Log.d(TAG, "Attempting auto-reconnect (#${attempt + 1})...")
                 initiateConnection()
             }
         }

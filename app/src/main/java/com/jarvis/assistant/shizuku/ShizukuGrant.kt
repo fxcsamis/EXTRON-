@@ -42,7 +42,9 @@ object ShizukuGrant {
         "WRITE_SETTINGS" to "write settings", "REQUEST_INSTALL_PACKAGES" to "install apps", "SCHEDULE_EXACT_ALARM" to "exact alarms",
         "RUN_IN_BACKGROUND" to "run in background", "RUN_ANY_IN_BACKGROUND" to "run any in background", "PROJECT_MEDIA" to "screen capture",
         "ACCESS_RESTRICTED_SETTINGS" to "restricted settings", "POST_NOTIFICATION" to "notifications",
-        "USE_FULL_SCREEN_INTENT" to "full-screen alerts"
+        "USE_FULL_SCREEN_INTENT" to "full-screen alerts", "READ_CLIPBOARD" to "read clipboard",
+        "START_ACTIVITIES_FROM_BACKGROUND" to "background activity start",
+        "SYSTEM_EXEMPT_FROM_SUSPENSION" to "exempt from suspension"
     )
 
     /** Keys of PhoneAccess.statusMap that matter for "everything works". */

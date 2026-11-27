@@ -81,6 +81,16 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnRunBehaviorAnalysis.setOnClickListener {
+            lifecycleScope.launch {
+                val rep = withContext(Dispatchers.IO) {
+                    LongTermBehaviorAnalyzer.runAnalysisAndUpdateInterventions(this@DailyLifeDashboardActivity)
+                }
+                showTextDialog("Multi-Day Behavioral Analysis", rep.summaryMessage)
+                refreshDashboard()
+            }
+        }
+
         binding.btnStartClassFocus.setOnClickListener {
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
@@ -211,6 +221,9 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
                     LifeMonitorDatabase.getInstance(this@DailyLifeDashboardActivity).routineTaskDao().getAll()
                 )
             }
+            val activeInterventions = withContext(Dispatchers.IO) {
+                LifeMonitorDatabase.getInstance(this@DailyLifeDashboardActivity).behavioralInterventionDao().getActive()
+            }
 
             val tf = SimpleDateFormat("hh:mm a", Locale.US)
             val sleepStr = if (summary.estimatedSleepStartMs > 0) tf.format(Date(summary.estimatedSleepStartMs)) else "Unconfirmed"
@@ -220,6 +233,14 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
                 "Sleep: $sleepStr (${summary.confidenceLevel}) • Wake: $wakeStr\n" +
                     "Today Screen Time: ${totalMin}m | Social: ${summary.socialMinutes}m | Reels: ${summary.reelsMinutes}m | Games: ${summary.gamingMinutes}m\n" +
                     summary.confidenceReason
+
+            binding.tvBehaviorTrendsStatus.text = if (activeInterventions.isEmpty()) {
+                "No active trend interventions yet (multi-day minimum ${LongTermBehaviorAnalyzer.DEFAULT_MIN_DAYS_FOR_DECISION} days)."
+            } else {
+                activeInterventions.joinToString("\n") {
+                    "• ${it.targetLabel} [${it.subActivity}] -> ${it.interventionType} (${it.status})"
+                }
+            }
 
             binding.tvEnglishProgress.text = english.optString("summary")
             renderRoutineTasks(tasks)

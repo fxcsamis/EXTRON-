@@ -19,7 +19,8 @@ object SubTaskPlanParser {
         "vault_list", "open_vault", "shizuku", "grant_shizuku_access", "deny_shizuku_access",
         "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
         "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media",
-        "shizuku_automation", "run_remote_command"
+        "shizuku_automation", "run_remote_command",
+        "gaming_app_freeze", "gaming_command_center"
     )
 
     private val ACTION_VERB_LEAD = Regex(
