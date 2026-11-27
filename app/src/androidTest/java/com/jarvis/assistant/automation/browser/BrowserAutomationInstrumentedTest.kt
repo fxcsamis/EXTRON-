@@ -3,6 +3,8 @@ package com.jarvis.assistant.automation.browser
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Intent
+import android.os.ParcelFileDescriptor
+import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.core.app.ApplicationProvider
@@ -23,9 +25,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.regex.Pattern
 
 @RunWith(AndroidJUnit4::class)
 class BrowserAutomationInstrumentedTest {
@@ -51,6 +56,12 @@ class BrowserAutomationInstrumentedTest {
                 uiAuto.serviceInfo = info
             }
         }
+        runCatching { uiDevice.wakeUp() }
+        runShell("wm dismiss-keyguard")
+        clearColdBootSystemDialogsIfAny()
+        runCatching { uiDevice.pressHome() }
+        runCatching { uiDevice.waitForIdle(2_000L) }
+
         webRoot = File(context.cacheDir, "arkitak_browser_test_root").apply {
             deleteRecursively()
             mkdirs()
@@ -70,6 +81,47 @@ class BrowserAutomationInstrumentedTest {
             LocalHttpServer.stop(serverPort)
         }
         webRoot.deleteRecursively()
+    }
+
+    private fun runShell(cmd: String): String = runCatching {
+        val pfd: ParcelFileDescriptor = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd)
+        BufferedReader(InputStreamReader(ParcelFileDescriptor.AutoCloseInputStream(pfd))).use { reader ->
+            reader.readText()
+        }
+    }.getOrDefault("")
+
+    private fun clearColdBootSystemDialogsIfAny() {
+        try {
+            runShell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+            val btnPattern = Pattern.compile("^(wait|close app|ok|got it|dismiss)$", Pattern.CASE_INSENSITIVE)
+            repeat(3) {
+                val dismissBtn = uiDevice.findObject(By.pkg("android").text(btnPattern))
+                    ?: uiDevice.findObject(By.pkg("com.android.systemui").text(btnPattern))
+                    ?: uiDevice.findObject(By.text(btnPattern))
+                if (dismissBtn != null) {
+                    Log.w(TAG, "Dismissing system dialog button='${dismissBtn.text}'")
+                    dismissBtn.click()
+                    runShell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+                    Thread.sleep(400L)
+                } else {
+                    return
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "clearColdBootSystemDialogsIfAny skipped: ${t.message}")
+        }
+    }
+
+    private fun collectNodeTexts(root: AccessibilityNodeInfo?, out: MutableList<String>, limit: Int = 8) {
+        if (root == null || out.size >= limit) return
+        val txt = root.text?.toString()?.trim().orEmpty()
+        if (txt.isNotBlank() && txt !in out) out += txt.take(60)
+        val desc = root.contentDescription?.toString()?.trim().orEmpty()
+        if (desc.isNotBlank() && desc !in out && out.size < limit) out += desc.take(60)
+        for (i in 0 until root.childCount) {
+            if (out.size >= limit) break
+            collectNodeTexts(root.getChild(i), out, limit)
+        }
     }
 
     private fun findBrowserRoot(expectedPackage: String): AccessibilityNodeInfo? {
@@ -96,8 +148,16 @@ class BrowserAutomationInstrumentedTest {
         val activePkg = runCatching { uiAuto.rootInActiveWindow?.packageName?.toString() }.getOrNull()
         val devicePkg = runCatching { uiDevice.currentPackageName }.getOrNull()
         val windowList = windows.joinToString("; ") { w ->
-            val pkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
-            "type=${w.type},active=${w.isActive},pkg=$pkg"
+            val root = runCatching { w.root }.getOrNull()
+            val pkg = root?.packageName?.toString()
+            val snippet = if (w.isActive && pkg == "android") {
+                val texts = mutableListOf<String>()
+                collectNodeTexts(root, texts)
+                if (texts.isNotEmpty()) ",texts=${texts.joinToString("|")}" else ""
+            } else {
+                ""
+            }
+            "type=${w.type},active=${w.isActive},pkg=$pkg$snippet"
         }
         return "devicePkg=$devicePkg, activeRootPkg=$activePkg, windows=[$windowList]"
     }
@@ -165,11 +225,15 @@ class BrowserAutomationInstrumentedTest {
             assertEquals(Intent.ACTION_VIEW, launchedIntents.single().action)
             assertEquals(localUrl, launchedIntents.single().dataString)
 
-            // Wait up to 15s for cold-start browser / WebView window to settle on CI emulator
+            // Wait up to 20s for cold-start browser / WebView window to settle on CI emulator,
+            // clearing any cold-boot ANR/system modal dialogs if they block window focus.
             uiDevice.wait(Until.hasObject(By.pkg(browserPkg)), 10_000L)
             var browserRoot = findBrowserRoot(browserPkg)
-            val deadlineMs = System.currentTimeMillis() + 5_000L
-            while (browserRoot == null && System.currentTimeMillis() < deadlineMs) {
+            val deadlineMs = System.currentTimeMillis() + 10_000L
+            while (browserRoot == null && uiDevice.currentPackageName != browserPkg && System.currentTimeMillis() < deadlineMs) {
+                if (uiDevice.currentPackageName == "android") {
+                    clearColdBootSystemDialogsIfAny()
+                }
                 Thread.sleep(250L)
                 browserRoot = findBrowserRoot(browserPkg)
             }
@@ -228,5 +292,9 @@ class BrowserAutomationInstrumentedTest {
             assertFalse(result.launched)
             assertTrue(result.message.contains("No web browser", ignoreCase = true))
         }
+    }
+
+    companion object {
+        private const val TAG = "BrowserAutomationTest"
     }
 }

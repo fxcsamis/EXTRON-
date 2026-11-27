@@ -15,6 +15,8 @@ if [ "$DO_EXIT" -ne 0 ]; then
   exit "$DO_EXIT"
 fi
 
+adb shell wm dismiss-keyguard 2>/dev/null || true
+adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS 2>/dev/null || true
 adb logcat -c
 
 set +e
@@ -29,7 +31,7 @@ done
 
 adb exec-out screencap -p > emulator-screen-end.png 2>/dev/null || true
 adb shell dumpsys window windows > emulator-dumpsys-windows.txt 2>/dev/null || true
-adb logcat -d -s PanicHardeningTest DeviceOwnerManager PanicController AndroidRuntime > emulator-panic-logcat.txt 2>/dev/null || true
+adb logcat -d -s PanicHardeningTest BrowserAutomationTest DeviceOwnerManager PanicController AndroidRuntime > emulator-panic-logcat.txt 2>/dev/null || true
 
 echo "=== PART J & PART K INSTRUMENTATION EVIDENCE ==="
 tail -n 150 emulator-panic-logcat.txt 2>/dev/null || true

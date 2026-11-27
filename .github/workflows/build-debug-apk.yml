@@ -75,7 +75,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: arkitak-debug-apk
-          retention-days: 3
+          retention-days: 1
           path: app/build/outputs/apk/debug/*.apk
       - name: Publish APK to GitHub Release
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/cleanup')
@@ -130,7 +130,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: emulator-test-reports-and-logcat
-          retention-days: 3
+          retention-days: 1
           path: |
             emulator-panic-logcat.txt
             emulator-screen-end.png
