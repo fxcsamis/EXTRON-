@@ -16,15 +16,6 @@ object Immersive {
         if (window == null) return
         try {
             val decor = window.decorView
-            val controller = WindowInsetsControllerCompat(window, decor)
-            if (controller.systemBarsBehavior != WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE) {
-                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-            val rootInsets = if (decor.isAttachedToWindow) ViewCompat.getRootWindowInsets(decor) else null
-            val barsVisible = rootInsets == null || rootInsets.isVisible(WindowInsetsCompat.Type.systemBars())
-            if (barsVisible) {
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val targetMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -34,6 +25,27 @@ object Immersive {
                     lp.layoutInDisplayCutoutMode = targetMode
                     window.attributes = lp
                 }
+            }
+            if (!decor.isAttachedToWindow) {
+                decor.post { applyInsetsOnly(window) }
+                return
+            }
+            applyInsetsOnly(window)
+        } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("Immersive", e) }
+    }
+
+    private fun applyInsetsOnly(window: Window) {
+        try {
+            val decor = window.decorView
+            if (!decor.isAttachedToWindow) return
+            val controller = WindowInsetsControllerCompat(window, decor)
+            if (controller.systemBarsBehavior != WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE) {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+            val rootInsets = ViewCompat.getRootWindowInsets(decor)
+            val barsVisible = rootInsets == null || rootInsets.isVisible(WindowInsetsCompat.Type.systemBars())
+            if (barsVisible) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
             }
         } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("Immersive", e) }
     }

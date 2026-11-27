@@ -37,6 +37,7 @@ class HomeFragment : Fragment() {
     private val viewModel: MainViewModel get() = (requireActivity() as MainActivity).viewModel
     private val preferences by lazy { JarvisApp.instance.preferences }
 
+    private var orbWebView: WebView? = null
     private var isPageLoaded = false
     private var pendingOrbState: String? = null
     private var pendingThemeKey: String? = null
@@ -118,84 +119,111 @@ class HomeFragment : Fragment() {
 
         updateHomeHeaderAndVoiceStatus()
         observeViewModel()
-        checkLocationAndFetchWeather()
+        // Defer Chromium WebView inflation & page load until after MainActivity's first frame
+        // commits so SurfaceSyncGroup does not time out waiting on WebView/GPU initialization.
+        binding.orbWebViewHost.post {
+            if (_binding != null && isAdded) {
+                setupOrbWebView()
+            }
+        }
+        view.post {
+            if (_binding != null && isAdded && isResumed) {
+                checkLocationAndFetchWeather()
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupOrbWebView() {
-        binding.orbWebView.apply {
-            setBackgroundColor(Color.TRANSPARENT)
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        val host = _binding?.orbWebViewHost ?: return
+        if (orbWebView != null) return
+        val wv = try {
+            WebView(requireContext()).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setBackgroundColor(Color.TRANSPARENT)
 
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                allowFileAccess = true
-                allowContentAccess = true
-                @Suppress("DEPRECATION")
-                allowFileAccessFromFileURLs = true
-                @Suppress("DEPRECATION")
-                allowUniversalAccessFromFileURLs = true
-                cacheMode = WebSettings.LOAD_DEFAULT
-            }
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    allowFileAccess = true
+                    allowContentAccess = true
+                    @Suppress("DEPRECATION")
+                    allowFileAccessFromFileURLs = true
+                    @Suppress("DEPRECATION")
+                    allowUniversalAccessFromFileURLs = true
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                }
 
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    isPageLoaded = true
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        isPageLoaded = true
+                        view?.setLayerType(View.LAYER_TYPE_HARDWARE, null)
 
-                    // Sync Theme
-                    val currentTheme = pendingThemeKey ?: preferences.appTheme
-                    val customHex = pendingCustomHex ?: preferences.customThemeColor
-                    setOrbTheme(currentTheme, customHex)
+                        // Sync Theme
+                        val currentTheme = pendingThemeKey ?: preferences.appTheme
+                        val customHex = pendingCustomHex ?: preferences.customThemeColor
+                        setOrbTheme(currentTheme, customHex)
 
-                    // Sync State
-                    val state = pendingOrbState ?: when (viewModel.conversationState.value) {
-                        ConversationState.LISTENING -> "listening"
-                        ConversationState.SPEAKING -> "speaking"
-                        ConversationState.THINKING -> "thinking"
-                        ConversationState.IDLE -> "idle"
+                        // Sync State
+                        val state = pendingOrbState ?: when (viewModel.conversationState.value) {
+                            ConversationState.LISTENING -> "listening"
+                            ConversationState.SPEAKING -> "speaking"
+                            ConversationState.THINKING -> "thinking"
+                            ConversationState.IDLE -> "idle"
+                        }
+                        setOrbState(state)
                     }
-                    setOrbState(state)
                 }
+
+                // Single tap detection triggers mic/conversation without interrupting 3D rotation drag
+                val gestureDetector = GestureDetector(requireContext(), object : GestureDetector.SimpleOnGestureListener() {
+                    override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                        (activity as? MainActivity)?.handleMicOrOrbClick()
+                        return true
+                    }
+
+                    override fun onLongPress(e: MotionEvent) {
+                        (activity as? MainActivity)?.handleHoldMicOrOrb()
+                    }
+                })
+
+                setOnTouchListener { v, event ->
+                    gestureDetector.onTouchEvent(event)
+                    v.onTouchEvent(event)
+                }
+
+                loadUrl("file:///android_asset/orb.html?embedded=1")
             }
+        } catch (_: Throwable) {
+            null
+        } ?: return
 
-            // Single tap detection triggers mic/conversation without interrupting 3D rotation drag
-            val gestureDetector = GestureDetector(requireContext(), object : GestureDetector.SimpleOnGestureListener() {
-                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    (activity as? MainActivity)?.handleMicOrOrbClick()
-                    return true
-                }
-
-                override fun onLongPress(e: MotionEvent) {
-                    (activity as? MainActivity)?.handleHoldMicOrOrb()
-                }
-            })
-
-            setOnTouchListener { v, event ->
-                gestureDetector.onTouchEvent(event)
-                v.onTouchEvent(event)
-            }
-
-            loadUrl("file:///android_asset/orb.html?embedded=1")
-        }
+        orbWebView = wv
+        host.removeAllViews()
+        host.addView(wv)
     }
 
     fun setOrbState(state: String) {
         pendingOrbState = state
-        if (!isPageLoaded) return
+        val wv = orbWebView
+        if (!isPageLoaded || wv == null) return
         activity?.runOnUiThread {
-            binding.orbWebView.evaluateJavascript("window.JarvisOrb && window.JarvisOrb.setState('$state');", null)
+            orbWebView?.evaluateJavascript("window.JarvisOrb && window.JarvisOrb.setState('$state');", null)
         }
     }
 
     fun setOrbTheme(themeKey: String, customHex: String?) {
         pendingThemeKey = themeKey
         pendingCustomHex = customHex
-        if (!isPageLoaded) return
+        val wv = orbWebView
+        if (!isPageLoaded || wv == null) return
         activity?.runOnUiThread {
             if (themeKey == "custom" && !customHex.isNullOrBlank()) {
-                binding.orbWebView.evaluateJavascript("window.JarvisOrb && window.JarvisOrb.setBackground('$customHex');", null)
+                orbWebView?.evaluateJavascript("window.JarvisOrb && window.JarvisOrb.setBackground('$customHex');", null)
             } else {
                 val mapped = when (themeKey) {
                     "dark" -> "dark"
@@ -203,26 +231,29 @@ class HomeFragment : Fragment() {
                     "sunset" -> "sunset"
                     else -> "light"
                 }
-                binding.orbWebView.evaluateJavascript("window.JarvisOrb && window.JarvisOrb.setTheme('$mapped');", null)
+                orbWebView?.evaluateJavascript("window.JarvisOrb && window.JarvisOrb.setTheme('$mapped');", null)
             }
         }
     }
 
     private fun pushExternalAudio(amp: Float, bass: Float, high: Float) {
-        if (!isPageLoaded) return
+        val wv = orbWebView
+        if (!isPageLoaded || wv == null) return
         val now = System.currentTimeMillis()
         if (now - lastAudioPushTime < 66L) return // ~15 calls per second is plenty for the orb and halves the JS calls
         lastAudioPushTime = now
         activity?.runOnUiThread {
-            binding.orbWebView.evaluateJavascript("window.JarvisOrb && window.JarvisOrb.setExternalAudio($amp, $bass, $high);", null)
+            orbWebView?.evaluateJavascript("window.JarvisOrb && window.JarvisOrb.setExternalAudio($amp, $bass, $high);", null)
         }
     }
 
     override fun onResume() {
         super.onResume()
         com.jarvis.assistant.util.ThemeManager.applyDynamicBackground(binding.root)
-        binding.orbWebView.onResume()
-        binding.orbWebView.resumeTimers()
+        orbWebView?.let {
+            it.onResume()
+            it.resumeTimers()
+        }
         renderTaskFallback(com.jarvis.assistant.automation.agent.AgentTaskEngine.taskState.value)
 
         // Sync theme with settings
@@ -236,38 +267,48 @@ class HomeFragment : Fragment() {
 
     override fun onPause() {
         super.onPause()
-        binding.orbWebView.onPause()
-        binding.orbWebView.pauseTimers()
+        orbWebView?.let {
+            it.onPause()
+            it.pauseTimers()
+        }
     }
 
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         if (!hidden && _binding != null) {
             binding.root.visibility = View.VISIBLE
-            binding.orbWebView.visibility = View.VISIBLE
-            binding.orbWebView.onResume()
-            binding.orbWebView.resumeTimers()
+            orbWebView?.let {
+                it.visibility = View.VISIBLE
+                it.onResume()
+                it.resumeTimers()
+            }
             com.jarvis.assistant.util.ThemeManager.applyDynamicBackground(binding.root)
             setOrbTheme(preferences.appTheme, preferences.customThemeColor)
             updateHomeHeaderAndVoiceStatus()
         } else if (hidden && _binding != null) {
-            binding.orbWebView.onPause()
-            binding.orbWebView.pauseTimers()
-            binding.orbWebView.visibility = View.GONE
+            orbWebView?.let {
+                it.onPause()
+                it.pauseTimers()
+                it.visibility = View.GONE
+            }
             binding.root.visibility = View.GONE
         }
     }
 
     private fun checkLocationAndFetchWeather() {
+        if (!isAdded || _binding == null) return
         if (PermissionHelper.hasLocationPermission(requireContext())) {
             fetchLiveWeather()
-        } else {
+        } else if (com.jarvis.assistant.ui.setup.SetupActivity.shownThisProcess) {
             locationPermissionLauncher.launch(
                 arrayOf(
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 )
             )
+        } else {
+            binding.tvWeatherCondition.text = "Location Permission Needed"
+            binding.tvWeatherDetails.text = "Tap here to grant location for accurate weather"
         }
     }
 
@@ -612,6 +653,13 @@ class HomeFragment : Fragment() {
 
     override fun onDestroyView() {
         super.onDestroyView()
+        orbWebView?.apply {
+            stopLoading()
+            removeAllViews()
+            destroy()
+        }
+        orbWebView = null
+        isPageLoaded = false
         _binding = null
     }
 }

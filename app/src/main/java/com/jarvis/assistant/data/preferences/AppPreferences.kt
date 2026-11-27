@@ -11,30 +11,38 @@ import com.jarvis.assistant.data.model.ChatTurn
 import com.jarvis.assistant.data.model.GeminiConstants
 
 class AppPreferences(context: Context) {
-    private val prefs: SharedPreferences = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-    private val secureApiPrefs: SharedPreferences? = try {
-        val masterKey = MasterKey.Builder(context.applicationContext)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context.applicationContext,
-            ENCRYPTED_API_PREF_NAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    } catch (e: Exception) {
-        Log.e(TAG, "Secure API-key storage could not be initialized", e)
-        null
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    private val secureApiPrefs: SharedPreferences? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        val created = try {
+            val masterKey = MasterKey.Builder(appContext)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                appContext,
+                ENCRYPTED_API_PREF_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Secure API-key storage could not be initialized", e)
+            null
+        }
+        migrateApiKeyToEncryptedStorage(created)
+        created
     }
     private val gson = Gson()
 
     init {
-        migrateApiKeyToEncryptedStorage()
         val current = prefs.getString(KEY_MODEL, null)
         if (current == null || current !in GeminiConstants.SUPPORTED_MODELS) {
             prefs.edit().putString(KEY_MODEL, GeminiConstants.DEFAULT_MODEL).apply()
         }
+    }
+
+    fun warmUp() {
+        secureApiPrefs
     }
 
     companion object {
@@ -212,10 +220,10 @@ class AppPreferences(context: Context) {
 
     val canStoreApiKeySecurely: Boolean get() = secureApiPrefs != null
 
-    private fun migrateApiKeyToEncryptedStorage() {
+    private fun migrateApiKeyToEncryptedStorage(secure: SharedPreferences?) {
         val legacyKey = prefs.getString(KEY_API_KEY, null)?.trim().orEmpty()
         if (legacyKey.isEmpty()) return
-        val secure = secureApiPrefs ?: run {
+        if (secure == null) {
             prefs.edit().remove(KEY_API_KEY).commit()
             return
         }

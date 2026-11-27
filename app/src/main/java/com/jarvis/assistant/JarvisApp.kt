@@ -100,6 +100,9 @@ class JarvisApp : Application() {
         if (initDone) return
         initDone = true
         preferences = AppPreferences(this)
+        appScope.launch(Dispatchers.IO) {
+            try { preferences.warmUp() } catch (_: Throwable) {}
+        }
         chatRepository = ChatRepository(preferences)
 
         // Scan this phone (hardware, Android version, apps) in the background; rescans on app installs.
@@ -124,7 +127,11 @@ class JarvisApp : Application() {
 
             override fun onActivityResumed(activity: android.app.Activity) {
                 if (!shouldApplyGlobalActivityChrome(activity)) return
-                com.jarvis.assistant.util.Immersive.apply(activity.window)
+                activity.window.decorView.post {
+                    if (!activity.isFinishing && !activity.isDestroyed && shouldApplyGlobalActivityChrome(activity)) {
+                        com.jarvis.assistant.util.Immersive.apply(activity.window)
+                    }
+                }
             }
 
             override fun onActivityStarted(activity: android.app.Activity) {}

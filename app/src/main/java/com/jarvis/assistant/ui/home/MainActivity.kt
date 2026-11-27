@@ -167,28 +167,13 @@ class MainActivity : AppCompatActivity() {
             trans.commitNowAllowingStateLoss()
         }
 
-        // Add all 4 fragments fresh into container
-        val trans = supportFragmentManager.beginTransaction()
-            .add(R.id.fragmentContainer, homeFragment, "TAB_0")
-            .add(R.id.fragmentContainer, chatFragment, "TAB_1")
-            .add(R.id.fragmentContainer, settingsFragment, "TAB_2")
-            .add(R.id.fragmentContainer, updatesFragment, "TAB_3")
-
-        val allTabs = listOf(
-            TAB_HOME to homeFragment,
-            TAB_CHAT to chatFragment,
-            TAB_SETTINGS to settingsFragment,
-            TAB_UPDATES to updatesFragment
-        )
-
-        allTabs.forEach { (tabId, frag) ->
-            if (tabId == currentTab) {
-                trans.show(frag)
-            } else {
-                trans.hide(frag)
-            }
-        }
-        trans.commitNow()
+        // Attach ONLY the active tab synchronously on cold start so hidden tabs
+        // (Settings/Chat/Updates) do not block MainActivity's first SurfaceSyncGroup frame.
+        val initialFrag = fragmentForTab(currentTab)
+        supportFragmentManager.beginTransaction()
+            .add(R.id.fragmentContainer, initialFrag, tagForTab(currentTab))
+            .show(initialFrag)
+            .commitNow()
 
         setupNavigationDock()
         selectTab(currentTab)
@@ -207,6 +192,15 @@ class MainActivity : AppCompatActivity() {
             }
         })
     }
+
+    private fun fragmentForTab(tab: Int): Fragment = when (tab) {
+        TAB_CHAT -> chatFragment
+        TAB_SETTINGS -> settingsFragment
+        TAB_UPDATES -> updatesFragment
+        else -> homeFragment
+    }
+
+    private fun tagForTab(tab: Int): String = "TAB_$tab"
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -236,11 +230,29 @@ class MainActivity : AppCompatActivity() {
             recreate()
             return
         }
-        openPermissionGateIfNeeded()
-        autoStartOnOpen()
+        schedulePostFrameStartupChecks()
     }
 
     private var autoStartedThisLaunch = false
+    private var startupCheckJob: kotlinx.coroutines.Job? = null
+
+    private fun schedulePostFrameStartupChecks() {
+        startupCheckJob?.cancel()
+        window.decorView.post {
+            if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@post
+            startupCheckJob = lifecycleScope.launch {
+                val needsGate = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    gateNeeded()
+                }
+                if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+                if (needsGate) {
+                    openPermissionGateNow()
+                } else {
+                    autoStartOnOpen()
+                }
+            }
+        }
+    }
 
     private fun gateNeeded(): Boolean =
         (!com.jarvis.assistant.ui.setup.SetupActivity.shownThisProcess &&
@@ -250,7 +262,6 @@ class MainActivity : AppCompatActivity() {
     /** Opening the app turns the mic on and ARKITAK says "welcome back" (unless a session is already running). */
     private fun autoStartOnOpen() {
         if (autoStartedThisLaunch) return
-        if (gateNeeded()) return // setup/permission screen is shown first; this runs again when it closes
         autoStartedThisLaunch = true
         // Opening the app yourself ends a "stay off for N hours" snooze.
         com.jarvis.assistant.background.KeepAlive.endSnooze(this)
@@ -276,10 +287,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Opens the permission screen whenever a core permission is missing (also after "Only this time" expired). */
-    private fun openPermissionGateIfNeeded() {
-        // Every app start: phone scan + permission wizard. Later: only when a core permission is missing.
-        // Full phone scan wizard only when needed (first run, apps/OS changed) or a core permission is missing.
-        if (!gateNeeded()) return
+    private fun openPermissionGateNow() {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastGateAtMs < 20_000L) return
         lastGateAtMs = now
@@ -315,12 +323,13 @@ class MainActivity : AppCompatActivity() {
 
         val trans = supportFragmentManager.beginTransaction()
         tabs.forEach { (tabId, frag) ->
-            if (frag.isAdded) {
-                if (tabId == tab) {
-                    trans.show(frag)
-                } else {
-                    trans.hide(frag)
+            if (tabId == tab) {
+                if (!frag.isAdded) {
+                    trans.add(R.id.fragmentContainer, frag, tagForTab(tabId))
                 }
+                trans.show(frag)
+            } else if (frag.isAdded) {
+                trans.hide(frag)
             }
         }
         trans.commitNowAllowingStateLoss()

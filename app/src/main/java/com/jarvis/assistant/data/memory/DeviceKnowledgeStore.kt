@@ -289,9 +289,15 @@ object DeviceKnowledgeStore {
 
     private fun osBuildSignature(): String = "${Build.VERSION.INCREMENTAL}:${Build.VERSION.SDK_INT}:${Build.FINGERPRINT}"
 
-    fun hasCompletedInitialScan(ctx: Context): Boolean = synchronized(lock) {
-        val state = loadOrRestoreLocked(ctx.applicationContext)
-        state != null && state.scanCompleted && state.apps.isNotEmpty()
+    fun hasCompletedInitialScan(ctx: Context): Boolean {
+        val app = ctx.applicationContext
+        cacheByAppDir[appKey(app)]?.let { cached ->
+            return cached.scanCompleted && cached.apps.isNotEmpty()
+        }
+        return synchronized(lock) {
+            val state = loadOrRestoreLocked(app)
+            state != null && state.scanCompleted && state.apps.isNotEmpty()
+        }
     }
 
     fun getSnapshot(ctx: Context): StoreState? = synchronized(lock) {

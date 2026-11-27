@@ -12,7 +12,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.launch
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.R
 import com.jarvis.assistant.data.model.GeminiConstants
@@ -82,79 +84,28 @@ class SettingsFragment : Fragment() {
         }
     }
 
+    private var loadUserDataJob: kotlinx.coroutines.Job? = null
+
     private fun loadUserData() {
+        val b = _binding ?: return
+        val ctx = context?.applicationContext ?: return
+
+        // Fast synchronous UI updates (plain preferences only — zero disk/IPC/Keystore stalls)
         val userName = preferences.userName.ifBlank { "My King" }
-        binding.tvProfileName.text = userName
-        binding.tvProfileSubtitle.text = "ARKITAK OPERATOR • PRIMARY USER"
+        b.tvProfileName.text = userName
+        b.tvProfileSubtitle.text = "ARKITAK OPERATOR • PRIMARY USER"
+        b.tvCurrentLanguage.text = preferences.language
 
-        // Owner Voice Profile Status
-        val ctx = requireContext()
-        val lockExpected = com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(ctx)
-        val voiceHealth = com.jarvis.assistant.audio.auth.SdCardStateMonitor.checkStorageHealth(ctx, preferences, triggeredByRemovalEvent = false)
-        val hasVoiceProfile = preferences.hasOwnerVoiceProfile()
-        val registeredCardCount = com.jarvis.assistant.audio.auth.VoiceCryptoStore.getRegisteredCards(ctx).size
-
-        if (lockExpected && voiceHealth != com.jarvis.assistant.audio.auth.VoiceStorageHealth.ACTIVE_VERIFIED) {
-            binding.tvOwnerVoiceBadge.text = "INACTIVE"
-            binding.tvOwnerVoiceBadge.setTextColor(Color.parseColor("#EF4444"))
-            binding.tvOwnerVoiceBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
-            binding.tvOwnerVoiceSubtitle.text = com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
-
-            binding.tvProfileVoiceStatus.text = "SD UNAVAILABLE"
-            binding.tvProfileVoiceStatus.setTextColor(Color.parseColor("#EF4444"))
-            binding.chipProfileVoiceStatus.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
-            binding.ivProfileVoiceBadgeIcon.setImageResource(R.drawable.ic_settings_owner_voice)
-            binding.ivProfileVoiceBadgeIcon.imageTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#EF4444"))
-        } else if (hasVoiceProfile) {
-            binding.tvOwnerVoiceBadge.text = "ACTIVE"
-            binding.tvOwnerVoiceBadge.setTextColor(Color.parseColor("#10B981"))
-            binding.tvOwnerVoiceBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge_green)
-            binding.tvOwnerVoiceSubtitle.text = "Voice Lock Active • $registeredCardCount/3 SD backup(s) • Anti-spoof ON"
-
-            binding.tvProfileVoiceStatus.text = "VOICE ENROLLED"
-            binding.tvProfileVoiceStatus.setTextColor(Color.parseColor("#10B981"))
-            binding.chipProfileVoiceStatus.setBackgroundResource(R.drawable.bg_jarvis_status_badge_green)
-            binding.ivProfileVoiceBadgeIcon.setImageResource(R.drawable.ic_verified_badge)
-            binding.ivProfileVoiceBadgeIcon.imageTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#10B981"))
-        } else {
-            binding.tvOwnerVoiceBadge.text = "SETUP"
-            binding.tvOwnerVoiceBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_sapphire))
-            binding.tvOwnerVoiceBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
-            binding.tvOwnerVoiceSubtitle.text = "Not enrolled • Tap or say \"Voice training on\""
-
-            binding.tvProfileVoiceStatus.text = "ENROLL VOICE"
-            binding.tvProfileVoiceStatus.setTextColor(ContextCompat.getColor(ctx, R.color.accent_sapphire))
-            binding.chipProfileVoiceStatus.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
-            binding.ivProfileVoiceBadgeIcon.setImageResource(R.drawable.ic_settings_owner_voice)
-            binding.ivProfileVoiceBadgeIcon.imageTintList = android.content.res.ColorStateList.valueOf(
-                ContextCompat.getColor(ctx, R.color.accent_sapphire)
-            )
-        }
-
-        binding.tvResetVoiceLockSubtitle.text = if (lockExpected || hasVoiceProfile) {
-            "Active ($registeredCardCount/3 SD cards) • Requires device PIN, pattern, or biometric"
-        } else {
-            "No active Voice Lock • Settings PIN/biometric reset only"
-        }
-
-        // Language
-        binding.tvCurrentLanguage.text = preferences.language
-
-        // Persona & Voice
         val currentPersona = preferences.personality
         val currentVoice = preferences.voice
-        binding.tvCurrentPersona.text = "$currentPersona • Voice: $currentVoice"
-        binding.tvProfilePersonaChip.text = currentPersona.uppercase()
+        b.tvCurrentPersona.text = "$currentPersona • Voice: $currentVoice"
+        b.tvProfilePersonaChip.text = currentPersona.uppercase()
+        b.switchSilentMode.isChecked = preferences.isSilentExecutionMode
 
-        // Silent Execution Mode
-        binding.switchSilentMode.isChecked = preferences.isSilentExecutionMode
-
-        // Model
         val modelDisplay = preferences.aiModel.removePrefix("models/")
-        binding.tvCurrentModel.text = "$modelDisplay • Live WebSocket"
+        b.tvCurrentModel.text = "$modelDisplay • Live WebSocket"
 
-        // Theme
-        binding.tvCurrentTheme.text = when (preferences.appTheme) {
+        b.tvCurrentTheme.text = when (preferences.appTheme) {
             "dark" -> "Dark Theme"
             "red" -> "Red Theme"
             "sunset" -> "Sunset Theme"
@@ -162,73 +113,184 @@ class SettingsFragment : Fragment() {
             else -> "Light Theme"
         }
 
-        val pinSet = com.jarvis.assistant.panic.PanicPinStore.hasPin(requireContext())
-        val smsPwSet = com.jarvis.assistant.panic.PanicPinStore.hasSmsPassword(requireContext())
-        binding.tvPanicPinStatus.text = when {
-            pinSet && smsPwSet -> "Disarm PIN set • Offline SMS trigger set"
-            pinSet -> "Disarm PIN set • Tap to manage or set SMS trigger"
-            smsPwSet -> "No Disarm PIN set • Offline SMS trigger set"
-            else -> "No Panic PIN set yet • Tap to configure"
-        }
+        // Offload Keystore, SD storage scan, Shizuku binder, and privilege checks off the UI thread.
+        loadUserDataJob?.cancel()
+        loadUserDataJob = viewLifecycleOwner.lifecycleScope.launch {
+            val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val lockExpected = com.jarvis.assistant.audio.auth.VoiceCryptoStore.isVoiceLockExpected(ctx)
+                val voiceHealth = com.jarvis.assistant.audio.auth.SdCardStateMonitor.checkStorageHealth(
+                    ctx,
+                    preferences,
+                    triggeredByRemovalEvent = false
+                )
+                val hasVoiceProfile = preferences.hasOwnerVoiceProfile()
+                val registeredCardCount = com.jarvis.assistant.audio.auth.VoiceCryptoStore.getRegisteredCards(ctx).size
 
-        val isDeviceOwner = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(requireContext())
-        binding.tvDeviceOwnerStatus.text = if (isDeviceOwner) {
-            "Device Owner ACTIVE • LockTask & uninstall protection enabled"
-        } else {
-            "Standard Mode • Local Wi-Fi QR server for test-device reset"
-        }
+                val pinSet = com.jarvis.assistant.panic.PanicPinStore.hasPin(ctx)
+                val smsPwSet = com.jarvis.assistant.panic.PanicPinStore.hasSmsPassword(ctx)
+                val isDeviceOwner = com.jarvis.assistant.admin.DeviceOwnerManager.isDeviceOwnerApp(ctx)
 
-        com.jarvis.assistant.shizuku.ShizukuCoordinator.refreshState(ctx)
-        val advSnap = com.jarvis.assistant.shizuku.ShizukuCoordinator.snapshot.value
-        val pendingShizuku = com.jarvis.assistant.shizuku.ShizukuPermissionManager.getPendingRequests(ctx).size
-        binding.tvAdvancedAccessStatus.text = buildString {
-            append(advSnap.state.label)
-            if (advSnap.state == com.jarvis.assistant.shizuku.ShizukuConnectionState.CONNECTED) {
-                append(" (${advSnap.serverMode}, UID ${advSnap.serverUid})")
+                com.jarvis.assistant.shizuku.ShizukuCoordinator.refreshState(ctx)
+                val advSnap = com.jarvis.assistant.shizuku.ShizukuCoordinator.snapshot.value
+                val pendingShizuku = com.jarvis.assistant.shizuku.ShizukuPermissionManager.getPendingRequests(ctx).size
+
+                val lifePaused = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.isMonitoringPaused(ctx)
+                val focusState = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.getActiveFocusState(ctx)
+                val strikeLvl = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.getStrikeLevel(ctx)
+
+                val sshCount = com.jarvis.assistant.terminal.ssh.SshHostStore.getInstance(ctx).listHosts().size
+
+                val smsOn = com.jarvis.assistant.offline.OfflineMode.smsEnabled(ctx)
+                val smsOwner = com.jarvis.assistant.offline.OfflineMode.ownerNumber(ctx)
+                val smsPinSet = com.jarvis.assistant.offline.OfflineMode.hasPin(ctx)
+                val hasSmsPerms = ctx.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                    ctx.checkSelfPermission(android.Manifest.permission.SEND_SMS) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+
+                val gamingPrefs = com.jarvis.assistant.gaming.data.GamingPreferencesStore.getInstance(ctx)
+                val gMode = gamingPrefs.activeRunMode.value
+                val gOverlay = gamingPrefs.overlayConfig.value
+                val privMode = com.jarvis.assistant.gaming.privilege.PrivilegeBridge.getInstance(ctx).currentMode.value
+
+                SettingsStatusSnapshot(
+                    lockExpected = lockExpected,
+                    voiceHealth = voiceHealth,
+                    hasVoiceProfile = hasVoiceProfile,
+                    registeredCardCount = registeredCardCount,
+                    pinSet = pinSet,
+                    smsPwSet = smsPwSet,
+                    isDeviceOwner = isDeviceOwner,
+                    advSnap = advSnap,
+                    pendingShizuku = pendingShizuku,
+                    lifePaused = lifePaused,
+                    focusState = focusState,
+                    strikeLvl = strikeLvl,
+                    sshCount = sshCount,
+                    smsOn = smsOn,
+                    smsOwner = smsOwner,
+                    smsPinSet = smsPinSet,
+                    hasSmsPerms = hasSmsPerms,
+                    gamingModeLabel = gMode.label,
+                    privModeName = privMode.displayName,
+                    overlaySummary = "${gOverlay.layoutMode.label} • ${gOverlay.presentationMode.label} • ${if (gOverlay.enabled) "ON" else "OFF"}"
+                )
             }
-            if (pendingShizuku > 0) {
-                append(" • $pendingShizuku pending request(s)")
+            val bind = _binding ?: return@launch
+            val uiCtx = context ?: return@launch
+
+            if (snapshot.lockExpected && snapshot.voiceHealth != com.jarvis.assistant.audio.auth.VoiceStorageHealth.ACTIVE_VERIFIED) {
+                bind.tvOwnerVoiceBadge.text = "INACTIVE"
+                bind.tvOwnerVoiceBadge.setTextColor(Color.parseColor("#EF4444"))
+                bind.tvOwnerVoiceBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
+                bind.tvOwnerVoiceSubtitle.text = com.jarvis.assistant.audio.auth.VoiceSecurityNotifier.MSG_PROFILE_UNAVAILABLE
+
+                bind.tvProfileVoiceStatus.text = "SD UNAVAILABLE"
+                bind.tvProfileVoiceStatus.setTextColor(Color.parseColor("#EF4444"))
+                bind.chipProfileVoiceStatus.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
+                bind.ivProfileVoiceBadgeIcon.setImageResource(R.drawable.ic_settings_owner_voice)
+                bind.ivProfileVoiceBadgeIcon.imageTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#EF4444"))
+            } else if (snapshot.hasVoiceProfile) {
+                bind.tvOwnerVoiceBadge.text = "ACTIVE"
+                bind.tvOwnerVoiceBadge.setTextColor(Color.parseColor("#10B981"))
+                bind.tvOwnerVoiceBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge_green)
+                bind.tvOwnerVoiceSubtitle.text = "Voice Lock Active • ${snapshot.registeredCardCount}/3 SD backup(s) • Anti-spoof ON"
+
+                bind.tvProfileVoiceStatus.text = "VOICE ENROLLED"
+                bind.tvProfileVoiceStatus.setTextColor(Color.parseColor("#10B981"))
+                bind.chipProfileVoiceStatus.setBackgroundResource(R.drawable.bg_jarvis_status_badge_green)
+                bind.ivProfileVoiceBadgeIcon.setImageResource(R.drawable.ic_verified_badge)
+                bind.ivProfileVoiceBadgeIcon.imageTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#10B981"))
+            } else {
+                bind.tvOwnerVoiceBadge.text = "SETUP"
+                bind.tvOwnerVoiceBadge.setTextColor(ContextCompat.getColor(uiCtx, R.color.accent_sapphire))
+                bind.tvOwnerVoiceBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
+                bind.tvOwnerVoiceSubtitle.text = "Not enrolled • Tap or say \"Voice training on\""
+
+                bind.tvProfileVoiceStatus.text = "ENROLL VOICE"
+                bind.tvProfileVoiceStatus.setTextColor(ContextCompat.getColor(uiCtx, R.color.accent_sapphire))
+                bind.chipProfileVoiceStatus.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
+                bind.ivProfileVoiceBadgeIcon.setImageResource(R.drawable.ic_settings_owner_voice)
+                bind.ivProfileVoiceBadgeIcon.imageTintList = android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(uiCtx, R.color.accent_sapphire)
+                )
             }
-        }
 
-        val lifePaused = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.isMonitoringPaused(ctx)
-        val focusState = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.getActiveFocusState(ctx)
-        val strikeLvl = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.getStrikeLevel(ctx)
-        binding.tvDailyLifeStatus.text = when {
-            lifePaused -> "Monitoring Paused • Tap to resume or inspect reports"
-            focusState.isActive -> "Focus Active (${focusState.mode}) • Strike $strikeLvl/4"
-            else -> "24/7 sleep, routine, 3 PM English tutor • Strike $strikeLvl/4"
-        }
+            bind.tvResetVoiceLockSubtitle.text = if (snapshot.lockExpected || snapshot.hasVoiceProfile) {
+                "Active (${snapshot.registeredCardCount}/3 SD cards) • Requires device PIN, pattern, or biometric"
+            } else {
+                "No active Voice Lock • Settings PIN/biometric reset only"
+            }
 
-        val sshCount = com.jarvis.assistant.terminal.ssh.SshHostStore.getInstance(ctx).listHosts().size
-        binding.tvRemoteSshStatus.text = if (sshCount == 0) {
-            "No remote servers added • Encrypted keys & host pinning"
-        } else {
-            "$sshCount encrypted SSH host(s) configured • Tap to manage"
-        }
+            bind.tvPanicPinStatus.text = when {
+                snapshot.pinSet && snapshot.smsPwSet -> "Disarm PIN set • Offline SMS trigger set"
+                snapshot.pinSet -> "Disarm PIN set • Tap to manage or set SMS trigger"
+                snapshot.smsPwSet -> "No Disarm PIN set • Offline SMS trigger set"
+                else -> "No Panic PIN set yet • Tap to configure"
+            }
 
-        val smsOn = com.jarvis.assistant.offline.OfflineMode.smsEnabled(ctx)
-        val smsOwner = com.jarvis.assistant.offline.OfflineMode.ownerNumber(ctx)
-        val smsPinSet = com.jarvis.assistant.offline.OfflineMode.hasPin(ctx)
-        val hasSmsPerms = ctx.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED &&
-            ctx.checkSelfPermission(android.Manifest.permission.SEND_SMS) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        binding.tvSmsRemoteStatus.text = when {
-            !hasSmsPerms -> "SMS permission missing • Tap to configure & grant"
-            smsOn && smsOwner.isNotBlank() -> "ACTIVE • Owner: $smsOwner • Direct + ARK auth"
-            smsOn && smsPinSet -> "ACTIVE • Password-protected (`ARK <pw> cmd`)"
-            else -> "Disabled • Tap to enable two-way SMS replies"
-        }
+            bind.tvDeviceOwnerStatus.text = if (snapshot.isDeviceOwner) {
+                "Device Owner ACTIVE • LockTask & uninstall protection enabled"
+            } else {
+                "Standard Mode • Local Wi-Fi QR server for test-device reset"
+            }
 
-        val gamingPrefs = com.jarvis.assistant.gaming.data.GamingPreferencesStore.getInstance(ctx)
-        val gMode = gamingPrefs.activeRunMode.value
-        val gOverlay = gamingPrefs.overlayConfig.value
-        val privMode = com.jarvis.assistant.gaming.privilege.PrivilegeBridge.getInstance(ctx).currentMode.value
-        binding.tvGamingHubStatus.text = "Mode: ${gMode.label} • Backend: ${privMode.displayName}"
-        binding.tvOverlayCustomizerStatus.text =
-            "${gOverlay.layoutMode.label} • ${gOverlay.presentationMode.label} • ${if (gOverlay.enabled) "ON" else "OFF"}"
+            bind.tvAdvancedAccessStatus.text = buildString {
+                append(snapshot.advSnap.state.label)
+                if (snapshot.advSnap.state == com.jarvis.assistant.shizuku.ShizukuConnectionState.CONNECTED) {
+                    append(" (${snapshot.advSnap.serverMode}, UID ${snapshot.advSnap.serverUid})")
+                }
+                if (snapshot.pendingShizuku > 0) {
+                    append(" • ${snapshot.pendingShizuku} pending request(s)")
+                }
+            }
+
+            bind.tvDailyLifeStatus.text = when {
+                snapshot.lifePaused -> "Monitoring Paused • Tap to resume or inspect reports"
+                snapshot.focusState.isActive -> "Focus Active (${snapshot.focusState.mode}) • Strike ${snapshot.strikeLvl}/4"
+                else -> "24/7 sleep, routine, 3 PM English tutor • Strike ${snapshot.strikeLvl}/4"
+            }
+
+            bind.tvRemoteSshStatus.text = if (snapshot.sshCount == 0) {
+                "No remote servers added • Encrypted keys & host pinning"
+            } else {
+                "${snapshot.sshCount} encrypted SSH host(s) configured • Tap to manage"
+            }
+
+            bind.tvSmsRemoteStatus.text = when {
+                !snapshot.hasSmsPerms -> "SMS permission missing • Tap to configure & grant"
+                snapshot.smsOn && snapshot.smsOwner.isNotBlank() -> "ACTIVE • Owner: ${snapshot.smsOwner} • Direct + ARK auth"
+                snapshot.smsOn && snapshot.smsPinSet -> "ACTIVE • Password-protected (`ARK <pw> cmd`)"
+                else -> "Disabled • Tap to enable two-way SMS replies"
+            }
+
+            bind.tvGamingHubStatus.text = "Mode: ${snapshot.gamingModeLabel} • Backend: ${snapshot.privModeName}"
+            bind.tvOverlayCustomizerStatus.text = snapshot.overlaySummary
+        }
     }
+
+    private data class SettingsStatusSnapshot(
+        val lockExpected: Boolean,
+        val voiceHealth: com.jarvis.assistant.audio.auth.VoiceStorageHealth,
+        val hasVoiceProfile: Boolean,
+        val registeredCardCount: Int,
+        val pinSet: Boolean,
+        val smsPwSet: Boolean,
+        val isDeviceOwner: Boolean,
+        val advSnap: com.jarvis.assistant.shizuku.ShizukuStatusSnapshot,
+        val pendingShizuku: Int,
+        val lifePaused: Boolean,
+        val focusState: com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.ActiveFocusState,
+        val strikeLvl: Int,
+        val sshCount: Int,
+        val smsOn: Boolean,
+        val smsOwner: String,
+        val smsPinSet: Boolean,
+        val hasSmsPerms: Boolean,
+        val gamingModeLabel: String,
+        val privModeName: String,
+        val overlaySummary: String
+    )
 
     private fun setupClickListeners() {
         // Profile Card -> Change Name
@@ -754,6 +816,8 @@ class SettingsFragment : Fragment() {
 
 
     override fun onDestroyView() {
+        loadUserDataJob?.cancel()
+        loadUserDataJob = null
         super.onDestroyView()
         _binding = null
     }
