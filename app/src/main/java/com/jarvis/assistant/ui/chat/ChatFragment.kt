@@ -130,11 +130,7 @@ class ChatFragment : Fragment() {
             return
         }
 
-        if (!JarvisConversationService.isServiceRunning()) {
-            (activity as? MainActivity)?.handleMicOrOrbClick()
-        }
-
-        JarvisConversationService.sendTextMessage(text)
+        JarvisConversationService.sendTextMessage(requireContext(), text)
         binding.etMessageInput.text?.clear()
     }
 

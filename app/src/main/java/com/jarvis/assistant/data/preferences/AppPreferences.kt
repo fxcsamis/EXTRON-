@@ -36,7 +36,7 @@ class AppPreferences(context: Context) {
 
     init {
         val current = prefs.getString(KEY_MODEL, null)
-        if (current == null || current !in GeminiConstants.SUPPORTED_MODELS) {
+        if (current.isNullOrBlank()) {
             prefs.edit().putString(KEY_MODEL, GeminiConstants.DEFAULT_MODEL).apply()
         }
     }
@@ -240,15 +240,24 @@ class AppPreferences(context: Context) {
 
     var aiModel: String
         get() {
-            val stored = prefs.getString(KEY_MODEL, GeminiConstants.DEFAULT_MODEL) ?: GeminiConstants.DEFAULT_MODEL
-            if (stored !in GeminiConstants.SUPPORTED_MODELS) {
+            val stored = prefs.getString(KEY_MODEL, GeminiConstants.DEFAULT_MODEL)?.trim().orEmpty()
+            if (stored.isBlank()) {
                 prefs.edit().putString(KEY_MODEL, GeminiConstants.DEFAULT_MODEL).apply()
                 return GeminiConstants.DEFAULT_MODEL
             }
-            return stored
+            return if (stored in GeminiConstants.SUPPORTED_MODELS || stored.startsWith("models/gemini-")) {
+                stored
+            } else {
+                GeminiConstants.DEFAULT_MODEL
+            }
         }
         set(value) {
-            val toSave = if (value in GeminiConstants.SUPPORTED_MODELS) value else GeminiConstants.DEFAULT_MODEL
+            val trimmed = value.trim()
+            val toSave = when {
+                trimmed.isBlank() -> GeminiConstants.DEFAULT_MODEL
+                trimmed in GeminiConstants.SUPPORTED_MODELS || trimmed.startsWith("models/gemini-") -> trimmed
+                else -> GeminiConstants.DEFAULT_MODEL
+            }
             prefs.edit().putString(KEY_MODEL, toSave).apply()
         }
 

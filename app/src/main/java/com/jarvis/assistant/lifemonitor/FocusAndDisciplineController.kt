@@ -242,12 +242,22 @@ object FocusAndDisciplineController {
 
         // 1. Focus Mode or Strike >= 3 always guards whole distraction package
         if (isDistractionPkg && (focus.isActive || (strikeLevel >= 3 && !excuseActive))) {
+            val blockMode = if (focus.isActive) focus.mode else "STRIKE_LIMIT"
+            val blockTitle = if (focus.isActive) focus.title else "Digital Discipline Guard"
+            val blockReason = if (focus.isActive) {
+                "Active ${focus.mode} focus session (${focus.title}) is protecting your attention right now."
+            } else {
+                "Strike Level $strikeLevel/4 reached due to missed routine tasks and/or daily distraction excess."
+            }
             launchBlockerThrottled(
                 app = app,
                 pkg = pkg,
-                mode = if (focus.isActive) focus.mode else "STRIKE_LIMIT",
-                title = if (focus.isActive) focus.title else "Digital Discipline Guard",
+                mode = blockMode,
+                title = blockTitle,
+                reason = blockReason,
                 endMs = focus.scheduledEndMs,
+                interventionId = "",
+                subActivity = subActivity,
                 nowMs = nowMs
             )
             return LiveScreenDecision.BLOCK_FULL_APP
@@ -266,8 +276,11 @@ object FocusAndDisciplineController {
                 app = app,
                 pkg = pkg,
                 mode = "BEHAVIOR_GUARD",
-                title = "${fullAppRule.targetLabel}: ${fullAppRule.reason.take(90)}",
-                endMs = 0L,
+                title = "${fullAppRule.targetLabel} • Multi-Day Behavior Guard",
+                reason = fullAppRule.reason,
+                endMs = fullAppRule.nextEvaluationMs,
+                interventionId = fullAppRule.id,
+                subActivity = fullAppRule.subActivity,
                 nowMs = nowMs
             )
             return LiveScreenDecision.BLOCK_FULL_APP
@@ -289,23 +302,54 @@ object FocusAndDisciplineController {
         return LiveScreenDecision.ALLOW
     }
 
+    private fun resolveAppLabel(app: Context, pkg: String): String {
+        return try {
+            val pm = app.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        } catch (_: Throwable) {
+            pkg.substringAfterLast('.').replaceFirstChar { c ->
+                if (c.isLowerCase()) c.titlecase(Locale.US) else c.toString()
+            }.ifBlank { pkg }
+        }
+    }
+
     private fun launchBlockerThrottled(
         app: Context,
         pkg: String,
         mode: String,
         title: String,
+        reason: String,
         endMs: Long,
+        interventionId: String = "",
+        subActivity: String = "",
         nowMs: Long
     ) {
         if (nowMs - lastBlockerLaunchMs < 3500L) return
         lastBlockerLaunchMs = nowMs
+        val appLabel = resolveAppLabel(app, pkg)
+        LifeMonitorPreferences.recordLastBlockContext(
+            ctx = app,
+            packageName = pkg,
+            appLabel = appLabel,
+            mode = mode,
+            title = title,
+            reason = reason,
+            endMs = endMs,
+            interventionId = interventionId,
+            subActivity = subActivity,
+            recordedAtMs = nowMs
+        )
         try {
             val intent = Intent(app, FocusBlockerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 putExtra(FocusBlockerActivity.EXTRA_BLOCKED_PKG, pkg)
+                putExtra(FocusBlockerActivity.EXTRA_BLOCKED_APP_LABEL, appLabel)
                 putExtra(FocusBlockerActivity.EXTRA_FOCUS_MODE, mode)
                 putExtra(FocusBlockerActivity.EXTRA_FOCUS_TITLE, title)
+                putExtra(FocusBlockerActivity.EXTRA_BLOCK_REASON, reason)
                 putExtra(FocusBlockerActivity.EXTRA_END_MS, endMs)
+                putExtra(FocusBlockerActivity.EXTRA_INTERVENTION_ID, interventionId)
+                putExtra(FocusBlockerActivity.EXTRA_SUB_ACTIVITY, subActivity)
             }
             app.startActivity(intent)
         } catch (_: Throwable) {
@@ -313,7 +357,8 @@ object FocusAndDisciplineController {
     }
 
     /**
-     * Computes factual Strike telemetry (Level 0..4) from missed routine records & distraction minutes.
+     * Computes factual Strike telemetry (Level 0..4) from missed routine records, distraction minutes,
+     * and whether total daily screen time exceeded the user's 5-hour (300m) normal baseline.
      * Lets ARKITAK's AI brain choose any custom guidance, adaptation, or explicit strike override.
      */
     suspend fun evaluateStrikeDiscipline(
@@ -342,15 +387,22 @@ object FocusAndDisciplineController {
             }
         }
         val summary = db.dailySleepSummaryDao().getByDate(today)
+        val totalScreenMin = ((summary?.totalScreenTimeMs ?: 0L) / 60_000L).toInt()
+        val normalBaselineMin = LifeMonitorPreferences.getNormalDailyScreenTimeMinutes(app)
+        val overNormalBaseline = totalScreenMin > normalBaselineMin
+        val excessOverBaselineMin = (totalScreenMin - normalBaselineMin).coerceAtLeast(0)
+
         val distractionMin = (summary?.socialMinutes ?: 0) + (summary?.reelsMinutes ?: 0) + (summary?.gamingMinutes ?: 0)
         val limitMin = LifeMonitorPreferences.getDailyDistractionLimitMinutes(app)
         val overLimit = distractionMin > limitMin
+        val post5hDistractionSpike = overNormalBaseline &&
+            (excessOverBaselineMin >= 90 && distractionMin >= 60 || distractionMin >= (limitMin * 0.75).toInt())
 
         val computedLevel = explicitLevel?.coerceIn(0, 4) ?: when {
-            recentMissed >= 5 || (overLimit && recentMissed >= 3) -> 4
-            recentMissed >= 3 || overLimit -> 3
-            recentMissed >= 2 || (distractionMin >= (limitMin * 0.85).toInt()) -> 2
-            recentMissed >= 1 -> 1
+            recentMissed >= 5 || (overLimit && recentMissed >= 3) || (post5hDistractionSpike && recentMissed >= 2) -> 4
+            recentMissed >= 3 || overLimit || post5hDistractionSpike -> 3
+            recentMissed >= 2 || (distractionMin >= (limitMin * 0.85).toInt()) || (overNormalBaseline && distractionMin >= 45) -> 2
+            recentMissed >= 1 || overNormalBaseline -> 1
             else -> 0
         }
 
@@ -362,7 +414,7 @@ object FocusAndDisciplineController {
                     dateKey = today,
                     eventType = "STRIKE_LEVEL_$computedLevel",
                     title = "Strike Level $computedLevel",
-                    details = "missedTotal=$recentMissed, distraction=${distractionMin}m/${limitMin}m"
+                    details = "missedTotal=$recentMissed, distraction=${distractionMin}m/${limitMin}m, totalScreen=${totalScreenMin}m/${normalBaselineMin}m"
                 )
             )
         }
@@ -375,8 +427,16 @@ object FocusAndDisciplineController {
             put("distractionMinutes", distractionMin)
             put("dailyLimitMinutes", limitMin)
             put("overLimit", overLimit)
+            put("totalScreenTimeMinutes", totalScreenMin)
+            put("normalBaselineMinutes", normalBaselineMin)
+            put("overNormalBaseline", overNormalBaseline)
+            put("excessOverBaselineMinutes", excessOverBaselineMin)
+            put("postBaselineDeepAnalysis", overNormalBaseline)
             put("excused", false)
-            put("message", "Strike telemetry level=$computedLevel (missed=$recentMissed, distraction=${distractionMin}m/${limitMin}m).")
+            put(
+                "message",
+                "Strike telemetry level=$computedLevel (missed=$recentMissed, distraction=${distractionMin}m/${limitMin}m, screen=${totalScreenMin}m/${normalBaselineMin}m${if (overNormalBaseline) " +${excessOverBaselineMin}m post-5h" else ""})."
+            )
         }
     }
 

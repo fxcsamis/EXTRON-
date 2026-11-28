@@ -611,7 +611,13 @@ object GamingTools {
         required: List<String> = emptyList()
     ): JSONObject {
         val p = JSONObject()
-        props.forEach { (k, type, d) -> p.put(k, JSONObject().put("type", type).put("description", d)) }
+        props.forEach { (k, type, d) ->
+            val obj = JSONObject().put("type", type).put("description", d)
+            if (type.equals("ARRAY", ignoreCase = true)) {
+                obj.put("items", JSONObject().put("type", "STRING"))
+            }
+            p.put(k, obj)
+        }
         val params = JSONObject().put("type", "OBJECT").put("properties", p)
         if (required.isNotEmpty()) params.put("required", JSONArray(required))
         return JSONObject().put("name", name).put("description", desc).put("parameters", params)

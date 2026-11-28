@@ -96,6 +96,9 @@ object AutonomousIntelligenceEngine {
 
         val summary = buildString {
             append("Autonomous cycle: daysObserved=${behaviorReport.distinctDaysObserved}")
+            append(", baseline=${behaviorReport.normalBaselineMinutes}m")
+            append(", daysOverBaseline=${behaviorReport.daysOverNormalBaseline}")
+            if (behaviorReport.postBaselineDeepAnalysisActive) append(" (POST-5H DEEP ANALYSIS)")
             append(", activeInterventions=${behaviorReport.activeInterventions.size}")
             append(", relaxed=${behaviorReport.relaxedCount}")
             append(", escalated=${behaviorReport.escalatedCount}")
@@ -112,6 +115,10 @@ object AutonomousIntelligenceEngine {
             .put("usageSynced", usageSynced)
             .put("monitoringPaused", paused)
             .put("distinctDaysObserved", behaviorReport.distinctDaysObserved)
+            .put("normalBaselineMinutes", behaviorReport.normalBaselineMinutes)
+            .put("avgDailyScreenTimeMinutes", behaviorReport.avgDailyScreenTimeMinutes)
+            .put("daysOverNormalBaseline", behaviorReport.daysOverNormalBaseline)
+            .put("postBaselineDeepAnalysis", behaviorReport.postBaselineDeepAnalysisActive)
             .put("trendsAnalyzed", behaviorReport.trends.size)
             .put("activeInterventions", behaviorReport.activeInterventions.size)
             .put("relaxedCount", behaviorReport.relaxedCount)

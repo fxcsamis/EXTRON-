@@ -55,5 +55,15 @@
     <string name="category_contacts">Contacts</string>
     <string name="category_routines">Routines</string>
     <string name="category_notes">Notes</string>
+
+    <string name="blocker_artwork_desc">ARKITAK fullscreen app blocked notice artwork</string>
+    <string name="blocker_q_analyzed">Analyzed Data</string>
+    <string name="blocker_q_reason">Why Blocked?</string>
+    <string name="blocker_q_duration">How Long?</string>
+    <string name="blocker_chat_hint">Type a message&#8230;</string>
+    <string name="blocker_chat_send_desc">Send message to ARKITAK</string>
+    <string name="blocker_return_home">Home</string>
+    <string name="blocker_emergency_call">SOS</string>
+    <string name="blocker_override">Override</string>
 </resources>
 

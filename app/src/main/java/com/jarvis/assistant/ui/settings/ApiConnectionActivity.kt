@@ -6,19 +6,26 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Bundle
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
 import com.jarvis.assistant.JarvisApp
-import com.jarvis.assistant.R
+import com.jarvis.assistant.automation.tools.ArkitakToolCatalog
 import com.jarvis.assistant.data.model.GeminiConstants
 import com.jarvis.assistant.databinding.ActivityApiConnectionBinding
+import com.jarvis.assistant.network.GeminiLiveWebSocket
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 class ApiConnectionActivity : AppCompatActivity() {
@@ -26,9 +33,20 @@ class ApiConnectionActivity : AppCompatActivity() {
     private lateinit var binding: ActivityApiConnectionBinding
     private val preferences by lazy { JarvisApp.instance.preferences }
     private val testHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
         .build()
+
+    private data class ProbeResult(
+        val restOk: Boolean,
+        val restCode: Int,
+        val restMs: Long,
+        val wsOk: Boolean,
+        val wsMs: Long,
+        val testedModel: String,
+        val bidiModelsCount: Int,
+        val errorDetail: String? = null
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         com.jarvis.assistant.util.ThemeManager.applyTheme(this)
@@ -57,9 +75,9 @@ class ApiConnectionActivity : AppCompatActivity() {
             binding.viewStatusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#EF4444"))
         }
 
-        when (preferences.aiModel) {
-            GeminiConstants.MODEL_3_8_LIVE -> binding.rbModelFlash20.isChecked = true
-            GeminiConstants.MODEL_3_1_FLASH_AGENT -> binding.rbModelFlash15.isChecked = true
+        when (GeminiConstants.normalizeModelName(preferences.aiModel)) {
+            GeminiConstants.MODEL_2_5_FLASH_NATIVE_AUDIO_LATEST -> binding.rbModelFlash20.isChecked = true
+            GeminiConstants.MODEL_3_1_FLASH -> binding.rbModelFlash15.isChecked = true
             else -> binding.rbModelFlashThinking.isChecked = true
         }
 
@@ -109,56 +127,188 @@ class ApiConnectionActivity : AppCompatActivity() {
         }
     }
 
+    private fun selectedModelFromUi(): String = when (binding.rgModelGroup.checkedRadioButtonId) {
+        binding.rbModelFlash20.id -> GeminiConstants.MODEL_2_5_FLASH_NATIVE_AUDIO_LATEST
+        binding.rbModelFlash15.id -> GeminiConstants.MODEL_3_1_FLASH
+        else -> GeminiConstants.MODEL_2_5_FLASH_NATIVE_AUDIO
+    }
+
     private fun testConnection(apiKey: String) {
+        val customEp = binding.etCustomEndpoint.text?.toString()?.trim().orEmpty()
+        val uiModel = selectedModelFromUi()
         binding.btnTestConnection.isEnabled = false
-        binding.tvPingResult.text = "Testing ping..."
+        binding.tvPingResult.text = "Testing REST & Live WS..."
         binding.viewStatusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#3B82F6"))
 
         lifecycleScope.launch {
-            val startTime = System.currentTimeMillis()
-            val result = withContext(Dispatchers.IO) {
-                try {
-                    val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey"
-                    val request = Request.Builder().url(url).build()
-                    testHttpClient.newCall(request).execute().use { response ->
-                        val duration = System.currentTimeMillis() - startTime
-                        if (response.isSuccessful) {
-                            Pair(true, duration)
-                        } else {
-                            Pair(false, response.code)
-                        }
-                    }
-                } catch (e: Exception) {
-                    Pair(false, -1)
-                }
+            val probe = withContext(Dispatchers.IO) {
+                runFullProbe(apiKey, uiModel, customEp)
             }
 
             binding.btnTestConnection.isEnabled = true
-            if (result.first) {
-                val ping = result.second
-                binding.tvPingResult.text = "Ping: ${ping}ms • Valid"
-                binding.tvLiveStatus.text = "CONNECTED • HANDSHAKE OK"
-                binding.viewStatusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#22C55E"))
-                Snackbar.make(binding.root, "Connection verified! Ping: ${ping}ms", Snackbar.LENGTH_LONG).show()
-            } else {
-                val code = result.second
-                binding.tvPingResult.text = if (code == -1) "Network Timeout" else "HTTP $code Error"
-                binding.tvLiveStatus.text = "FAILED • INVALID KEY OR NETWORK"
-                binding.viewStatusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#EF4444"))
-                Snackbar.make(binding.root, "Connection failed. Please verify API key.", Snackbar.LENGTH_LONG).show()
+            when {
+                probe.restOk && probe.wsOk -> {
+                    val shortModel = probe.testedModel.removePrefix("models/")
+                    binding.tvPingResult.text = "REST: ${probe.restMs}ms • WS: ${probe.wsMs}ms"
+                    binding.tvLiveStatus.text = "CONNECTED • LIVE WS + REST OK ($shortModel)"
+                    binding.viewStatusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#22C55E"))
+                    Snackbar.make(
+                        binding.root,
+                        "Full Live WebSocket & REST verified! Model: $shortModel (${probe.wsMs}ms)",
+                        Snackbar.LENGTH_LONG
+                    ).show()
+                }
+                probe.restOk && !probe.wsOk -> {
+                    val shortModel = probe.testedModel.removePrefix("models/")
+                    binding.tvPingResult.text = "REST: ${probe.restMs}ms • WS FAILED"
+                    binding.tvLiveStatus.text = "REST OK • LIVE WS FAILED ($shortModel)"
+                    binding.viewStatusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#F59E0B"))
+                    Snackbar.make(
+                        binding.root,
+                        "Key valid for REST, but Live WebSocket handshake failed: ${probe.errorDetail ?: "rejected"}",
+                        Snackbar.LENGTH_LONG
+                    ).show()
+                }
+                else -> {
+                    binding.tvPingResult.text = if (probe.restCode == -1) "Network Timeout" else "HTTP ${probe.restCode} Error"
+                    binding.tvLiveStatus.text = "FAILED • INVALID KEY OR NETWORK"
+                    binding.viewStatusDot.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#EF4444"))
+                    Snackbar.make(
+                        binding.root,
+                        "Connection failed: ${probe.errorDetail ?: "Please verify API key."}",
+                        Snackbar.LENGTH_LONG
+                    ).show()
+                }
             }
         }
+    }
+
+    private suspend fun runFullProbe(apiKey: String, uiModel: String, customEp: String): ProbeResult {
+        val restStart = System.currentTimeMillis()
+        var restOk = false
+        var restCode = -1
+        var restMs = -1L
+        var restErr: String? = null
+        var bidiModels = emptyList<String>()
+
+        try {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200"
+            val request = Request.Builder().url(url).header("x-goog-api-key", apiKey).build()
+            testHttpClient.newCall(request).execute().use { response ->
+                restMs = System.currentTimeMillis() - restStart
+                restCode = response.code
+                val body = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    restOk = true
+                    bidiModels = GeminiLiveWebSocket.parseBidiModelsFromListJson(body)
+                } else {
+                    restErr = try {
+                        JSONObject(body).optJSONObject("error")?.optString("message").orEmpty().ifBlank { "HTTP $restCode" }
+                    } catch (_: Exception) {
+                        "HTTP $restCode"
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            restErr = e.message ?: "Network error"
+        }
+
+        if (!restOk && customEp.isBlank()) {
+            return ProbeResult(false, restCode, restMs, false, -1L, uiModel, 0, restErr)
+        }
+
+        val candidates = LinkedHashSet<String>().apply {
+            if (uiModel in bidiModels || bidiModels.isEmpty()) add(uiModel)
+            addAll(bidiModels)
+            addAll(GeminiConstants.LIVE_FALLBACK_MODELS)
+        }.toList().take(3)
+
+        val tools = ArkitakToolCatalog.allFunctionDeclarationsArray()
+        var lastWsError: String? = null
+        for (candidate in candidates) {
+            val (ok, wsMs, err) = probeBidiSetup(apiKey, candidate, customEp, tools)
+            if (ok) {
+                return ProbeResult(true, restCode.coerceAtLeast(200), restMs.coerceAtLeast(0L), true, wsMs, candidate, bidiModels.size)
+            }
+            lastWsError = err
+        }
+
+        return ProbeResult(
+            restOk = restOk,
+            restCode = restCode,
+            restMs = restMs,
+            wsOk = false,
+            wsMs = -1L,
+            testedModel = candidates.firstOrNull() ?: uiModel,
+            bidiModelsCount = bidiModels.size,
+            errorDetail = lastWsError ?: restErr
+        )
+    }
+
+    private suspend fun probeBidiSetup(
+        apiKey: String,
+        modelName: String,
+        customEp: String,
+        tools: org.json.JSONArray
+    ): Triple<Boolean, Long, String?> {
+        val started = System.currentTimeMillis()
+        val deferred = CompletableDeferred<Triple<Boolean, Long, String?>>()
+        val wsUrl = GeminiLiveWebSocket.buildWebSocketUrl(apiKey, customEp)
+        val req = Request.Builder().url(wsUrl).build()
+        val ws = testHttpClient.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val payload = GeminiLiveWebSocket.buildSetupPayloadJson(
+                    modelName = modelName,
+                    voiceName = preferences.voice,
+                    systemPrompt = "Connection verification handshake.",
+                    resumeHandle = null,
+                    profile = GeminiLiveWebSocket.SetupProfile.FULL,
+                    toolsArray = tools
+                ).toString()
+                webSocket.send(payload)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val json = try { JSONObject(text) } catch (_: Exception) { null }
+                if (json?.has("setupComplete") == true) {
+                    deferred.complete(Triple(true, System.currentTimeMillis() - started, null))
+                    webSocket.close(1000, "Probe done")
+                } else if (json?.has("error") == true) {
+                    val msg = json.optJSONObject("error")?.optString("message").orEmpty().ifBlank { text.take(120) }
+                    deferred.complete(Triple(false, -1L, msg))
+                    webSocket.close(1000, "Probe error")
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                onMessage(webSocket, bytes.utf8())
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!deferred.isCompleted) {
+                    deferred.complete(Triple(false, -1L, "Closed $code: $reason"))
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (!deferred.isCompleted) {
+                    val code = response?.code
+                    val detail = t.message ?: if (code != null) "HTTP $code" else "WebSocket failure"
+                    deferred.complete(Triple(false, -1L, detail))
+                }
+            }
+        })
+
+        val res = withTimeoutOrNull(7_000L) { deferred.await() }
+            ?: Triple(false, -1L, "BidiSetup timed out after 7s")
+        try { ws.close(1000, null) } catch (_: Exception) {}
+        return res
     }
 
     private fun saveAndApply() {
         val key = binding.etApiKey.text?.toString()?.trim() ?: ""
         val customEp = binding.etCustomEndpoint.text?.toString()?.trim() ?: ""
-
-        val selectedModel = when (binding.rgModelGroup.checkedRadioButtonId) {
-            binding.rbModelFlash20.id -> GeminiConstants.MODEL_3_8_LIVE
-            binding.rbModelFlash15.id -> GeminiConstants.MODEL_3_1_FLASH_AGENT
-            else -> GeminiConstants.MODEL_3_1_FLASH
-        }
+        val selectedModel = selectedModelFromUi()
 
         try {
             preferences.apiKey = key

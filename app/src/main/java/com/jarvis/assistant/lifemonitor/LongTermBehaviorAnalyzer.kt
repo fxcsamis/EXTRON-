@@ -64,13 +64,23 @@ object LongTermBehaviorAnalyzer {
         val activeInterventions: List<BehavioralInterventionEntity>,
         val relaxedCount: Int,
         val escalatedCount: Int,
-        val summaryMessage: String
+        val summaryMessage: String,
+        val normalBaselineMinutes: Int = LifeMonitorPreferences.DEFAULT_NORMAL_SCREENTIME_MINUTES,
+        val avgDailyScreenTimeMinutes: Double = 0.0,
+        val latestDailyScreenTimeMinutes: Int = 0,
+        val daysOverNormalBaseline: Int = 0,
+        val postBaselineDeepAnalysisActive: Boolean = false
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("success", true)
             .put("windowDays", windowDays)
             .put("minDaysRequired", minDaysRequired)
             .put("distinctDaysObserved", distinctDaysObserved)
+            .put("normalBaselineMinutes", normalBaselineMinutes)
+            .put("avgDailyScreenTimeMinutes", (avgDailyScreenTimeMinutes * 10).roundToInt() / 10.0)
+            .put("latestDailyScreenTimeMinutes", latestDailyScreenTimeMinutes)
+            .put("daysOverNormalBaseline", daysOverNormalBaseline)
+            .put("postBaselineDeepAnalysisActive", postBaselineDeepAnalysisActive)
             .put("relaxedCount", relaxedCount)
             .put("escalatedCount", escalatedCount)
             .put("trends", JSONArray().apply { trends.forEach { put(it.toJson()) } })
@@ -108,10 +118,42 @@ object LongTermBehaviorAnalyzer {
         val db = LifeMonitorDatabase.getInstance(app)
         val sessions = db.activitySessionDao().getFromDate(fromDateKey)
         val subActivities = db.inAppActivityDailyDao().getFromDate(fromDateKey)
+        val sleepSummaries = db.dailySleepSummaryDao().getRecent(cleanWindow)
         val interventionDao = db.behavioralInterventionDao()
         val existingById = interventionDao.getAll().associateBy { it.id }
 
-        val allDates = (sessions.map { it.dateKey } + subActivities.map { it.dateKey }).distinct().sorted()
+        val normalBaselineMin = LifeMonitorPreferences.getNormalDailyScreenTimeMinutes(app)
+        val todayDateKey = LifeMonitorPreferences.dateKey(nowMs)
+
+        // Aggregate TOTAL screen time across all non-self apps per dateKey to track 5h normal baseline crossings
+        val totalScreenTimeMsByDate = HashMap<String, Long>()
+        sessions.forEach { s ->
+            if (s.packageName == app.packageName) return@forEach
+            totalScreenTimeMsByDate.merge(s.dateKey, s.durationMs, Long::plus)
+        }
+        sleepSummaries.forEach { ds ->
+            if (ds.dateKey >= fromDateKey) {
+                val existingMs = totalScreenTimeMsByDate[ds.dateKey] ?: 0L
+                if (ds.totalScreenTimeMs > existingMs) {
+                    totalScreenTimeMsByDate[ds.dateKey] = ds.totalScreenTimeMs
+                }
+            }
+        }
+
+        val allDates = (sessions.map { it.dateKey } + subActivities.map { it.dateKey } + totalScreenTimeMsByDate.keys)
+            .distinct()
+            .sorted()
+        val screenTimeMinsList = allDates.mapNotNull { d ->
+            totalScreenTimeMsByDate[d]?.let { it / 60_000.0 }
+        }
+        val avgDailyScreenMin = if (screenTimeMinsList.isNotEmpty()) screenTimeMinsList.average() else 0.0
+        val latestDateKey = allDates.lastOrNull() ?: todayDateKey
+        val latestDailyScreenMin = ((totalScreenTimeMsByDate[todayDateKey]
+            ?: totalScreenTimeMsByDate[latestDateKey]
+            ?: 0L) / 60_000L).toInt()
+        val daysOverNormalBaseline = screenTimeMinsList.count { it > normalBaselineMin.toDouble() }
+        val postBaselineDeepAnalysis = daysOverNormalBaseline > 0 || avgDailyScreenMin > normalBaselineMin.toDouble()
+
         val labelByPkg = HashMap<String, String>()
         sessions.forEach { if (it.appLabel.isNotBlank()) labelByPkg[it.packageName] = it.appLabel }
         subActivities.forEach { if (it.appLabel.isNotBlank()) labelByPkg[it.packageName] = it.appLabel }
@@ -166,7 +208,10 @@ object LongTermBehaviorAnalyzer {
                 effectiveMinDays = effectiveMinDays,
                 existing = existingById["$pkg|$sub"],
                 nowMs = nowMs,
-                isSubActivity = true
+                isSubActivity = true,
+                normalBaselineMin = normalBaselineMin,
+                daysOverNormalBaseline = daysOverNormalBaseline,
+                postBaselineDeepAnalysis = postBaselineDeepAnalysis
             )
             trends += item
             val saved = persistTrendDecision(
@@ -213,7 +258,10 @@ object LongTermBehaviorAnalyzer {
                 existing = existingById["$pkg|$subKey"],
                 nowMs = nowMs,
                 isSubActivity = false,
-                suppressFullBlockBecauseSubTargeted = pkg in packagesWithSubBlocking
+                suppressFullBlockBecauseSubTargeted = pkg in packagesWithSubBlocking,
+                normalBaselineMin = normalBaselineMin,
+                daysOverNormalBaseline = daysOverNormalBaseline,
+                postBaselineDeepAnalysis = postBaselineDeepAnalysis
             )
             trends += item
             val saved = persistTrendDecision(
@@ -234,7 +282,18 @@ object LongTermBehaviorAnalyzer {
         val activeList = interventionDao.getActive()
         FocusAndDisciplineController.refreshActiveInterventionsCache(activeList)
 
-        val summary = buildSummaryMessage(allDates.size, effectiveMinDays, trends, activeList, relaxedCount, escalatedCount)
+        val summary = buildSummaryMessage(
+            distinctDays = allDates.size,
+            minDays = effectiveMinDays,
+            trends = trends,
+            active = activeList,
+            relaxed = relaxedCount,
+            escalated = escalatedCount,
+            normalBaselineMin = normalBaselineMin,
+            latestDailyScreenMin = latestDailyScreenMin,
+            daysOverBaseline = daysOverNormalBaseline,
+            postBaselineDeepAnalysis = postBaselineDeepAnalysis
+        )
         return BehaviorAnalysisReport(
             windowDays = cleanWindow,
             minDaysRequired = effectiveMinDays,
@@ -243,7 +302,12 @@ object LongTermBehaviorAnalyzer {
             activeInterventions = activeList,
             relaxedCount = relaxedCount,
             escalatedCount = escalatedCount,
-            summaryMessage = summary
+            summaryMessage = summary,
+            normalBaselineMinutes = normalBaselineMin,
+            avgDailyScreenTimeMinutes = avgDailyScreenMin,
+            latestDailyScreenTimeMinutes = latestDailyScreenMin,
+            daysOverNormalBaseline = daysOverNormalBaseline,
+            postBaselineDeepAnalysisActive = postBaselineDeepAnalysis
         )
     }
 
@@ -258,7 +322,10 @@ object LongTermBehaviorAnalyzer {
         existing: BehavioralInterventionEntity?,
         nowMs: Long,
         isSubActivity: Boolean,
-        suppressFullBlockBecauseSubTargeted: Boolean = false
+        suppressFullBlockBecauseSubTargeted: Boolean = false,
+        normalBaselineMin: Int = LifeMonitorPreferences.DEFAULT_NORMAL_SCREENTIME_MINUTES,
+        daysOverNormalBaseline: Int = 0,
+        postBaselineDeepAnalysis: Boolean = false
     ): BehaviorTrendItem {
         val id = "$pkg|$subActivity"
         val sortedDates = dailyMap.keys.sorted()
@@ -387,10 +454,21 @@ object LongTermBehaviorAnalyzer {
 
         val isRisingSignificantly = slopePercent >= 25.0 && recentAvg >= 25.0
         val isSustainedHigh = recentAvg >= 45.0 && (slopePercent >= 10.0 || nightAvgMin >= 12.0)
+        // Post-5h deep analysis: once user crosses their 5h/day normal screentime baseline repeatedly, monitor rising loops more strictly
+        val deepPost5hSubTrigger = postBaselineDeepAnalysis &&
+            daysOverNormalBaseline >= 2 &&
+            recentAvg >= 30.0 &&
+            (slopePercent >= 10.0 || nightAvgMin >= 8.0)
+
+        val baselineTag = if (postBaselineDeepAnalysis) {
+            " | Post-${normalBaselineMin / 60}h baseline deep analysis ($daysOverNormalBaseline day(s) > ${normalBaselineMin}m)"
+        } else {
+            ""
+        }
 
         return if (isSubActivity) {
             when {
-                isRisingSignificantly || isSustainedHigh -> {
+                isRisingSignificantly || isSustainedHigh || deepPost5hSubTrigger -> {
                     val sharePct = (subShareOfApp * 100).roundToInt()
                     BehaviorTrendItem(
                         id = id,
@@ -404,10 +482,10 @@ object LongTermBehaviorAnalyzer {
                         nightAvgMinutes = nightAvgMin,
                         interventionType = "ACTIVITY_BACK_BLOCK",
                         status = "ACTIVE",
-                        reason = "$label $subActivity rose +${slopePercent.roundToInt()}% across $daysObserved days (${baselineAvg.roundToInt()}m -> ${recentAvg.roundToInt()}m/day, $sharePct% of app use); blocking only $subActivity via Back while keeping $label usable."
+                        reason = "$label $subActivity rose +${slopePercent.roundToInt()}% across $daysObserved days (${baselineAvg.roundToInt()}m -> ${recentAvg.roundToInt()}m/day, $sharePct% of app use)$baselineTag; blocking only $subActivity via Back while keeping $label usable."
                     )
                 }
-                slopePercent >= 15.0 && recentAvg >= 15.0 -> {
+                (slopePercent >= 15.0 && recentAvg >= 15.0) || (postBaselineDeepAnalysis && recentAvg >= 20.0 && slopePercent >= 8.0) -> {
                     BehaviorTrendItem(
                         id = id,
                         targetPackage = pkg,
@@ -420,7 +498,7 @@ object LongTermBehaviorAnalyzer {
                         nightAvgMinutes = nightAvgMin,
                         interventionType = "NUDGE",
                         status = "ACTIVE",
-                        reason = "$label $subActivity drifting up (+${slopePercent.roundToInt()}% over $daysObserved days); monitoring with early nudge."
+                        reason = "$label $subActivity drifting up (+${slopePercent.roundToInt()}% over $daysObserved days)$baselineTag; monitoring with early nudge."
                     )
                 }
                 else -> BehaviorTrendItem(
@@ -429,8 +507,13 @@ object LongTermBehaviorAnalyzer {
                 )
             }
         } else {
+            val deepPost5hWholeTrigger = postBaselineDeepAnalysis &&
+                daysOverNormalBaseline >= 2 &&
+                recentAvg >= 55.0 &&
+                (slopePercent >= 15.0 || nightAvgMin >= 10.0)
             val wholeAppThresholdHigh = (recentAvg >= 70.0 && (slopePercent >= 25.0 || nightAvgMin >= 18.0)) ||
-                (recentAvg >= 95.0 && daysObserved >= effectiveMinDays)
+                (recentAvg >= 95.0 && daysObserved >= effectiveMinDays) ||
+                deepPost5hWholeTrigger
             when {
                 suppressFullBlockBecauseSubTargeted -> BehaviorTrendItem(
                     id, pkg, label, subActivity, daysObserved, baselineAvg, recentAvg, slopePercent, nightAvgMin,
@@ -448,11 +531,11 @@ object LongTermBehaviorAnalyzer {
                     nightAvgMinutes = nightAvgMin,
                     interventionType = "FULL_APP_RESTRICT",
                     status = "ACTIVE",
-                    reason = "$label general/messaging usage averaged ${recentAvg.roundToInt()}m/day (+${slopePercent.roundToInt()}% across $daysObserved days, night ${nightAvgMin.roundToInt()}m/day); applying temporary app guard."
+                    reason = "$label general/messaging usage averaged ${recentAvg.roundToInt()}m/day (+${slopePercent.roundToInt()}% across $daysObserved days, night ${nightAvgMin.roundToInt()}m/day)$baselineTag; applying temporary app guard."
                 )
-                slopePercent >= 20.0 && recentAvg >= 30.0 -> BehaviorTrendItem(
+                (slopePercent >= 20.0 && recentAvg >= 30.0) || (postBaselineDeepAnalysis && recentAvg >= 20.0 && slopePercent >= 12.0) -> BehaviorTrendItem(
                     id, pkg, label, subActivity, daysObserved, baselineAvg, recentAvg, slopePercent, nightAvgMin,
-                    "NUDGE", "ACTIVE", "$label usage climbing (+${slopePercent.roundToInt()}% over $daysObserved days); early nudge active."
+                    "NUDGE", "ACTIVE", "$label usage climbing (+${slopePercent.roundToInt()}% over $daysObserved days)$baselineTag; early nudge active."
                 )
                 else -> BehaviorTrendItem(
                     id, pkg, label, subActivity, daysObserved, baselineAvg, recentAvg, slopePercent, nightAvgMin,
@@ -547,14 +630,35 @@ object LongTermBehaviorAnalyzer {
         trends: List<BehaviorTrendItem>,
         active: List<BehavioralInterventionEntity>,
         relaxed: Int,
-        escalated: Int
+        escalated: Int,
+        normalBaselineMin: Int,
+        latestDailyScreenMin: Int,
+        daysOverBaseline: Int,
+        postBaselineDeepAnalysis: Boolean
     ): String {
+        val baselineNote = buildString {
+            append("Baseline: ${normalBaselineMin / 60}h (${normalBaselineMin}m/day)")
+            if (latestDailyScreenMin > 0) {
+                append(", latest=${latestDailyScreenMin}m")
+                if (latestDailyScreenMin > normalBaselineMin) {
+                    append(" (+${latestDailyScreenMin - normalBaselineMin}m over 5h -> Deep Analysis ACTIVE)")
+                } else {
+                    append(" (within normal baseline)")
+                }
+            }
+            if (daysOverBaseline > 0) {
+                append(", daysOverBaseline=$daysOverBaseline")
+            }
+            if (postBaselineDeepAnalysis) {
+                append(" [Post-${normalBaselineMin / 60}h Deep Monitoring ON]")
+            }
+        }
         if (distinctDays < minDays) {
-            return "Observed $distinctDays/$minDays days so far. No restrictions activated yet — ARKITAK requires multi-day evidence before intervening."
+            return "Observed $distinctDays/$minDays days so far ($baselineNote). No restrictions activated yet — ARKITAK requires multi-day evidence before intervening."
         }
         val activeBlocking = active.filter { it.interventionType in setOf("ACTIVITY_BACK_BLOCK", "FULL_APP_RESTRICT") }
         return buildString {
-            append("Analyzed $distinctDays day(s) (${trends.size} streams). ")
+            append("Analyzed $distinctDays day(s) (${trends.size} streams) | $baselineNote. ")
             if (activeBlocking.isEmpty()) {
                 append("No active app/sub-activity restrictions right now.")
             } else {

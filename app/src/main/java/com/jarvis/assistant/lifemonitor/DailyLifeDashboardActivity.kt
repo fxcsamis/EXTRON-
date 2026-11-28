@@ -229,13 +229,20 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
             val sleepStr = if (summary.estimatedSleepStartMs > 0) tf.format(Date(summary.estimatedSleepStartMs)) else "Unconfirmed"
             val wakeStr = if (summary.estimatedWakeupMs > 0) tf.format(Date(summary.estimatedWakeupMs)) else "Unconfirmed"
             val totalMin = (summary.totalScreenTimeMs / 60_000L).toInt()
+            val normalBaselineMin = LifeMonitorPreferences.getNormalDailyScreenTimeMinutes(this@DailyLifeDashboardActivity)
+            val baselineState = if (totalMin > normalBaselineMin) {
+                "+${totalMin - normalBaselineMin}m over ${normalBaselineMin / 60}h -> Deep Analysis ON"
+            } else {
+                "within ${normalBaselineMin / 60}h (${normalBaselineMin}m) normal baseline"
+            }
             binding.tvSleepSummary.text =
                 "Sleep: $sleepStr (${summary.confidenceLevel}) • Wake: $wakeStr\n" +
-                    "Today Screen Time: ${totalMin}m | Social: ${summary.socialMinutes}m | Reels: ${summary.reelsMinutes}m | Games: ${summary.gamingMinutes}m\n" +
+                    "Today Screen Time: ${totalMin}m ($baselineState)\n" +
+                    "Social: ${summary.socialMinutes}m | Reels: ${summary.reelsMinutes}m | Games: ${summary.gamingMinutes}m\n" +
                     summary.confidenceReason
 
             binding.tvBehaviorTrendsStatus.text = if (activeInterventions.isEmpty()) {
-                "No active trend interventions yet (multi-day minimum ${LongTermBehaviorAnalyzer.DEFAULT_MIN_DAYS_FOR_DECISION} days)."
+                "No active trend interventions yet (5h baseline monitoring • multi-day minimum ${LongTermBehaviorAnalyzer.DEFAULT_MIN_DAYS_FOR_DECISION} days)."
             } else {
                 activeInterventions.joinToString("\n") {
                     "• ${it.targetLabel} [${it.subActivity}] -> ${it.interventionType} (${it.status})"

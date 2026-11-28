@@ -6,18 +6,45 @@ object GeminiConstants {
     const val MODEL_3_1_FLASH = "models/gemini-3.1-flash-live-preview"
     const val MODEL_3_8_LIVE = "models/gemini-3.8-live"
     const val MODEL_3_1_FLASH_AGENT = "models/gemini-3.1-flash-agent"
-    const val MODEL_2_0_FLASH = MODEL_3_1_FLASH
-    const val MODEL_2_0_FLASH_REALTIME = MODEL_3_1_FLASH
+    const val MODEL_2_5_FLASH_NATIVE_AUDIO = "models/gemini-2.5-flash-native-audio-preview-12-2025"
+    const val MODEL_2_5_FLASH_NATIVE_AUDIO_LATEST = "models/gemini-2.5-flash-native-audio-latest"
+    const val MODEL_2_5_FLASH_LIVE_PREVIEW = "models/gemini-live-2.5-flash-preview"
+    const val MODEL_2_0_FLASH_LIVE = "models/gemini-2.0-flash-live-001"
+    const val MODEL_2_0_FLASH = MODEL_2_5_FLASH_NATIVE_AUDIO
+    const val MODEL_2_0_FLASH_REALTIME = MODEL_2_5_FLASH_NATIVE_AUDIO
 
     const val RELEASE_API_KEY = ""
 
-    const val DEFAULT_MODEL = MODEL_3_1_FLASH
+    const val DEFAULT_MODEL = MODEL_2_5_FLASH_NATIVE_AUDIO
 
     val SUPPORTED_MODELS = listOf(
+        MODEL_2_5_FLASH_NATIVE_AUDIO,
+        MODEL_2_5_FLASH_NATIVE_AUDIO_LATEST,
+        MODEL_2_5_FLASH_LIVE_PREVIEW,
+        MODEL_2_0_FLASH_LIVE,
         MODEL_3_1_FLASH,
         MODEL_3_8_LIVE,
         MODEL_3_1_FLASH_AGENT
     )
+
+    val LIVE_FALLBACK_MODELS = listOf(
+        MODEL_2_5_FLASH_NATIVE_AUDIO,
+        MODEL_2_5_FLASH_NATIVE_AUDIO_LATEST,
+        MODEL_2_5_FLASH_LIVE_PREVIEW,
+        MODEL_2_0_FLASH_LIVE,
+        MODEL_3_1_FLASH
+    )
+
+    fun normalizeModelName(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return DEFAULT_MODEL
+        return if (trimmed.startsWith("models/")) trimmed else "models/$trimmed"
+    }
+
+    fun isLegacyVirtualModel(model: String): Boolean {
+        val norm = normalizeModelName(model)
+        return norm == MODEL_3_8_LIVE || norm == MODEL_3_1_FLASH_AGENT
+    }
 
     const val DEFAULT_LANGUAGE = "Auto"
 

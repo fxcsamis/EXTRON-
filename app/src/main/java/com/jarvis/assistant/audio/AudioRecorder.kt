@@ -53,29 +53,38 @@ class AudioRecorder(
             // for a few milliseconds while Android tears it down; opening a new AudioRecord right then
             // can fail with no error, just an uninitialized record. Retry briefly instead of giving up once.
             var record: AudioRecord? = null
+            var activeAudioSource = MediaRecorder.AudioSource.VOICE_COMMUNICATION
             var lastFailure = "unknown"
-            for (attempt in 1..4) {
-                val candidate = try {
-                    AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                        SAMPLE_RATE,
-                        CHANNEL_CONFIG,
-                        AUDIO_FORMAT,
-                        bufferSize
-                    )
-                } catch (e: Exception) {
-                    lastFailure = e.message ?: e.javaClass.simpleName
-                    null
-                }
-                if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
-                    record = candidate
-                    break
-                }
-                candidate?.release()
-                lastFailure = "state=${candidate?.state}"
-                if (attempt < 4) {
-                    Log.w(TAG, "Microphone not ready yet (attempt $attempt/4, $lastFailure); retrying shortly")
-                    try { Thread.sleep(attempt * 60L) } catch (e: InterruptedException) { com.jarvis.assistant.util.Swallow.log("AudioRecorder", e) }
+            val candidateSources = listOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.MIC
+            )
+            outer@ for (source in candidateSources) {
+                val maxAttempts = if (source == MediaRecorder.AudioSource.VOICE_COMMUNICATION) 3 else 2
+                for (attempt in 1..maxAttempts) {
+                    val candidate = try {
+                        AudioRecord(
+                            source,
+                            SAMPLE_RATE,
+                            CHANNEL_CONFIG,
+                            AUDIO_FORMAT,
+                            bufferSize
+                        )
+                    } catch (e: Exception) {
+                        lastFailure = "src=$source:${e.message ?: e.javaClass.simpleName}"
+                        null
+                    }
+                    if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                        record = candidate
+                        activeAudioSource = source
+                        break@outer
+                    }
+                    candidate?.release()
+                    lastFailure = "src=$source,state=${candidate?.state}"
+                    if (attempt < maxAttempts) {
+                        Log.w(TAG, "Microphone not ready yet (source=$source, attempt $attempt/$maxAttempts, $lastFailure); retrying shortly")
+                        try { Thread.sleep(attempt * 60L) } catch (e: InterruptedException) { com.jarvis.assistant.util.Swallow.log("AudioRecorder", e) }
+                    }
                 }
             }
             if (record == null) {
@@ -163,20 +172,37 @@ class AudioRecorder(
                             currentRecord?.release()
                         } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("AudioRecorder", e) }
                         try {
-                            val newRecord = AudioRecord(
-                                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                            val recoverySource = if (activeAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
+                                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                            } else {
+                                MediaRecorder.AudioSource.MIC
+                            }
+                            var recoveredRecord = AudioRecord(
+                                recoverySource,
                                 SAMPLE_RATE,
                                 CHANNEL_CONFIG,
                                 AUDIO_FORMAT,
                                 bufferSize
                             )
-                            if (newRecord.state == AudioRecord.STATE_INITIALIZED) {
-                                newRecord.startRecording()
-                                currentRecord = newRecord
-                                audioRecord = newRecord
+                            if (recoveredRecord.state != AudioRecord.STATE_INITIALIZED &&
+                                recoverySource != MediaRecorder.AudioSource.MIC
+                            ) {
+                                recoveredRecord.release()
+                                recoveredRecord = AudioRecord(
+                                    MediaRecorder.AudioSource.MIC,
+                                    SAMPLE_RATE,
+                                    CHANNEL_CONFIG,
+                                    AUDIO_FORMAT,
+                                    bufferSize
+                                )
+                            }
+                            if (recoveredRecord.state == AudioRecord.STATE_INITIALIZED) {
+                                recoveredRecord.startRecording()
+                                currentRecord = recoveredRecord
+                                audioRecord = recoveredRecord
                                 Log.i(TAG, "AudioRecord successfully auto-recovered and restarted!")
                             } else {
-                                newRecord.release()
+                                recoveredRecord.release()
                                 delay(1000)
                             }
                         } catch (reInitEx: Exception) {

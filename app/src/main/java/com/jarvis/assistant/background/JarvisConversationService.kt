@@ -341,45 +341,248 @@ class JarvisConversationService : Service() {
             runSilentRemoteTask(ctx, "tg-${System.currentTimeMillis()}", text)
         }
 
+        internal data class PendingTextEntry(
+            val displayText: String,
+            val payloadText: String,
+            val seq: Long
+        )
+
+        private const val MAX_PENDING_TEXT_ENTRIES = 8
+        private val pendingTextPayloads = java.util.concurrent.ConcurrentLinkedQueue<PendingTextEntry>()
+        private val activeTypedTurnSeq = java.util.concurrent.atomic.AtomicLong(0L)
+        @Volatile private var liveRespondedTurnSeq: Long = 0L
+        private val companionIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        @Volatile private var typedRestFallbackJob: Job? = null
+
+        @Volatile
+        internal var typedRestOverrideForTest: (suspend (String, String, List<Pair<String, String>>) -> com.jarvis.assistant.terminal.GeminiText.Reply)? = null
+        @Volatile
+        internal var apiKeyOverrideForTest: String? = null
+
+        internal fun resetTestHooksForTest() {
+            typedRestOverrideForTest = null
+            apiKeyOverrideForTest = null
+            typedRestFallbackJob?.cancel()
+            typedRestFallbackJob = null
+            pendingTextPayloads.clear()
+            activeTypedTurnSeq.set(0L)
+            liveRespondedTurnSeq = 0L
+        }
+
+        internal fun pendingTypedQueueSizeForTest(): Int = pendingTextPayloads.size
+
+        private fun enqueuePendingTextEntry(entry: PendingTextEntry) {
+            while (pendingTextPayloads.size >= MAX_PENDING_TEXT_ENTRIES) {
+                pendingTextPayloads.poll()
+            }
+            pendingTextPayloads.offer(entry)
+        }
+
+        private suspend fun buildFallbackSystemPrompt(ctx: Context): String {
+            activeInstance?.cachedSystemPrompt?.takeIf { it.isNotBlank() }?.let { return it }
+            val app = ctx.applicationContext as? JarvisApp
+            val prefs = app?.preferences ?: com.jarvis.assistant.data.preferences.AppPreferences(ctx.applicationContext)
+            val memoryContext = try {
+                val shortMem = app?.memoryManager?.getSystemPromptContext().orEmpty()
+                val longMem = com.jarvis.assistant.longmem.LongMemory.promptContext(ctx.applicationContext)
+                shortMem + longMem
+            } catch (_: Exception) {
+                ""
+            }
+            val favSong = try {
+                app?.memoryManager?.resolveSongQuery("my favorite song") ?: ""
+            } catch (_: Exception) {
+                ""
+            }
+            val commanderSection = try {
+                com.jarvis.assistant.data.preferences.CommanderProfile.promptBlock(
+                    ctx.applicationContext,
+                    prefs.userName
+                )
+            } catch (_: Exception) {
+                ""
+            }
+            return com.jarvis.assistant.util.PromptGenerator.generateSystemPrompt(
+                personality = prefs.personality,
+                userName = prefs.userName,
+                memoryContext = memoryContext,
+                favoriteSong = favSong,
+                userBirthday = prefs.userBirthday,
+                userLocation = prefs.userLocation,
+                isTorchOn = app?.phoneControlManager?.isTorchOn ?: false,
+                language = prefs.language,
+                isSilentExecutionMode = prefs.isSilentExecutionMode,
+                commanderSection = commanderSection
+            )
+        }
+
+        internal fun scheduleTypedRestFallback(
+            ctx: Context,
+            apiKey: String,
+            displayText: String,
+            payloadText: String,
+            seq: Long,
+            delayMs: Long
+        ) {
+            val appCtx = ctx.applicationContext
+            val scope = activeInstance?.serviceScope ?: companionIoScope
+            typedRestFallbackJob?.cancel()
+            typedRestFallbackJob = scope.launch(Dispatchers.IO) {
+                if (delayMs > 0L) delay(delayMs)
+                if (activeTypedTurnSeq.get() != seq || liveRespondedTurnSeq >= seq) return@launch
+
+                val app = appCtx as? JarvisApp
+                val history = try {
+                    app?.chatRepository?.turns?.value?.takeLast(6)?.flatMap { turn ->
+                        buildList {
+                            if (turn.userTranscript.isNotBlank() &&
+                                turn.userTranscript != "(Audio query)" &&
+                                turn.userTranscript != "Spoken user query"
+                            ) {
+                                add("user" to turn.userTranscript)
+                            }
+                            if (turn.jarvisResponse.isNotBlank() &&
+                                turn.jarvisResponse != "(Audio response)"
+                            ) {
+                                add("model" to turn.jarvisResponse)
+                            }
+                        }
+                    }.orEmpty()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val turns = history + ("user" to payloadText)
+                val systemPrompt = buildFallbackSystemPrompt(appCtx)
+
+                val reply = try {
+                    val override = typedRestOverrideForTest
+                    if (override != null) {
+                        override(apiKey, systemPrompt, turns)
+                    } else {
+                        com.jarvis.assistant.terminal.GeminiText.chat(
+                            ctx = appCtx,
+                            apiKey = apiKey,
+                            system = systemPrompt,
+                            turns = turns,
+                            json = false
+                        )
+                    }
+                } catch (e: Exception) {
+                    com.jarvis.assistant.terminal.GeminiText.Reply(null, e.message ?: "Gemini REST request failed")
+                }
+
+                // If Live started answering while REST was in flight, let Live finish without duplicating
+                if (activeTypedTurnSeq.get() != seq || liveRespondedTurnSeq >= seq) return@launch
+
+                // Consume matching queued entry so a delayed Live setupComplete won't replay the same prompt
+                pendingTextPayloads.removeAll { it.seq == seq }
+
+                val answer = reply.text?.trim()
+                if (!answer.isNullOrBlank()) {
+                    liveRespondedTurnSeq = seq
+                    _liveAssistantResponse.value = answer
+                    activeInstance?.clearPendingTypedTurnBuffers(displayText)
+                    if (_conversationState.value == ConversationState.THINKING) {
+                        _conversationState.value = ConversationState.IDLE
+                    }
+                    activeInstance?.updateNotification()
+                    app?.chatRepository?.addTurn(displayText, answer)
+                    try { app?.memoryManager?.addShortTermTurn(displayText, answer) } catch (_: Exception) {}
+                } else {
+                    val errText = reply.error?.trim().orEmpty().ifBlank { "No response received from Gemini." }
+                    val friendly = "Could not get a response from Gemini: $errText"
+                    _liveAssistantResponse.value = friendly
+                    activeInstance?.clearPendingTypedTurnBuffers(displayText)
+                    if (_conversationState.value == ConversationState.THINKING) {
+                        _conversationState.value = ConversationState.IDLE
+                    }
+                    activeInstance?.updateNotification()
+                    app?.chatRepository?.addTurn(displayText, friendly)
+                    _events.emit(friendly)
+                }
+            }
+        }
+
         fun sendTextMessage(text: String) {
+            val ctx = activeInstance?.applicationContext ?: try {
+                JarvisApp.instance.applicationContext
+            } catch (_: Throwable) {
+                null
+            } ?: return
+            sendTextMessage(ctx, text)
+        }
+
+        fun sendTextMessage(ctx: Context, text: String) {
             val clean = text.trim()
             if (clean.isEmpty()) return
+            val appCtx = ctx.applicationContext
             if (com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isForbiddenResetCommand(clean)) {
-                activeInstance?.serviceScope?.launch {
+                (activeInstance?.serviceScope ?: companionIoScope).launch {
                     _events.emit("Voice Lock cannot be reset via voice or chat commands. Open ARKITAK Settings with your device PIN or biometrics.")
                 }
                 return
             }
-            val instance = activeInstance ?: return
-            instance.lastUserSpeechDetectedTime = System.currentTimeMillis() // typing counts as activity too
-            com.jarvis.assistant.util.DebugLog.add("prompt", clean)
 
-            // Priority 2: Owner latest typed command immediately preempts any ongoing output
-            instance.priorityController.preemptByOwnerCommand("typed_command")
-            instance.suppressAudioUntilTurnComplete = false
-            instance.stopAllAudioImmediately(interrupted = true)
-            instance.currentTurnUserText.clear()
-            instance.currentTurnUserText.append(clean)
-            instance.pendingTypedUserText = clean
-            _liveUserTranscript.value = clean
-
-            val adaptation = try {
-                com.jarvis.assistant.data.preferences.CommanderProfile.applyCommanderInstruction(
-                    instance.applicationContext,
-                    clean
+            val app = appCtx as? JarvisApp
+            val prefs = app?.preferences ?: com.jarvis.assistant.data.preferences.AppPreferences(appCtx)
+            val apiKey = apiKeyOverrideForTest?.trim() ?: prefs.apiKey.trim()
+            if (apiKey.isBlank()) {
+                val errMsg = "Main LLM Gemini API key is not configured. Open Settings -> API & Connection to set your key."
+                app?.chatRepository?.addTurn(clean, errMsg)
+                _liveUserTranscript.value = clean
+                _liveAssistantResponse.value = errMsg
+                _liveError.value = JarvisLiveError(
+                    title = "MAIN LLM API KEY MISSING",
+                    message = errMsg,
+                    errorCode = "API_KEY_MISSING",
+                    actionText = "OPEN SETTINGS"
                 )
-            } catch (_: Exception) { null }
-            if (adaptation != null) {
-                instance.refreshCachedSystemPromptAsync()
+                (activeInstance?.serviceScope ?: companionIoScope).launch { _events.emit(errMsg) }
+                return
+            }
+
+            com.jarvis.assistant.util.DebugLog.add("prompt", clean)
+            val adaptation = try {
+                com.jarvis.assistant.data.preferences.CommanderProfile.applyCommanderInstruction(appCtx, clean)
+            } catch (_: Exception) {
+                null
             }
             val payload = if (adaptation != null) {
                 "$clean\n\n${adaptation.calibrationNote}"
             } else {
                 clean
             }
-            instance.priorityController.markContextProcessing()
-            instance.setConversationState(ConversationState.THINKING)
-            instance.liveWebSocket?.sendClientContent(payload)
+            val seq = activeTypedTurnSeq.incrementAndGet()
+            val instance = activeInstance
+            if (instance != null) {
+                if (adaptation != null) instance.refreshCachedSystemPromptAsync()
+                instance.handleIncomingTypedTurn(clean, payload, seq, apiKey)
+                return
+            }
+
+            _liveUserTranscript.value = clean
+            _liveAssistantResponse.value = ""
+            _conversationState.value = ConversationState.THINKING
+
+            val canStartLiveService = PermissionHelper.hasRecordAudioPermission(appCtx) &&
+                PermissionHelper.hasNotificationPermission(appCtx)
+            if (canStartLiveService) {
+                enqueuePendingTextEntry(PendingTextEntry(clean, payload, seq))
+                val startIntent = Intent(appCtx, JarvisConversationService::class.java).setAction(ACTION_START_CONVERSATION)
+                try {
+                    androidx.core.content.ContextCompat.startForegroundService(appCtx, startIntent)
+                } catch (e: Exception) {
+                    Log.w("JarvisService", "startForegroundService failed for typed turn: ${e.message}")
+                    try {
+                        appCtx.startService(startIntent)
+                    } catch (e2: Exception) {
+                        Log.w("JarvisService", "startService failed for typed turn: ${e2.message}")
+                    }
+                }
+                scheduleTypedRestFallback(appCtx, apiKey, clean, payload, seq, delayMs = 4_500L)
+            } else {
+                scheduleTypedRestFallback(appCtx, apiKey, clean, payload, seq, delayMs = 0L)
+            }
         }
 
         fun cancelActiveTaskFromOverlay() {
@@ -1349,6 +1552,7 @@ class JarvisConversationService : Service() {
                                 autonomousStepCount = 0
                                 autonomousLoopJob?.cancel()
                                 autonomousLoopJob = null
+                                deliverQueuedTypedPayloadsToLive()
                                 if (_conversationState.value != ConversationState.SPEAKING && _conversationState.value != ConversationState.THINKING) {
                                     setConversationState(ConversationState.IDLE)
                                 }
@@ -1371,6 +1575,8 @@ class JarvisConversationService : Service() {
                         private var audioChunksReceivedInTurn = 0
 
                         override fun onAudioDataReceived(pcmData: ByteArray) {
+                            liveRespondedTurnSeq = maxOf(liveRespondedTurnSeq, activeTypedTurnSeq.get())
+                            typedRestFallbackJob?.cancel()
                             thinkingTimeoutJob?.cancel()
                             thinkingTimeoutJob = null
                             lastResponseTimedOut = false
@@ -1429,6 +1635,8 @@ class JarvisConversationService : Service() {
                             if (suppressAudioUntilTurnComplete || !priorityController.shouldAcceptResponseForActiveTurn()) {
                                 return
                             }
+                            liveRespondedTurnSeq = maxOf(liveRespondedTurnSeq, activeTypedTurnSeq.get())
+                            typedRestFallbackJob?.cancel()
                             priorityController.markResponseGeneration()
                             thinkingTimeoutJob?.cancel()
                             thinkingTimeoutJob = null
@@ -1635,6 +1843,7 @@ class JarvisConversationService : Service() {
                             if (!priorityController.isOutputSuppressed()) {
                                 suppressAudioUntilTurnComplete = false
                             }
+                            val hadSpeechBeforeReset = hasSpeechInCurrentUtterance
                             hasSpeechInCurrentUtterance = false
                             hasSignalledUtteranceEnd = false
                             consecutiveVoicedFrames = 0
@@ -1646,7 +1855,7 @@ class JarvisConversationService : Service() {
                             updateNotification()
 
                             // Owner voice gating: if owner-only mode is active and speaker was not verified, ignore turn completely
-                            val hasActualSpeechInThisTurn = hasSpeechInCurrentUtterance || currentTurnUserText.isNotEmpty()
+                            val hasActualSpeechInThisTurn = hadSpeechBeforeReset || currentTurnUserText.isNotEmpty()
                             val isLeaseActive = false // the lease is applied per utterance in ownerDecision(); it never lets another voice through
 
                             if (!com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingActive(applicationContext) &&
@@ -1887,6 +2096,8 @@ class JarvisConversationService : Service() {
                                 val resultText = assistantTurnText.ifBlank { lastCompletedTaskSummary.orEmpty() }
                                 val ok = silentTaskErrors.isEmpty()
                                 finishSilentRemoteTask(ok, resultText)
+                            } else if (!_isSilentTask.value && !isAutonomousContinuationTurn && audioPlayer?.isPlaying() != true) {
+                                finalizeTurn()
                             }
                         }
 
@@ -1938,6 +2149,27 @@ class JarvisConversationService : Service() {
                                     }
                                 }
                             }
+                            if (isFatal && pendingTypedUserText.isNotBlank() &&
+                                activeTypedTurnSeq.get() > liveRespondedTurnSeq
+                            ) {
+                                val waitingPrompt = pendingTypedUserText.trim()
+                                val waitingSeq = activeTypedTurnSeq.get()
+                                if (errorCode == "API_KEY_INVALID" || errorCode == "API_KEY_MISSING") {
+                                    typedRestFallbackJob?.cancel()
+                                    (application as? JarvisApp)?.chatRepository?.addTurn(waitingPrompt, message)
+                                    clearPendingTypedTurnBuffers(waitingPrompt)
+                                    setConversationState(ConversationState.IDLE)
+                                } else {
+                                    scheduleTypedRestFallback(
+                                        ctx = applicationContext,
+                                        apiKey = preferences.apiKey.trim(),
+                                        displayText = waitingPrompt,
+                                        payloadText = waitingPrompt,
+                                        seq = waitingSeq,
+                                        delayMs = 0L
+                                    )
+                                }
+                            }
                             if (_isSilentTask.value && isFatal && !silentTaskFinished) {
                                 silentTaskErrors.add(message)
                                 finishSilentRemoteTask(false, message)
@@ -1945,6 +2177,8 @@ class JarvisConversationService : Service() {
                         }
 
                         override fun onToolCall(callId: String, name: String, args: JSONObject) {
+                            liveRespondedTurnSeq = maxOf(liveRespondedTurnSeq, activeTypedTurnSeq.get())
+                            typedRestFallbackJob?.cancel()
                             com.jarvis.assistant.util.DebugLog.add("tool_call", "$name $args")
                             val isLeaseActive = false // a tool call that arrives while a voice is speaking waits for THAT voice to be verified
                             val hasNoIncomingSpeech = !hasSpeechInCurrentUtterance && currentTurnUserText.isEmpty()
@@ -1974,6 +2208,8 @@ class JarvisConversationService : Service() {
                         }
 
                         override fun onToolCallBatch(calls: List<com.jarvis.assistant.automation.tools.ToolBatchExecutor.BatchToolCall>) {
+                            liveRespondedTurnSeq = maxOf(liveRespondedTurnSeq, activeTypedTurnSeq.get())
+                            typedRestFallbackJob?.cancel()
                             com.jarvis.assistant.util.DebugLog.add("tool_call_batch", "${calls.size} calls: ${calls.joinToString { it.name }}")
                             val hasNoIncomingSpeech = !hasSpeechInCurrentUtterance && currentTurnUserText.isEmpty()
                             val isOwnerVerifiedOrAutonomous = isCurrentTurnOwnerVoiceVerified || hasNoIncomingSpeech || isAutonomousTaskRunning
@@ -1985,7 +2221,8 @@ class JarvisConversationService : Service() {
                             }
                             handleToolCallBatchExecution(calls)
                         }
-                    }
+                    },
+                    customEndpoint = preferences.customEndpoint
                 ).apply {
                     promptProvider = { cachedSystemPrompt.ifBlank { systemPrompt } }
                     connect(serviceScope)
@@ -2078,8 +2315,8 @@ class JarvisConversationService : Service() {
                     }
                     liveWebSocket?.sendAudioChunk(chunk)
                 } else {
-                    // Connection still warming up: buffer up to 60 chunks (~1.2s of audio) so early speech is never lost
-                    if (preConnectAudioQueue.size < 60) {
+                    // Connection still warming up: buffer up to 250 chunks (~5s of audio) so early speech is never lost
+                    if (preConnectAudioQueue.size < 250) {
                         preConnectAudioQueue.offer(chunk.copyOf())
                     }
                 }
@@ -4833,49 +5070,142 @@ class JarvisConversationService : Service() {
         }
     }
 
+    private val turnFinalizeLock = Any()
+
+    internal fun clearPendingTypedTurnBuffers(matchingDisplayText: String) {
+        synchronized(turnFinalizeLock) {
+            if (pendingTypedUserText == matchingDisplayText) {
+                pendingTypedUserText = ""
+            }
+            if (synchronized(currentTurnUserText) { currentTurnUserText.toString().trim() } == matchingDisplayText) {
+                synchronized(currentTurnUserText) { currentTurnUserText.clear() }
+            }
+            synchronized(currentTurnAssistantText) { currentTurnAssistantText.clear() }
+        }
+    }
+
+    internal fun handleIncomingTypedTurn(clean: String, payload: String, seq: Long, apiKey: String) {
+        lastUserSpeechDetectedTime = System.currentTimeMillis()
+        priorityController.preemptByOwnerCommand("typed_command")
+        suppressAudioUntilTurnComplete = false
+        stopAllAudioImmediately(interrupted = true)
+        synchronized(turnFinalizeLock) {
+            synchronized(currentTurnUserText) {
+                currentTurnUserText.clear()
+                currentTurnUserText.append(clean)
+            }
+            synchronized(currentTurnAssistantText) {
+                currentTurnAssistantText.clear()
+            }
+            pendingTypedUserText = clean
+            isCurrentTurnOwnerVoiceVerified = true
+        }
+        _liveUserTranscript.value = clean
+        _liveAssistantResponse.value = ""
+        priorityController.markContextProcessing()
+        setConversationState(ConversationState.THINKING)
+
+        if (!_isSessionOn.value) {
+            enqueuePendingTextEntry(PendingTextEntry(clean, payload, seq))
+            if (PermissionHelper.hasAllRequiredPermissions(this)) {
+                beginActiveConversation()
+                scheduleTypedRestFallback(applicationContext, apiKey, clean, payload, seq, delayMs = 4_500L)
+            } else {
+                scheduleTypedRestFallback(applicationContext, apiKey, clean, payload, seq, delayMs = 0L)
+            }
+            return
+        }
+
+        val ws = liveWebSocket
+        if (ws != null && ws.isSessionReady()) {
+            ws.enqueueOrSendClientContent(payload)
+            scheduleTypedRestFallback(applicationContext, apiKey, clean, payload, seq, delayMs = 9_000L)
+        } else {
+            if (ws != null) {
+                ws.enqueueOrSendClientContent(payload)
+            } else {
+                enqueuePendingTextEntry(PendingTextEntry(clean, payload, seq))
+            }
+            scheduleTypedRestFallback(applicationContext, apiKey, clean, payload, seq, delayMs = 4_500L)
+        }
+    }
+
+    private fun deliverQueuedTypedPayloadsToLive() {
+        val ws = liveWebSocket ?: return
+        if (!ws.isSessionReady()) return
+        while (!pendingTextPayloads.isEmpty()) {
+            val entry = pendingTextPayloads.poll() ?: break
+            synchronized(turnFinalizeLock) {
+                synchronized(currentTurnUserText) {
+                    currentTurnUserText.clear()
+                    currentTurnUserText.append(entry.displayText)
+                }
+                pendingTypedUserText = entry.displayText
+                isCurrentTurnOwnerVoiceVerified = true
+            }
+            _liveUserTranscript.value = entry.displayText
+            setConversationState(ConversationState.THINKING)
+            ws.enqueueOrSendClientContent(entry.payloadText)
+        }
+    }
+
     private fun finalizeTurn() {
-        val rawReply = currentTurnAssistantText.toString().trim()
-        val reply = rawReply.replace(Regex("\\s+"), " ")
-        val rawQuery = currentTurnUserText.toString().trim().ifEmpty { pendingTypedUserText.trim() }
-        val query = rawQuery.replace(Regex("\\s+"), " ")
-        pendingTypedUserText = ""
         val app = application as? JarvisApp
+        val query: String
+        val reply: String
+        val ownerCheckPassed: Boolean
+        synchronized(turnFinalizeLock) {
+            val rawReply = synchronized(currentTurnAssistantText) { currentTurnAssistantText.toString().trim() }
+            reply = rawReply.replace(Regex("\\s+"), " ")
+            val rawQuery = synchronized(currentTurnUserText) { currentTurnUserText.toString().trim() }
+                .ifEmpty { pendingTypedUserText.trim() }
+            query = rawQuery.replace(Regex("\\s+"), " ")
+            if (reply.isEmpty() && query.isEmpty() && !hasSpeechInCurrentUtterance && !hasExecutedCommandInCurrentTurn) {
+                return
+            }
+            pendingTypedUserText = ""
+            ownerCheckPassed = !preferences.isOwnerVoiceEnabled ||
+                !preferences.hasOwnerVoiceProfile() ||
+                isCurrentTurnOwnerVoiceVerified
+            synchronized(currentTurnAssistantText) { currentTurnAssistantText.clear() }
+            synchronized(currentTurnUserText) { currentTurnUserText.clear() }
+            _liveUserTranscript.value = ""
+            _liveAssistantResponse.value = ""
+            hasSpeechInCurrentUtterance = false
+            hasSignalledUtteranceEnd = false
+            consecutiveVoicedFrames = 0
+            totalVoicedFramesInCurrentUtterance = 0
+            hasExecutedCommandInCurrentTurn = false
+            lastHandledCommandText = ""
+            lastHandledAssistantCommand = ""
+            val prefs = app?.preferences
+            val isLeaseActive = (System.currentTimeMillis() - lastOwnerVerifiedTimestamp) <
+                com.jarvis.assistant.audio.OwnerVoiceManager.LEASE_MS
+            isCurrentTurnOwnerVoiceVerified = prefs == null ||
+                !prefs.isOwnerVoiceEnabled ||
+                !prefs.hasOwnerVoiceProfile() ||
+                isLeaseActive
+            strangerTurnActive = false
+            pendingToolCalls.clear()
+            synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.reset() }
+        }
 
         if (query.isNotEmpty()) {
             app?.memoryManager?.learnPreferencesFromConversation(query)
         }
 
-        if (reply.isNotEmpty() && app != null) {
-            val isOwnerCheckPassed = !preferences.isOwnerVoiceEnabled || !preferences.hasOwnerVoiceProfile() || isCurrentTurnOwnerVoiceVerified
-            if (isOwnerCheckPassed) {
-                app.chatRepository.addTurn(
-                    userText = query.ifEmpty { "Spoken user query" },
-                    jarvisText = reply
-                )
-                app.memoryManager.addShortTermTurn(
-                    userText = query.ifEmpty { "Spoken user query" },
-                    jarvisText = reply
-                )
-                refreshCachedSystemPromptAsync()
-            }
+        if (reply.isNotEmpty() && app != null && ownerCheckPassed) {
+            val userLabel = query.ifEmpty { "Spoken user query" }
+            app.chatRepository.addTurn(
+                userText = userLabel,
+                jarvisText = reply
+            )
+            app.memoryManager.addShortTermTurn(
+                userText = userLabel,
+                jarvisText = reply
+            )
+            refreshCachedSystemPromptAsync()
         }
-        currentTurnAssistantText.clear()
-        currentTurnUserText.clear()
-        _liveUserTranscript.value = ""
-        _liveAssistantResponse.value = ""
-        hasSpeechInCurrentUtterance = false
-        hasSignalledUtteranceEnd = false
-        consecutiveVoicedFrames = 0
-        totalVoicedFramesInCurrentUtterance = 0
-        hasExecutedCommandInCurrentTurn = false
-        lastHandledCommandText = ""
-        lastHandledAssistantCommand = ""
-        val prefs = (application as? JarvisApp)?.preferences
-        val isLeaseActive = (System.currentTimeMillis() - lastOwnerVerifiedTimestamp) < com.jarvis.assistant.audio.OwnerVoiceManager.LEASE_MS
-        isCurrentTurnOwnerVoiceVerified = prefs == null || !prefs.isOwnerVoiceEnabled || !prefs.hasOwnerVoiceProfile() || isLeaseActive
-        strangerTurnActive = false
-        pendingToolCalls.clear()
-        synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.reset() }
         if (!_isSilentTask.value) scheduleVoiceConfirmationPrompt()
     }
 

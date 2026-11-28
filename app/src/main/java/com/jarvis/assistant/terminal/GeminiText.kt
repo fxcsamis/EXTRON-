@@ -150,6 +150,7 @@ object GeminiText {
      */
     suspend fun chat(
         ctx: Context, apiKey: String, system: String, turns: List<Pair<String, String>>,
+        json: Boolean = true,
         onProgress: (String) -> Unit = {}
     ): Reply =
         withContext(Dispatchers.IO) {
@@ -158,7 +159,7 @@ object GeminiText {
             models.addAll(FALLBACK_MODELS)
             val list = models.toList()
             var mi = 0
-            var useJson = true
+            var useJson = json
             var attempt = 0
             var lastError = "no answer"
             while (attempt < 7 && mi < list.size) {

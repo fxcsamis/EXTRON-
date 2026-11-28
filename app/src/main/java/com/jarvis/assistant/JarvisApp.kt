@@ -261,7 +261,8 @@ class JarvisApp : Application() {
             private set
 
         internal fun shouldApplyGlobalActivityChrome(activity: android.app.Activity): Boolean =
-            activity !is com.jarvis.assistant.panic.PanicLockActivity
+            activity !is com.jarvis.assistant.panic.PanicLockActivity &&
+                activity !is com.jarvis.assistant.lifemonitor.FocusBlockerActivity
     }
 }
 

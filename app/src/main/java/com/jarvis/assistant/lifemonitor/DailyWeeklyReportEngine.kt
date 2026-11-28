@@ -33,6 +33,9 @@ object DailyWeeklyReportEngine {
 
         val totalMin = (summary.totalScreenTimeMs / 60_000L).toInt()
         val nightMin = (summary.nightScreenTimeMs / 60_000L).toInt()
+        val normalBaselineMin = LifeMonitorPreferences.getNormalDailyScreenTimeMinutes(app)
+        val overBaselineMin = (totalMin - normalBaselineMin).coerceAtLeast(0)
+        val postBaselineDeepAnalysis = totalMin > normalBaselineMin
         val topApps = try { JSONArray(summary.topAppsJson) } catch (_: Exception) { JSONArray() }
 
         val metricsSummary = buildString {
@@ -40,7 +43,9 @@ object DailyWeeklyReportEngine {
             append("Sleep: ${fmtTs(summary.estimatedSleepStartMs)} [${summary.confidenceLevel}] | ")
             append("Wake: ${fmtTs(summary.estimatedWakeupMs)} | ")
             append("First Unlock: ${fmtTs(summary.firstPhoneUnlockMs)} | ")
-            append("Screen Time: ${totalMin}m (Night: ${nightMin}m) | ")
+            append("Screen Time: ${totalMin}m/${normalBaselineMin}m baseline")
+            if (postBaselineDeepAnalysis) append(" (+${overBaselineMin}m Post-5h Deep Analysis)")
+            append(" (Night: ${nightMin}m) | ")
             append("Peak Hour: ${if (summary.peakHour >= 0) "${summary.peakHour}:00" else "Unknown"} | ")
             append("Social: ${summary.socialMinutes}m, Reels/Video: ${summary.reelsMinutes}m, Gaming: ${summary.gamingMinutes}m | ")
             append("Study: ${summary.studyMinutes}m, Focus: ${focusMin}m | ")
@@ -61,6 +66,9 @@ object DailyWeeklyReportEngine {
             put("firstPhoneUnlockTime", fmtTs(summary.firstPhoneUnlockMs))
             put("lastScreenOffTime", fmtTs(summary.lastScreenOffMs))
             put("totalScreenTimeMinutes", totalMin)
+            put("normalBaselineMinutes", normalBaselineMin)
+            put("overNormalBaselineMinutes", overBaselineMin)
+            put("postBaselineDeepAnalysis", postBaselineDeepAnalysis)
             put("nightScreenTimeMinutes", nightMin)
             put("peakUsageHour", summary.peakHour)
             put("routineDriftMinutes", summary.routineDriftMinutes)

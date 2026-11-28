@@ -39,6 +39,18 @@ object LifeMonitorPreferences {
     private const val K_FIRST_UNLOCK_DAY_KEY = "first_unlock_day_key"
     private const val K_FIRST_UNLOCK_MS = "first_unlock_ms"
     private const val K_SEEDED_DEFAULTS = "seeded_defaults_v1"
+    private const val K_NORMAL_SCREENTIME_MIN = "normal_daily_screentime_min"
+    private const val K_LAST_BLOCK_PKG = "last_block_pkg"
+    private const val K_LAST_BLOCK_LABEL = "last_block_label"
+    private const val K_LAST_BLOCK_MODE = "last_block_mode"
+    private const val K_LAST_BLOCK_TITLE = "last_block_title"
+    private const val K_LAST_BLOCK_REASON = "last_block_reason"
+    private const val K_LAST_BLOCK_END_MS = "last_block_end_ms"
+    private const val K_LAST_BLOCK_INTERVENTION_ID = "last_block_intervention_id"
+    private const val K_LAST_BLOCK_SUB = "last_block_sub_activity"
+    private const val K_LAST_BLOCK_AT_MS = "last_block_recorded_ms"
+
+    const val DEFAULT_NORMAL_SCREENTIME_MINUTES = 300 // 5 hours baseline
 
     val DEFAULT_DISTRACTION_PACKAGES: Set<String> = linkedSetOf(
         "com.instagram.android",
@@ -135,6 +147,68 @@ object LifeMonitorPreferences {
 
     fun setDailyDistractionLimitMinutes(ctx: Context, minutes: Int) {
         p(ctx).edit().putInt(K_DAILY_DISTRACTION_LIMIT_MIN, minutes.coerceIn(15, 600)).apply()
+    }
+
+    fun getNormalDailyScreenTimeMinutes(ctx: Context): Int =
+        p(ctx).getInt(K_NORMAL_SCREENTIME_MIN, DEFAULT_NORMAL_SCREENTIME_MINUTES).coerceIn(60, 720)
+
+    fun setNormalDailyScreenTimeMinutes(ctx: Context, minutes: Int) {
+        p(ctx).edit().putInt(K_NORMAL_SCREENTIME_MIN, minutes.coerceIn(60, 720)).apply()
+    }
+
+    data class LastBlockContext(
+        val packageName: String,
+        val appLabel: String,
+        val mode: String,
+        val title: String,
+        val reason: String,
+        val endMs: Long,
+        val interventionId: String,
+        val subActivity: String,
+        val recordedAtMs: Long
+    )
+
+    fun recordLastBlockContext(
+        ctx: Context,
+        packageName: String,
+        appLabel: String,
+        mode: String,
+        title: String,
+        reason: String,
+        endMs: Long,
+        interventionId: String = "",
+        subActivity: String = "",
+        recordedAtMs: Long = System.currentTimeMillis()
+    ) {
+        p(ctx).edit()
+            .putString(K_LAST_BLOCK_PKG, packageName)
+            .putString(K_LAST_BLOCK_LABEL, appLabel)
+            .putString(K_LAST_BLOCK_MODE, mode)
+            .putString(K_LAST_BLOCK_TITLE, title)
+            .putString(K_LAST_BLOCK_REASON, reason)
+            .putLong(K_LAST_BLOCK_END_MS, endMs)
+            .putString(K_LAST_BLOCK_INTERVENTION_ID, interventionId)
+            .putString(K_LAST_BLOCK_SUB, subActivity)
+            .putLong(K_LAST_BLOCK_AT_MS, recordedAtMs)
+            .apply()
+    }
+
+    fun getLastBlockContext(ctx: Context): LastBlockContext? {
+        val prefs = p(ctx)
+        val pkg = prefs.getString(K_LAST_BLOCK_PKG, "").orEmpty()
+        val mode = prefs.getString(K_LAST_BLOCK_MODE, "").orEmpty()
+        if (pkg.isBlank() && mode.isBlank()) return null
+        return LastBlockContext(
+            packageName = pkg,
+            appLabel = prefs.getString(K_LAST_BLOCK_LABEL, "").orEmpty(),
+            mode = mode,
+            title = prefs.getString(K_LAST_BLOCK_TITLE, "").orEmpty(),
+            reason = prefs.getString(K_LAST_BLOCK_REASON, "").orEmpty(),
+            endMs = prefs.getLong(K_LAST_BLOCK_END_MS, 0L),
+            interventionId = prefs.getString(K_LAST_BLOCK_INTERVENTION_ID, "").orEmpty(),
+            subActivity = prefs.getString(K_LAST_BLOCK_SUB, "").orEmpty(),
+            recordedAtMs = prefs.getLong(K_LAST_BLOCK_AT_MS, 0L)
+        )
     }
 
     data class ActiveFocusState(
