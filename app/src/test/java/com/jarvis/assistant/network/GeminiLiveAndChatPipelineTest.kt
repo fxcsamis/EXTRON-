@@ -25,6 +25,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
+import com.jarvis.assistant.data.model.ChatTurn
+import com.jarvis.assistant.ui.chat.JarvisChatAdapter
+import android.widget.FrameLayout
+import android.widget.TextView
+import org.junit.Assert.assertNotNull
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class GeminiLiveAndChatPipelineTest {
@@ -208,7 +214,7 @@ class GeminiLiveAndChatPipelineTest {
 
     @Test
     fun sendTextMessageWithoutActiveServiceDeliversMainLlmRestReplyAndHonorsMissingKey() {
-        // 1. Missing Main LLM API key surfaces an honest error turn in chatRepository (no ChatLlm fallback!)
+        // 1. Missing Main LLM API key surfaces an honest FAILED turn in chatRepository (no ChatLlm fallback!)
         JarvisConversationService.apiKeyOverrideForTest = ""
         ChatLlm.saveMode(app, "auto", "gsk_chat_key_should_not_answer_main", "", "")
         JarvisConversationService.sendTextMessage(app, "Hello ARKITAK")
@@ -216,9 +222,11 @@ class GeminiLiveAndChatPipelineTest {
         val turnsMissing = app.chatRepository.turns.value
         assertEquals(1, turnsMissing.size)
         assertEquals("Hello ARKITAK", turnsMissing.first().userTranscript)
+        assertEquals(ChatTurn.STATUS_FAILED, turnsMissing.first().resolvedStatus)
         assertTrue(turnsMissing.first().jarvisResponse.contains("API key", ignoreCase = true))
 
-        // 2. With Main LLM key configured, headless/permissionless sendTextMessage executes Main-LLM REST path
+        // 2. With Main LLM key configured, headless/permissionless sendTextMessage persists pending immediately,
+        // then transitions that exact user turn from PROCESSING -> SUCCESS on REST reply.
         app.chatRepository.clearHistory()
         JarvisConversationService.apiKeyOverrideForTest = "AIzaMainLlmTestKey"
         var capturedKey = ""
@@ -226,13 +234,22 @@ class GeminiLiveAndChatPipelineTest {
         JarvisConversationService.typedRestOverrideForTest = { key, _, turns ->
             capturedKey = key
             capturedLastUser = turns.last().second
+            Thread.sleep(60L)
             GeminiText.Reply("ARKITAK operational and listening, sir.", null)
         }
 
         JarvisConversationService.sendTextMessage(app, "Status report")
 
+        // Immediately visible with STATUS_PROCESSING before async reply lands
+        val pendingNow = app.chatRepository.turns.value
+        assertEquals(1, pendingNow.size)
+        assertEquals("Status report", pendingNow.first().userTranscript)
+        assertEquals(ChatTurn.STATUS_PROCESSING, pendingNow.first().resolvedStatus)
+
         val deadline = System.currentTimeMillis() + 3_000L
-        while (app.chatRepository.turns.value.isEmpty() && System.currentTimeMillis() < deadline) {
+        while (app.chatRepository.turns.value.firstOrNull()?.resolvedStatus == ChatTurn.STATUS_PROCESSING &&
+            System.currentTimeMillis() < deadline
+        ) {
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(15L)
         }
@@ -244,6 +261,67 @@ class GeminiLiveAndChatPipelineTest {
         assertEquals("Status report", capturedLastUser)
         assertEquals("Status report", turnsOk.first().userTranscript)
         assertEquals("ARKITAK operational and listening, sir.", turnsOk.first().jarvisResponse)
+        assertEquals(ChatTurn.STATUS_SUCCESS, turnsOk.first().resolvedStatus)
         assertEquals(ConversationState.IDLE, JarvisConversationService.conversationState.value)
+
+        // 3. Failed REST delivery NEVER drops user's sent message — preserves it permanently with STATUS_FAILED
+        app.chatRepository.clearHistory()
+        JarvisConversationService.typedRestOverrideForTest = { _, _, _ ->
+            GeminiText.Reply(null, "Network timeout")
+        }
+        JarvisConversationService.sendTextMessage(app, "Play my favroit song")
+        val failDeadline = System.currentTimeMillis() + 3_000L
+        while (app.chatRepository.turns.value.firstOrNull()?.resolvedStatus == ChatTurn.STATUS_PROCESSING &&
+            System.currentTimeMillis() < failDeadline
+        ) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(15L)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val turnsFailed = app.chatRepository.turns.value
+        assertEquals(1, turnsFailed.size)
+        assertEquals("Play my favroit song", turnsFailed.first().userTranscript)
+        assertEquals(ChatTurn.STATUS_FAILED, turnsFailed.first().resolvedStatus)
+        assertTrue(turnsFailed.first().jarvisResponse.contains("Network timeout"))
+    }
+
+    @Test
+    fun chatAdapterRendersYellowGreenRedStatusTicksAndLegacyGsonCompatibility() {
+        // Legacy turn deserialized without status field must resolve cleanly to STATUS_SUCCESS
+        val legacyTurn = com.google.gson.Gson().fromJson(
+            """{"id":"t-legacy","userTranscript":"Legacy Hi","jarvisResponse":"Legacy Hello","timestamp":12345}""",
+            ChatTurn::class.java
+        )
+        assertEquals(ChatTurn.STATUS_SUCCESS, legacyTurn.resolvedStatus)
+
+        app.setTheme(com.jarvis.assistant.R.style.Theme_JarvisAssistant_Dark)
+        val adapter = JarvisChatAdapter()
+        val parent = FrameLayout(app)
+        val holder = adapter.onCreateViewHolder(parent, 0)
+
+        adapter.submitList(
+            listOf(
+                ChatTurn(id = "1", userTranscript = "Pending SMS", jarvisResponse = "", status = ChatTurn.STATUS_PROCESSING),
+                ChatTurn(id = "2", userTranscript = "Done SMS", jarvisResponse = "Done!", status = ChatTurn.STATUS_SUCCESS),
+                ChatTurn(id = "3", userTranscript = "Failed SMS", jarvisResponse = "Failed", status = ChatTurn.STATUS_FAILED)
+            )
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val tickView = holder.itemView.findViewWithTag<TextView>("user_status_tick")
+        assertNotNull(tickView)
+
+        adapter.onBindViewHolder(holder, 0)
+        assertEquals(0xFFFACC15.toInt(), tickView.currentTextColor)
+        assertEquals("✓", tickView.text.toString())
+
+        adapter.onBindViewHolder(holder, 1)
+        assertEquals(0xFF22C55E.toInt(), tickView.currentTextColor)
+        assertEquals("✓✓", tickView.text.toString())
+
+        adapter.onBindViewHolder(holder, 2)
+        assertEquals(0xFFEF4444.toInt(), tickView.currentTextColor)
+        assertEquals("✕", tickView.text.toString())
     }
 }

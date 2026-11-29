@@ -217,12 +217,43 @@ object LifeMonitorTools {
         }
     }
 
+    private fun collectTargetApps(args: JSONObject): List<String> {
+        val targets = LinkedHashSet<String>()
+        listOf("app_name", "app", "package", "package_name", "target").forEach { key ->
+            val v = args.optString(key, "").trim()
+            if (v.isNotEmpty()) targets += v
+        }
+        listOf("packages", "apps", "app_names").forEach { key ->
+            val arr = args.optJSONArray(key)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) targets += v
+                }
+            }
+        }
+        return targets.toList()
+    }
+
     private suspend fun handleFocusDiscipline(ctx: Context, args: JSONObject): JSONObject {
         val action = args.optString("action", "status").trim().lowercase()
         return when (action) {
             "status" -> {
                 val st = LifeMonitorPreferences.getActiveFocusState(ctx)
                 val excuse = LifeMonitorPreferences.getActiveExcuse(ctx)
+                val manual = LifeMonitorPreferences.getManualBlockedApps(ctx)
+                val manualArr = JSONArray().apply {
+                    manual.values.forEach { entry ->
+                        put(
+                            JSONObject()
+                                .put("packageName", entry.packageName)
+                                .put("appLabel", entry.appLabel)
+                                .put("reason", entry.reason)
+                                .put("untilMs", entry.untilMs)
+                        )
+                    }
+                }
+                val exempt = LifeMonitorPreferences.getFocusExemptPackages(ctx)
                 JSONObject()
                     .put("success", true)
                     .put("activeFocus", st.isActive)
@@ -231,10 +262,15 @@ object LifeMonitorTools {
                     .put("awaitingEndConfirmation", st.awaitingEndConfirmation)
                     .put("strikeLevel", LifeMonitorPreferences.getStrikeLevel(ctx))
                     .put("activeExcuse", excuse.orEmpty())
+                    .put("manuallyBlockedApps", manualArr)
+                    .put("focusExemptPackages", JSONArray(exempt.toList()))
                     .put("distractionPackages", JSONArray(LifeMonitorPreferences.getDistractionPackages(ctx).toList()))
                     .put("dailyLimitMinutes", LifeMonitorPreferences.getDailyDistractionLimitMinutes(ctx))
                     .put("normalBaselineMinutes", LifeMonitorPreferences.getNormalDailyScreenTimeMinutes(ctx))
-                    .put("message", "focus=${st.mode}, strike=${LifeMonitorPreferences.getStrikeLevel(ctx)}, normalBaseline=${LifeMonitorPreferences.getNormalDailyScreenTimeMinutes(ctx)}m, excuse=${excuse.orEmpty()}")
+                    .put(
+                        "message",
+                        "focus=${st.mode}, manualLocks=${manual.values.joinToString { it.appLabel }.ifBlank { "none" }}, strike=${LifeMonitorPreferences.getStrikeLevel(ctx)}, normalBaseline=${LifeMonitorPreferences.getNormalDailyScreenTimeMinutes(ctx)}m, excuse=${excuse.orEmpty()}"
+                    )
             }
             "start_class" -> FocusAndDisciplineController.startFocusSession(
                 ctx,
@@ -265,6 +301,46 @@ object LifeMonitorTools {
                 args.optLong("task_id", 0L),
                 requireEndConfirmation = false
             )
+            "end_panic_focus", "stop_focus", "end_focus" -> FocusAndDisciplineController.endFocusSession(
+                ctx,
+                confirmedByUser = true,
+                isEmergencyOverride = args.optBoolean("emergency_override", false),
+                overrideReason = args.optString("reason", "Owner ended focus mode")
+            )
+            "block_app", "block_apps" -> {
+                val targets = collectTargetApps(args)
+                if (targets.isEmpty()) {
+                    JSONObject()
+                        .put("success", false)
+                        .put("message", "Specify app_name or package to block.")
+                } else {
+                    FocusAndDisciplineController.blockSpecificApps(
+                        ctx = ctx,
+                        rawTargets = targets,
+                        durationMinutes = args.optInt("duration_minutes", 0),
+                        reason = args.optString("reason", "")
+                    )
+                }
+            }
+            "unblock_app", "unblock_apps" -> {
+                val targets = collectTargetApps(args)
+                if (targets.isEmpty() && args.optBoolean("all", false)) {
+                    LifeMonitorPreferences.clearAllManualBlockedApps(ctx)
+                    InstantBlockShieldOverlay.dismiss()
+                    FocusBlockerActivity.finishIfActiveFor()
+                    JSONObject().put("success", true).put("message", "Cleared all targeted per-app locks.")
+                } else if (targets.isEmpty()) {
+                    JSONObject()
+                        .put("success", false)
+                        .put("message", "Specify app_name or package to unblock (or all=true).")
+                } else {
+                    FocusAndDisciplineController.unblockSpecificApps(
+                        ctx = ctx,
+                        rawTargets = targets,
+                        reason = args.optString("reason", "")
+                    )
+                }
+            }
             "emergency_override" -> FocusAndDisciplineController.endFocusSession(
                 ctx,
                 confirmedByUser = true,
@@ -389,20 +465,25 @@ object LifeMonitorTools {
         ),
         decl(
             "focus_discipline_mode",
-            "System guardian & enforcement tool: Class Mode (confirmation-gated end), Office Mode, Temporary High-Focus Panic Mode (always keeps Emergency Call & Emergency Override), Strike telemetry/level, excuse exemptions, and distraction package guard.",
+            "System guardian & enforcement tool: Targeted single-app lock/unlock (block_app/unblock_app — locks ONLY the requested app(s) like YouTube without touching other apps!), Class Mode, Office Mode, Temporary High-Focus Panic Mode (start_panic_focus/end_panic_focus), Strike telemetry/level, excuse exemptions, and distraction package guard.",
             listOf(
-                Triple("action", "STRING", "status, start_class, end_class, start_office, end_office, start_panic_focus, emergency_override, strike_check, grant_excuse, configure_distractions"),
+                Triple("action", "STRING", "status, block_app, block_apps, unblock_app, unblock_apps, start_class, end_class, start_office, end_office, start_panic_focus, end_panic_focus, stop_focus, emergency_override, strike_check, grant_excuse, configure_distractions"),
+                Triple("app_name", "STRING", "Target app name for block_app / unblock_app (e.g. 'YouTube', 'TikTok', 'Instagram')"),
+                Triple("package", "STRING", "Optional exact Android package name for block_app / unblock_app"),
+                Triple("packages", "ARRAY", "Optional list of app names or package names for block_apps / unblock_apps / configure_distractions"),
+                Triple("all", "BOOLEAN", "True to unblock all manual locks when using unblock_apps"),
                 Triple("title", "STRING", "Session title"),
-                Triple("duration_minutes", "INTEGER", "Duration in minutes"),
+                Triple("duration_minutes", "INTEGER", "Duration in minutes (0 or omitted for block_app means until unblocked)"),
                 Triple("task_id", "INTEGER", "Optional routine task ID"),
                 Triple("confirmed", "BOOLEAN", "Explicit owner confirmation for end_class"),
                 Triple("strike_level", "INTEGER", "Optional explicit level 0-4 decided by AI"),
-                Triple("reason", "STRING", "Reason for emergency_override or grant_excuse"),
+                Triple("reason", "STRING", "Reason for block_app, unblock_app, emergency_override, or grant_excuse"),
                 Triple("hours", "INTEGER", "Excuse duration in hours"),
                 Triple("daily_limit_minutes", "INTEGER", "Daily distraction limit in minutes"),
                 Triple("normal_screentime_minutes", "INTEGER", "User normal daily screen time baseline in minutes (default 300 = 5h)")
             ),
-            listOf("action")
+            listOf("action"),
+            arrayItems = mapOf("packages" to JSONObject().put("type", "STRING"))
         )
     )
 }

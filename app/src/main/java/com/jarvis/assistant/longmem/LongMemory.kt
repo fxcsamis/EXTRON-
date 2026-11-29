@@ -131,20 +131,59 @@ object LongMemory {
         }
     }
 
-    /** After a reinstall: copies back the long-term memory files that are still missing here, then reloads. Returns the file count. */
+    /**
+     * After an update or reinstall: merges LongMemory items and copies missing history/archive files from ALL readable
+     * SD / phone storage backup folders (not just a single target and never skipping files whose local JSON already exists).
+     */
     fun restoreFromBackupNow(ctx: Context): Int {
         var n = 0
         try {
-            val src = sdDir(ctx) ?: return 0
+            val sources = sdReadableDirs(ctx)
+            if (sources.isEmpty()) return 0
             val local = root(ctx)
+            ensureLoaded(ctx)
+            val mergedMemFiles = ArrayList<File>()
             synchronized(lock) {
-                src.walkTopDown().filter { it.isFile }.forEach { f ->
-                    val out = File(local, f.relativeTo(src).path)
-                    if (!out.exists()) { out.parentFile?.mkdirs(); f.copyTo(out, overwrite = false); n++ }
+                for (src in sources) {
+                    src.walkTopDown().filter { it.isFile }.forEach { f ->
+                        val rel = f.relativeTo(src).path
+                        if (f.name.endsWith(".json") && !rel.contains("pending_approvals")) {
+                            mergedMemFiles.add(f)
+                        } else {
+                            val out = File(local, rel)
+                            if (!out.exists()) {
+                                out.parentFile?.mkdirs()
+                                f.copyTo(out, overwrite = false)
+                                n++
+                            }
+                        }
+                    }
                 }
-                if (n > 0) loaded = false
+                for (f in mergedMemFiles.sortedBy { it.lastModified() }) {
+                    try {
+                        val rootObj = JSONObject(f.readText(Charsets.UTF_8))
+                        val arr = rootObj.optJSONArray("memories") ?: continue
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val m = Mem.fromJson(o)
+                            if (m.text.isBlank() || neverStore(m.text)) continue
+                            val cat = Cat.from(m.cat) ?: continue
+                            val dup = items.any {
+                                it.id == m.id || (it.cat == cat.key && (norm(it.text) == norm(m.text) || similar(it.text, m.text)))
+                            }
+                            if (!dup) {
+                                items.add(m.copy(cat = cat.key))
+                                n++
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "merge ${f.name} skipped: ${e.message}")
+                    }
+                }
             }
-            if (n > 0) ensureLoaded(ctx)
+            if (n > 0) {
+                persist(ctx)
+            }
         } catch (e: Exception) { Log.w(TAG, "long memory restore failed: ${e.message}") }
         return n
     }
@@ -224,6 +263,22 @@ object LongMemory {
         return File(t.dir, "longmem").also { it.mkdirs() }
     }
 
+    private fun sdReadableDirs(ctx: Context): List<File> {
+        val out = ArrayList<File>()
+        val seen = HashSet<String>()
+        for (base in SdCardMemory.readableDirs(ctx)) {
+            val lm = File(base, "longmem")
+            if (lm.isDirectory && seen.add(lm.absolutePath)) out.add(lm)
+            val legacyLm = File(base, "ARKITAK_MEMORY")
+            if (legacyLm.isDirectory && seen.add(legacyLm.absolutePath)) out.add(legacyLm)
+            val hasDirectLongMemFiles = Cat.FILES.any { File(base, "$it.json").exists() } ||
+                File(base, "conversation_history").isDirectory ||
+                File(base, "archive").isDirectory
+            if (hasDirectLongMemFiles && seen.add(base.absolutePath)) out.add(base)
+        }
+        return out
+    }
+
     private fun mirrorToSd(app: Context) {
         if (!SdCardMemory.restoreDone(app)) return // never write over an old copy before it was brought back
         val dst = sdDir(app) ?: return
@@ -239,10 +294,17 @@ object LongMemory {
         try {
             val local = root(ctx)
             if (Cat.FILES.any { File(local, "$it.json").exists() }) return
-            val src = sdDir(ctx) ?: return
-            if (src.listFiles().isNullOrEmpty()) return
-            src.walkTopDown().filter { it.isFile }.forEach { f ->
-                val out = File(local, f.relativeTo(src).path); out.parentFile?.mkdirs(); f.copyTo(out, overwrite = false)
+            val sources = sdReadableDirs(ctx)
+            if (sources.isEmpty()) return
+            for (src in sources) {
+                if (src.listFiles().isNullOrEmpty()) continue
+                src.walkTopDown().filter { it.isFile }.forEach { f ->
+                    val out = File(local, f.relativeTo(src).path)
+                    if (!out.exists()) {
+                        out.parentFile?.mkdirs()
+                        f.copyTo(out, overwrite = false)
+                    }
+                }
             }
             Log.i(TAG, "memory restored from the SD card")
         } catch (e: Exception) { Log.w(TAG, "SD restore failed: ${e.message}") }

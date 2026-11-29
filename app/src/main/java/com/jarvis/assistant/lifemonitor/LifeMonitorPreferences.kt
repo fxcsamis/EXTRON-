@@ -1,7 +1,9 @@
 package com.jarvis.assistant.lifemonitor
 
 import android.content.Context
+import android.content.pm.PackageManager
 import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -49,6 +51,8 @@ object LifeMonitorPreferences {
     private const val K_LAST_BLOCK_INTERVENTION_ID = "last_block_intervention_id"
     private const val K_LAST_BLOCK_SUB = "last_block_sub_activity"
     private const val K_LAST_BLOCK_AT_MS = "last_block_recorded_ms"
+    private const val K_MANUAL_BLOCKS = "manual_blocked_apps_json"
+    private const val K_FOCUS_EXEMPT_PKGS = "focus_exempt_packages"
 
     const val DEFAULT_NORMAL_SCREENTIME_MINUTES = 300 // 5 hours baseline
 
@@ -247,6 +251,213 @@ object LifeMonitorPreferences {
 
     fun clearActiveFocusState(ctx: Context) {
         setActiveFocusState(ctx, ActiveFocusState("NONE", "", 0L, 0L, 0L, false))
+        clearFocusExemptPackages(ctx)
+    }
+
+    data class ManualBlockEntry(
+        val packageName: String,
+        val appLabel: String,
+        val reason: String,
+        val blockedAtMs: Long,
+        val untilMs: Long
+    ) {
+        fun isActive(nowMs: Long): Boolean = untilMs <= 0L || untilMs > nowMs
+    }
+
+    fun getManualBlockedApps(ctx: Context, nowMs: Long = System.currentTimeMillis()): Map<String, ManualBlockEntry> {
+        val raw = p(ctx).getString(K_MANUAL_BLOCKS, null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        val out = LinkedHashMap<String, ManualBlockEntry>()
+        var expiredAny = false
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val pkg = obj.optString("packageName").trim()
+                if (pkg.isBlank()) continue
+                val untilMs = obj.optLong("untilMs", 0L)
+                if (untilMs > 0L && untilMs <= nowMs) {
+                    expiredAny = true
+                    continue
+                }
+                out[pkg] = ManualBlockEntry(
+                    packageName = pkg,
+                    appLabel = obj.optString("appLabel").ifBlank { pkg.substringAfterLast('.') },
+                    reason = obj.optString("reason"),
+                    blockedAtMs = obj.optLong("blockedAtMs", 0L),
+                    untilMs = untilMs
+                )
+            }
+        } catch (_: Exception) {
+        }
+        if (expiredAny) {
+            saveManualBlockedApps(ctx, out.values.toList())
+        }
+        return out
+    }
+
+    private fun saveManualBlockedApps(ctx: Context, entries: List<ManualBlockEntry>) {
+        val arr = JSONArray()
+        entries.forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("packageName", e.packageName)
+                    .put("appLabel", e.appLabel)
+                    .put("reason", e.reason)
+                    .put("blockedAtMs", e.blockedAtMs)
+                    .put("untilMs", e.untilMs)
+            )
+        }
+        p(ctx).edit().putString(K_MANUAL_BLOCKS, arr.toString()).apply()
+    }
+
+    fun addManualBlockedApps(ctx: Context, entries: List<ManualBlockEntry>, nowMs: Long = System.currentTimeMillis()) {
+        val map = LinkedHashMap(getManualBlockedApps(ctx, nowMs))
+        entries.forEach { entry ->
+            if (entry.packageName.isNotBlank()) {
+                map[entry.packageName] = entry
+            }
+        }
+        saveManualBlockedApps(ctx, map.values.toList())
+    }
+
+    fun removeManualBlockedApps(ctx: Context, packages: Collection<String>, nowMs: Long = System.currentTimeMillis()): List<String> {
+        if (packages.isEmpty()) return emptyList()
+        val map = LinkedHashMap(getManualBlockedApps(ctx, nowMs))
+        val removed = ArrayList<String>()
+        packages.forEach { pkg ->
+            if (map.remove(pkg) != null) removed += pkg
+        }
+        saveManualBlockedApps(ctx, map.values.toList())
+        return removed
+    }
+
+    fun clearAllManualBlockedApps(ctx: Context) {
+        p(ctx).edit().remove(K_MANUAL_BLOCKS).apply()
+    }
+
+    fun getFocusExemptPackages(ctx: Context): Set<String> {
+        val raw = p(ctx).getString(K_FOCUS_EXEMPT_PKGS, null).orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return try {
+            val arr = JSONArray(raw)
+            val out = LinkedHashSet<String>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i).trim()
+                if (s.isNotEmpty()) out += s
+            }
+            out
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun addFocusExemptPackages(ctx: Context, packages: Collection<String>) {
+        if (packages.isEmpty()) return
+        val out = LinkedHashSet(getFocusExemptPackages(ctx))
+        packages.map { it.trim() }.filter { it.isNotEmpty() }.forEach { out += it }
+        p(ctx).edit().putString(K_FOCUS_EXEMPT_PKGS, JSONArray(out.toList()).toString()).apply()
+    }
+
+    fun clearFocusExemptPackages(ctx: Context) {
+        p(ctx).edit().remove(K_FOCUS_EXEMPT_PKGS).apply()
+    }
+
+    fun resolveTargetAppPackages(ctx: Context, rawTarget: String): List<Pair<String, String>> {
+        val q = rawTarget.trim()
+        if (q.isBlank()) return emptyList()
+        val lower = q.lowercase(Locale.US)
+        val selfPkg = ctx.packageName
+        val results = LinkedHashMap<String, String>()
+
+        if (q.contains('.') && !q.contains(' ') && q != selfPkg) {
+            val label = try {
+                val pm = ctx.packageManager
+                pm.getApplicationLabel(pm.getApplicationInfo(q, 0)).toString()
+            } catch (_: Throwable) {
+                q.substringAfterLast('.').replaceFirstChar { it.titlecase(Locale.US) }
+            }
+            results[q] = label
+            return results.entries.map { it.key to it.value }
+        }
+
+        val knownAliases: List<Pair<List<String>, List<Pair<String, String>>>> = listOf(
+            listOf("youtube", "ইউটিউব", "yt") to listOf(
+                "com.google.android.youtube" to "YouTube",
+                "app.revanced.android.youtube" to "YouTube ReVanced"
+            ),
+            listOf("tiktok", "tik tok", "টিকটক") to listOf(
+                "com.zhiliaoapp.musically" to "TikTok",
+                "com.ss.android.ugc.trill" to "TikTok"
+            ),
+            listOf("instagram", "insta", "ig", "ইনস্টাগ্রাম") to listOf(
+                "com.instagram.android" to "Instagram"
+            ),
+            listOf("facebook", "fb", "ফেসবুক") to listOf(
+                "com.facebook.katana" to "Facebook",
+                "com.facebook.lite" to "Facebook Lite"
+            ),
+            listOf("messenger", "মেসেঞ্জার") to listOf(
+                "com.facebook.orca" to "Messenger",
+                "com.facebook.mlite" to "Messenger Lite"
+            ),
+            listOf("whatsapp", "হোয়াটসঅ্যাপ", "ওয়াটসঅ্যাপ") to listOf(
+                "com.whatsapp" to "WhatsApp",
+                "com.whatsapp.w4b" to "WhatsApp Business"
+            ),
+            listOf("telegram", "টেলিগ্রাম") to listOf(
+                "org.telegram.messenger" to "Telegram",
+                "org.thunderdog.challegram" to "Telegram X"
+            ),
+            listOf("snapchat", "স্ন্যাপচ্যাট") to listOf(
+                "com.snapchat.android" to "Snapchat"
+            ),
+            listOf("twitter", "টুইটার") to listOf(
+                "com.twitter.android" to "X (Twitter)"
+            ),
+            listOf("reddit", "রেডিট") to listOf(
+                "com.reddit.frontpage" to "Reddit"
+            ),
+            listOf("free fire", "freefire", "ফ্রি ফায়ার") to listOf(
+                "com.dts.freefireth" to "Free Fire",
+                "com.dts.freefiremax" to "Free Fire MAX"
+            ),
+            listOf("pubg", "bgmi", "পাবজি") to listOf(
+                "com.tencent.ig" to "PUBG Mobile",
+                "com.pubg.imobile" to "BGMI"
+            ),
+            listOf("chrome", "ক্রোম") to listOf(
+                "com.android.chrome" to "Chrome"
+            )
+        )
+
+        knownAliases.forEach { (keys, pkgs) ->
+            if (keys.any { k -> lower == k || lower.contains(k) }) {
+                pkgs.forEach { (pkg, label) -> results[pkg] = label }
+            }
+        }
+        if (lower == "x") {
+            results["com.twitter.android"] = "X (Twitter)"
+        }
+
+        // Also match installed app labels dynamically via PackageManager
+        try {
+            val pm = ctx.packageManager
+            @Suppress("DEPRECATION")
+            val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            for (info in apps) {
+                if (info.packageName == selfPkg) continue
+                val appLabel = runCatching { pm.getApplicationLabel(info).toString() }.getOrNull().orEmpty()
+                if (appLabel.isBlank()) continue
+                val labelLower = appLabel.lowercase(Locale.US)
+                if (labelLower == lower || labelLower.contains(lower) || lower.contains(labelLower)) {
+                    results.putIfAbsent(info.packageName, appLabel)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        return results.entries.map { it.key to it.value }
     }
 
     fun getStrikeLevel(ctx: Context): Int = p(ctx).getInt(K_STRIKE_LEVEL, 0).coerceIn(0, 4)

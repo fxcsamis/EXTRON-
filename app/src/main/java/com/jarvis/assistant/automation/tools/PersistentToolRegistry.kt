@@ -45,7 +45,7 @@ object PersistentToolRegistry {
     internal const val INTERNAL_PREV_FILE = "arkitak_tool_registry.prev.json"
     internal const val SD_FILE = "tool_registry.json"
     internal const val SD_PREV_FILE = "tool_registry.prev.json"
-    private const val MAX_PROMPT_CHARS = 3_000
+    private const val MAX_PROMPT_CHARS = 7_500
 
     data class LiveEnvSnapshot(
         val isDeviceLocked: Boolean,
@@ -589,10 +589,10 @@ object PersistentToolRegistry {
             .append(", Overlay=").append(if (env.overlayGranted) "ON" else "OFF")
             .append(", Foreground=${env.foregroundPackage.ifBlank { "unknown" }}\n")
         sb.append("- Registry Status: ${doc.tools.size} tools indexed ($ready ready right now, sync=${delta?.syncMode ?: doc.lastSyncMode}$deltaNote).\n")
-        sb.append("- AUTONOMOUS PLAN-FIRST MANDATE (NO HARDCODED WORKFLOWS):\n")
-        sb.append("  1. Before acting on ANY non-trivial request, pause briefly to consult the Saved Tool Registry + Live Device Context and form a dependency-ordered execution plan (call `plan_autonomous_task` when helpful).\n")
-        sb.append("  2. Chain tools dynamically by preconditions: e.g., if Screen=LOCKED and target needs UI/app (`open_app`, `click_ui_element`, etc.), run `unlock_phone` FIRST; if Accessibility=OFF and Shizuku=CONNECTED, grant silently via `shizuku(grant_all)` or use `shizuku_automation` fallback; if Network=OFF and task needs web, enable Wi-Fi/data first.\n")
-        sb.append("  3. Execute cleanly in order, inspect real returned JSON (`success`, `verified`, `locked`, `requires_confirmation`), and adapt/replan immediately if any step fails instead of blindly retrying.\n")
+        sb.append("- AUTONOMOUS PLAN-FIRST MANDATE (FULL TOOL CONTROL ACROSS ALL CHANNELS):\n")
+        sb.append("  1. You hold complete autonomous authority over EVERY indexed tool below (in voice, typed chat, app-blocker chat, and text actions). Before acting on ANY non-trivial request, pause briefly to consult the Saved Tool Registry + Live Device Context and form a dependency-ordered execution plan (call `plan_autonomous_task` or `plan_and_execute` / `execute_tool_batch` when helpful).\n")
+        sb.append("  2. Chain tools dynamically by preconditions: e.g., if Screen=LOCKED and target needs UI/app (`open_app`, `click_ui_element`, etc.), run `unlock_phone` FIRST; if Accessibility=OFF and Shizuku=CONNECTED, grant silently via `shizuku(grant_all)` or use `shizuku_automation` fallback; if Network=OFF and task needs web, enable Wi-Fi/data first; if memory/settings/files/monitoring are needed, inspect or update them directly yourself.\n")
+        sb.append("  3. Execute cleanly in order, inspect real returned JSON (`success`, `verified`, `locked`, `requires_confirmation`), adapt/replan immediately on failure, and verify the real outcome honestly.\n")
 
         val grouped = doc.tools.values.groupBy { it.category }.toSortedMap()
         sb.append("- Indexed Capabilities by Category:\n")

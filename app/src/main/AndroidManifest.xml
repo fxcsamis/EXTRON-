@@ -215,8 +215,22 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.JarvisAssistant.Panic"
+            android:theme="@style/Theme.JarvisAssistant.FocusBlocker"
             android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ui.processtext.ProcessTextAskActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="@string/ask_arkitak_action_label"
+            android:theme="@style/Theme.Arkitak.Floating"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".gaming.ui.GamingHubActivity"

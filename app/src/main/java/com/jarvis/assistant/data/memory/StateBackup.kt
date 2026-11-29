@@ -95,59 +95,133 @@ object StateBackup {
         return if (ok > 0) null else "could not write state"
     }
 
-    private fun newest(ctx: Context): File? =
-        SdCardMemory.readableDirs(ctx).flatMap { listOf(File(it, FILE), File(it, PREV)) }
-            .filter { it.exists() && it.length() > 2 }.maxByOrNull { it.lastModified() }
+    private fun allBackupFiles(ctx: Context): List<File> {
+        val seen = HashSet<String>()
+        val files = ArrayList<File>()
+        fun add(f: File) {
+            if (f.isFile && f.length() > 2 && seen.add(f.absolutePath)) files.add(f)
+        }
+        for (dir in SdCardMemory.readableDirs(ctx)) {
+            add(File(dir, FILE))
+            add(File(dir, PREV))
+            val hist = File(dir, "history")
+            if (hist.isDirectory) {
+                hist.listFiles { f -> f.isFile && f.name.startsWith("state") && f.name.endsWith(".json") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.forEach { add(it) }
+            }
+        }
+        return files.sortedByDescending { it.lastModified() }
+    }
 
-    /** Merges the saved state into this install. Returns the number of items restored, or -1 if no saved copy was readable. */
+    private fun isLocalValueMissingOrBlank(sp: SharedPreferences, key: String): Boolean {
+        if (!sp.contains(key)) return true
+        val cur = sp.all[key] ?: return true
+        return when (cur) {
+            is String -> cur.isBlank() || cur.trim() == "{}" || cur.trim() == "[]"
+            is Set<*> -> cur.isEmpty()
+            else -> false
+        }
+    }
+
+    private fun mergeSongCounts(sp: SharedPreferences, key: String, backupJson: String): Boolean {
+        if (backupJson.isBlank() || backupJson.trim() == "{}") return false
+        val backupMap = try { JSONObject(backupJson) } catch (_: Exception) { return false }
+        val localRaw = sp.getString(key, null).orEmpty()
+        val localMap = try {
+            if (localRaw.isBlank()) JSONObject() else JSONObject(localRaw)
+        } catch (_: Exception) { JSONObject() }
+        var changed = false
+        for (songKey in backupMap.keys()) {
+            val backupCount = backupMap.optInt(songKey, 0)
+            val localCount = localMap.optInt(songKey, 0)
+            if (backupCount > localCount) {
+                localMap.put(songKey, backupCount)
+                changed = true
+            }
+        }
+        if (changed) {
+            sp.edit().putString(key, localMap.toString()).commit()
+        }
+        return changed
+    }
+
+    /** Merges all saved state files into this install (newest available first). Returns number of items restored, or -1 if none readable. */
     fun restore(ctx: Context): Int {
         val app = ctx.applicationContext
-        val f = newest(app) ?: return -1
-        val root = try { JSONObject(f.readText(Charsets.UTF_8)) } catch (_: Exception) { return -1 }
+        val files = allBackupFiles(app)
+        if (files.isEmpty()) return -1
         var n = 0
-        val prefs = root.optJSONObject("prefs")
-        if (prefs != null) {
-            for (name in prefs.keys()) {
-                if (name !in PREF_FILES) continue
-                val src = prefs.optJSONObject(name) ?: continue
-                val sp = app.getSharedPreferences(name, Context.MODE_PRIVATE)
-                val ed = sp.edit()
-                for (k in src.keys()) {
-                    if (risky(k) || sp.contains(k)) continue
-                    val a = src.optJSONArray(k) ?: continue
-                    try {
-                        when (a.optString(0)) {
-                            "s" -> { val v = a.optString(1); if (k.contains("favorite_song") && v.equals("Tadipaar", true)) continue; ed.putString(k, v) }
-                            "b" -> ed.putBoolean(k, a.optBoolean(1))
-                            "i" -> ed.putInt(k, a.optInt(1))
-                            "l" -> ed.putLong(k, a.optLong(1))
-                            "f" -> ed.putFloat(k, a.optDouble(1).toFloat())
-                            "set" -> { val arr = a.optJSONArray(1) ?: continue; ed.putStringSet(k, (0 until arr.length()).map { arr.optString(it) }.toSet()) }
-                            else -> continue
+        var parsedAny = false
+        for (f in files) {
+            val root = try { JSONObject(f.readText(Charsets.UTF_8)) } catch (_: Exception) { continue }
+            parsedAny = true
+            val prefs = root.optJSONObject("prefs")
+            if (prefs != null) {
+                for (name in prefs.keys()) {
+                    if (name !in PREF_FILES) continue
+                    val src = prefs.optJSONObject(name) ?: continue
+                    val sp = app.getSharedPreferences(name, Context.MODE_PRIVATE)
+                    val ed = sp.edit()
+                    var edited = false
+                    for (k in src.keys()) {
+                        if (risky(k)) continue
+                        val a = src.optJSONArray(k) ?: continue
+                        val type = a.optString(0)
+                        if (type == "s" && (k == "key_song_counts" || k == "song_counts")) {
+                            if (mergeSongCounts(sp, k, a.optString(1))) n++
+                            continue
                         }
-                        n++
-                    } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("StateBackup", e) }
-                }
-                ed.apply()
-            }
-        }
-        val files = root.optJSONObject("files")
-        if (files != null) {
-            for (name in files.keys()) {
-                if (name !in DATA_FILES) continue
-                val text = files.optString(name)
-                if (text.isBlank()) continue
-                try {
-                    if (name == "arkitak_nicknames.json") {
-                        n += com.jarvis.assistant.automation.nickname.NicknameFinder.importMerge(app, text)
-                    } else {
-                        val local = File(app.filesDir, name)
-                        if (!local.exists() || local.length() < 3) { local.writeText(text, Charsets.UTF_8); n++ }
+                        if (!isLocalValueMissingOrBlank(sp, k)) continue
+                        try {
+                            when (type) {
+                                "s" -> {
+                                    val v = a.optString(1)
+                                    if (v.isBlank()) continue
+                                    if (k.contains("favorite_song") && v.equals("Tadipaar", true)) continue
+                                    ed.putString(k, v)
+                                    edited = true
+                                }
+                                "b" -> { ed.putBoolean(k, a.optBoolean(1)); edited = true }
+                                "i" -> { ed.putInt(k, a.optInt(1)); edited = true }
+                                "l" -> { ed.putLong(k, a.optLong(1)); edited = true }
+                                "f" -> { ed.putFloat(k, a.optDouble(1).toFloat()); edited = true }
+                                "set" -> {
+                                    val arr = a.optJSONArray(1) ?: continue
+                                    if (arr.length() == 0) continue
+                                    ed.putStringSet(k, (0 until arr.length()).map { arr.optString(it) }.toSet())
+                                    edited = true
+                                }
+                                else -> continue
+                            }
+                            n++
+                        } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("StateBackup", e) }
                     }
-                } catch (e: Exception) { Log.w(TAG, "file $name not restored: ${e.message}") }
+                    if (edited) ed.commit()
+                }
+            }
+            val filesObj = root.optJSONObject("files")
+            if (filesObj != null) {
+                for (name in filesObj.keys()) {
+                    if (name !in DATA_FILES) continue
+                    val text = filesObj.optString(name)
+                    if (text.isBlank()) continue
+                    try {
+                        if (name == "arkitak_nicknames.json") {
+                            n += com.jarvis.assistant.automation.nickname.NicknameFinder.importMerge(app, text)
+                        } else {
+                            val local = File(app.filesDir, name)
+                            if (!local.exists() || local.length() < 3 || local.readText(Charsets.UTF_8).trim() in setOf("[]", "{}")) {
+                                local.writeText(text, Charsets.UTF_8)
+                                n++
+                            }
+                        }
+                    } catch (e: Exception) { Log.w(TAG, "file $name not restored: ${e.message}") }
+                }
             }
         }
-        Log.i(TAG, "state restored: $n items from ${f.path}")
+        if (!parsedAny) return -1
+        Log.i(TAG, "state restored/merged: $n items from ${files.size} backup file(s)")
         return n
     }
 }

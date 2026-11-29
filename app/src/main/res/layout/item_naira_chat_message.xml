@@ -53,7 +53,19 @@
                 android:layout_width="16dp"
                 android:layout_height="16dp"
                 android:src="@drawable/ic_copy"
-                app:tint="?attr/themeTextMuted" />
+                app:tint="?attr/themeTextMuted"
+                android:layout_marginEnd="8dp" />
+
+            <TextView
+                android:id="@+id/tvUserStatusTick"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:tag="user_status_tick"
+                android:text="@string/chat_status_success"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:textColor="#22C55E"
+                android:contentDescription="Message status" />
         </LinearLayout>
     </LinearLayout>
 

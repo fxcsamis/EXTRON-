@@ -239,6 +239,12 @@ object FocusBlockerDetailsProvider {
     fun buildWhyBlockedAnswer(snap: BlockTelemetrySnapshot): String = buildString {
         append("Why ${snap.appLabel} Was Blocked:\n")
         when (snap.mode) {
+            "APP_LOCK" -> {
+                append("• Rule: Targeted App Lock (${snap.appLabel} only)\n")
+                val reason = snap.explicitReason.takeIf { it.isNotBlank() }
+                    ?: "Locked by ARKITAK per-app restriction without affecting your other apps."
+                append("• Findings: $reason")
+            }
             "BEHAVIOR_GUARD" -> {
                 append("• Rule: Multi-Day Behavior Guard (${snap.intervention?.interventionType ?: "FULL_APP_RESTRICT"})\n")
                 val reason = snap.intervention?.reason?.takeIf { it.isNotBlank() }
@@ -271,6 +277,20 @@ object FocusBlockerDetailsProvider {
         append("Block Duration & Unlock Condition:\n")
         val tf = SimpleDateFormat("hh:mm a, MMM d", Locale.US)
         when (snap.mode) {
+            "APP_LOCK" -> {
+                val endMs = snap.endMs
+                if (endMs > snap.nowMs) {
+                    val remSec = ((endMs - snap.nowMs) + 999L) / 1000L
+                    val h = remSec / 3600L
+                    val m = (remSec % 3600L) / 60L
+                    val s = remSec % 60L
+                    val remFormatted = if (h > 0L) "${h}h ${m}m" else "${m}m ${s}s"
+                    append("• Targeted Lock remaining: $remFormatted (unlocks at ${tf.format(Date(endMs))}).\n")
+                } else {
+                    append("• Targeted Lock stays active for ${snap.appLabel} until you tell ARKITAK to unblock it.\n")
+                }
+                append("• Need urgent access? Tap 'Override' above to unlock immediately.")
+            }
             "BEHAVIOR_GUARD" -> {
                 val nextEval = snap.endMs
                 if (nextEval > snap.nowMs) {
@@ -306,11 +326,24 @@ object FocusBlockerDetailsProvider {
         }
     }.trim()
 
-    fun buildLlmSystemPrompt(snap: BlockTelemetrySnapshot): String = """
-        You are ARKITAK's Discipline & Life-Monitor Guardian speaking directly inside the Fullscreen App Block Notice.
-        Be direct, respectful, concise (2-5 short lines), and answer in the same language the user writes in (English, Bengali, or Banglish).
-        STRICT HONESTY: Cite ONLY the real telemetry below. Never invent stats, times, or promises.
-        
+    fun buildLlmSystemPrompt(
+        snap: BlockTelemetrySnapshot,
+        ctx: Context? = null
+    ): String {
+        val emotionBlock = ctx?.let {
+            runCatching {
+                val reading = com.jarvis.assistant.data.preferences.CommanderProfile.currentEmotionReading(it)
+                com.jarvis.assistant.data.preferences.CommanderProfile.emotionalAttunementNote(reading)
+            }.getOrNull().orEmpty()
+        }.orEmpty()
+        return """
+        You are ARKITAK — intelligent companion and Discipline Guardian speaking inside the Fullscreen App Block Notice.
+        Be warm, intelligent, respectful, concise (2-5 short lines), and answer in the same language the user writes in (use natural "তুমি" / Tumi in Bengali rather than stiff "আপনি", unless requested otherwise).
+        Carry subtle genuine human emotion (steady care and empathy when the user sounds stressed or tired, never preachy or melodramatic).
+        AUTONOMOUS TOOL ACCESS: If the user asks you to check usage, unlock/exempt this app for a valid reason, adjust focus sessions, pause monitoring, recall saved memories, or save a note/routine, invoke your real tools directly (`focus_discipline_mode`, `life_activity_monitor`, `routine_scheduler`, `app_usage`, `device_status`, `memory_recall`, `remember_fact`).
+        STRICT HONESTY: Cite ONLY the real telemetry or real tool outputs below. Never invent stats, times, or fake confirmations.
+        ${if (emotionBlock.isNotBlank()) "\n$emotionBlock" else ""}
+
         LIVE TELEMETRY:
         - Blocked App: ${snap.appLabel} (${snap.blockedPackage})
         - Block Mode: ${snap.mode} | Title: ${snap.title}
@@ -321,6 +354,7 @@ object FocusBlockerDetailsProvider {
         - Duration & Release:
         ${buildHowLongAnswer(snap)}
     """.trimIndent()
+    }
 
     fun buildOfflineFallbackReply(snap: BlockTelemetrySnapshot, userMessage: String): String {
         val q = userMessage.lowercase(Locale.US)

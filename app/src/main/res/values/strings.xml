@@ -56,8 +56,8 @@
     <string name="category_routines">Routines</string>
     <string name="category_notes">Notes</string>
 
-    <string name="blocker_artwork_desc">ARKITAK fullscreen app blocked notice artwork</string>
-    <string name="blocker_q_analyzed">Analyzed Data</string>
+    <string name="blocker_artwork_desc">ARKITAK guardian shield artwork</string>
+    <string name="blocker_q_analyzed">Analyze Data</string>
     <string name="blocker_q_reason">Why Blocked?</string>
     <string name="blocker_q_duration">How Long?</string>
     <string name="blocker_chat_hint">Type a message&#8230;</string>
@@ -65,5 +65,10 @@
     <string name="blocker_return_home">Home</string>
     <string name="blocker_emergency_call">SOS</string>
     <string name="blocker_override">Override</string>
+    <string name="ask_arkitak_action_label">Ask ARKITAK</string>
+    <string name="ask_arkitak_subtitle">Selected Text Intelligence</string>
+    <string name="chat_status_processing">✓</string>
+    <string name="chat_status_success">✓✓</string>
+    <string name="chat_status_failed">✕</string>
 </resources>
 

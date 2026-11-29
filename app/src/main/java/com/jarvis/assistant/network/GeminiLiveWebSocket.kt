@@ -172,10 +172,10 @@ class GeminiLiveWebSocket(
                             })
                         })
                     }
-                    put("temperature", 0.6)
+                    put("temperature", 0.75)
                     if (profile == SetupProfile.FULL && modelName.contains("2.5")) {
                         put("thinking_config", JSONObject().apply {
-                            put("thinking_budget", 0)
+                            put("thinking_budget", 512)
                         })
                     }
                 })
@@ -874,6 +874,12 @@ class GeminiLiveWebSocket(
             return false
         }
         return sendClientContentNow(clean)
+    }
+
+    fun removeQueuedClientContent(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        return pendingClientContentQueue.remove(clean)
     }
 
     private fun sendClientContentNow(text: String): Boolean {

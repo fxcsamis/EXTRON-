@@ -282,6 +282,62 @@ class JarvisAccessibilityService : AccessibilityService() {
                 com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this)
             }
         }
+        val eventType = event.eventType
+        val isShieldTriggerEvent = eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+
+        if (isShieldTriggerEvent) {
+            val activeRootPkg = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+            val activeWinPkg = runCatching {
+                if (pkg.isNotBlank() && pkg != packageName && !pkg.contains("systemui", ignoreCase = true) &&
+                    !pkg.contains("inputmethod", ignoreCase = true) && !pkg.contains("keyboard", ignoreCase = true)
+                ) {
+                    pkg
+                } else {
+                    windows?.lastOrNull { w ->
+                        w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            w.root?.packageName?.toString()?.let { p -> p.isNotBlank() && p != packageName } == true
+                    }?.root?.packageName?.toString().orEmpty().ifBlank { activeRootPkg }
+                }
+            }.getOrDefault(pkg)
+
+            val candidatePkg = activeWinPkg.ifBlank { pkg }
+            val isContentOrScrollTrigger = eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+                eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+            com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.clearReturningHomeSuppressIfLeft(activeRootPkg.ifBlank { candidatePkg })
+            var shieldedNow = false
+            if (candidatePkg.isNotBlank() &&
+                !com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.shouldIgnoreTransientEvent(candidatePkg, isContentOrScrollTrigger)
+            ) {
+                shieldedNow = com.jarvis.assistant.lifemonitor.FocusAndDisciplineController
+                    .interceptPackageSynchronouslyIfBlocked(
+                        ctx = this,
+                        pkg = candidatePkg,
+                        onPerformHome = { performGlobalAction(GLOBAL_ACTION_HOME) }
+                    )
+            }
+            if (!shieldedNow && (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED || eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)) {
+                val activeShieldPkg = com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.currentBlockedPackage()
+                if (activeShieldPkg.isNotBlank()) {
+                    val blockedAppStillInWindows = runCatching {
+                        val wins = windows
+                        if (wins.isNullOrEmpty()) true
+                        else wins.any { w ->
+                            w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                                w.root?.packageName?.toString() == activeShieldPkg
+                        }
+                    }.getOrDefault(true)
+                    if (!blockedAppStillInWindows && (activeRootPkg.contains("launcher", ignoreCase = true) ||
+                            (candidatePkg.isNotBlank() && candidatePkg != packageName))
+                    ) {
+                        com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.dismiss(activeShieldPkg)
+                    }
+                }
+            }
+        }
+
         if (com.jarvis.assistant.automation.learn.LearnRecorder.active) {
             com.jarvis.assistant.automation.learn.LearnRecorder.onEvent(this, event)
         }
@@ -298,7 +354,8 @@ class JarvisAccessibilityService : AccessibilityService() {
             val previous = _uiChanges.value
             _uiChanges.value = UiChange(previous.revision + 1, pkg, event.eventType, System.currentTimeMillis())
         }
-        val isWindowChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        val isWindowChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         val isContentOrScroll = event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
         if (pkg.isNotBlank() && (isWindowChange || isContentOrScroll)) {
@@ -325,6 +382,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                         pkg = pkg,
                         subActivity = subActivity,
                         backPerformer = { performGlobalAction(GLOBAL_ACTION_BACK) },
+                        onPerformHome = { performGlobalAction(GLOBAL_ACTION_HOME) },
                         nowMs = nowWall
                     )
                 } catch (_: Throwable) {}

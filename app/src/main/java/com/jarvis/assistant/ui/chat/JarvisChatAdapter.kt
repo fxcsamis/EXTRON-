@@ -48,6 +48,25 @@ class JarvisChatAdapter(
                 binding.layoutUserContainer.visibility = View.VISIBLE
                 binding.tvUserMessage.text = turn.userTranscript
 
+                when (turn.resolvedStatus) {
+                    ChatTurn.STATUS_PROCESSING -> {
+                        binding.tvUserStatusTick.text = context.getString(com.jarvis.assistant.R.string.chat_status_processing)
+                        binding.tvUserStatusTick.setTextColor(0xFFFACC15.toInt())
+                        binding.tvUserStatusTick.contentDescription = "Sending message"
+                    }
+                    ChatTurn.STATUS_FAILED -> {
+                        binding.tvUserStatusTick.text = context.getString(com.jarvis.assistant.R.string.chat_status_failed)
+                        binding.tvUserStatusTick.setTextColor(0xFFEF4444.toInt())
+                        binding.tvUserStatusTick.contentDescription = "Failed to deliver message"
+                    }
+                    else -> {
+                        binding.tvUserStatusTick.text = context.getString(com.jarvis.assistant.R.string.chat_status_success)
+                        binding.tvUserStatusTick.setTextColor(0xFF22C55E.toInt())
+                        binding.tvUserStatusTick.contentDescription = "Response received"
+                    }
+                }
+                binding.tvUserStatusTick.visibility = View.VISIBLE
+
                 binding.btnUserCopy.setOnClickListener {
                     copyToClipboard(context, "User message", turn.userTranscript)
                 }

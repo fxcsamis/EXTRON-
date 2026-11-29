@@ -185,6 +185,9 @@ object FocusAndDisciplineController {
             )
         )
 
+        InstantBlockShieldOverlay.dismiss()
+        FocusBlockerActivity.finishIfActiveFor()
+
         if (!isEmergencyOverride && state.taskId > 0L) {
             val taskDao = LifeMonitorDatabase.getInstance(app).routineTaskDao()
             taskDao.getById(state.taskId)?.let { t ->
@@ -205,10 +208,150 @@ object FocusAndDisciplineController {
             .put("message", details)
     }
 
+    suspend fun blockSpecificApps(
+        ctx: Context,
+        rawTargets: List<String>,
+        durationMinutes: Int = 0,
+        reason: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ): JSONObject {
+        val app = ctx.applicationContext
+        val resolved = LinkedHashMap<String, String>()
+        for (raw in rawTargets) {
+            LifeMonitorPreferences.resolveTargetAppPackages(app, raw).forEach { (pkg, label) ->
+                if (!isEmergencyOrSystemApp(pkg, app.packageName)) {
+                    resolved[pkg] = label
+                }
+            }
+        }
+        if (resolved.isEmpty()) {
+            return JSONObject()
+                .put("success", false)
+                .put("message", "Could not identify which installed app(s) to block from '${rawTargets.joinToString()}'.")
+        }
+
+        val cleanDur = durationMinutes.coerceIn(0, 7 * 24 * 60)
+        val untilMs = if (cleanDur > 0) nowMs + cleanDur * 60_000L else 0L
+        val cleanReason = reason.trim().ifBlank {
+            if (cleanDur > 0) "Targeted ${cleanDur}m app lock requested by owner."
+            else "Targeted app lock requested by owner."
+        }
+        val entries = resolved.entries.map { (pkg, label) ->
+            LifeMonitorPreferences.ManualBlockEntry(
+                packageName = pkg,
+                appLabel = label,
+                reason = cleanReason,
+                blockedAtMs = nowMs,
+                untilMs = untilMs
+            )
+        }
+        LifeMonitorPreferences.addManualBlockedApps(app, entries, nowMs)
+
+        val names = resolved.values.distinct().joinToString(", ")
+        val pkgsArr = JSONArray(resolved.keys.toList())
+        LifeMonitorDatabase.getInstance(app).disciplineEventDao().insert(
+            DisciplineEventEntity(
+                timestampMs = nowMs,
+                dateKey = LifeMonitorPreferences.dateKey(nowMs),
+                eventType = "APP_LOCK_ADD",
+                title = "Targeted Lock: $names",
+                details = "Blocked ONLY ${resolved.keys.joinToString()} (${if (cleanDur > 0) "${cleanDur}m" else "until unblocked"}). Other apps untouched.",
+                reason = cleanReason
+            )
+        )
+
+        return JSONObject()
+            .put("success", true)
+            .put("blockedPackages", pkgsArr)
+            .put("blockedApps", JSONArray(resolved.values.distinct()))
+            .put("durationMinutes", cleanDur)
+            .put(
+                "message",
+                "Blocked ONLY $names (${if (cleanDur > 0) "for ${cleanDur}m" else "until you ask to unblock"}). All other apps remain unlocked."
+            )
+    }
+
+    suspend fun unblockSpecificApps(
+        ctx: Context,
+        rawTargets: List<String>,
+        reason: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ): JSONObject {
+        val app = ctx.applicationContext
+        val resolved = LinkedHashMap<String, String>()
+        for (raw in rawTargets) {
+            LifeMonitorPreferences.resolveTargetAppPackages(app, raw).forEach { (pkg, label) ->
+                resolved[pkg] = label
+            }
+        }
+        // Also allow partial case-insensitive label match against active manual blocks
+        val currentManual = LifeMonitorPreferences.getManualBlockedApps(app, nowMs)
+        for (raw in rawTargets) {
+            val q = raw.trim().lowercase(Locale.US)
+            if (q.isBlank()) continue
+            currentManual.values.forEach { entry ->
+                if (entry.packageName.equals(q, true) ||
+                    entry.appLabel.lowercase(Locale.US).contains(q)
+                ) {
+                    resolved[entry.packageName] = entry.appLabel
+                }
+            }
+        }
+        if (resolved.isEmpty()) {
+            return JSONObject()
+                .put("success", false)
+                .put("message", "Could not find any blocked app matching '${rawTargets.joinToString()}'.")
+        }
+
+        val targetPkgs = resolved.keys.toList()
+        val removedManual = LifeMonitorPreferences.removeManualBlockedApps(app, targetPkgs, nowMs)
+        val focus = LifeMonitorPreferences.getActiveFocusState(app)
+        if (focus.isActive || LifeMonitorPreferences.getStrikeLevel(app) >= 3) {
+            LifeMonitorPreferences.addFocusExemptPackages(app, targetPkgs)
+        }
+
+        // Also relax any behavioral interventions targeting those packages
+        val dao = LifeMonitorDatabase.getInstance(app).behavioralInterventionDao()
+        var relaxedInterventions = 0
+        for (pkg in targetPkgs) {
+            dao.getForPackage(pkg).filter { it.status in setOf("ACTIVE", "ESCALATED") }.forEach { rule ->
+                dao.upsert(rule.copy(status = "RELAXED", lastEvaluatedMs = nowMs))
+                relaxedInterventions++
+            }
+        }
+        refreshActiveInterventionsCache(dao.getActive())
+
+        targetPkgs.forEach { pkg ->
+            InstantBlockShieldOverlay.dismiss(pkg)
+            FocusBlockerActivity.finishIfActiveFor(pkg)
+        }
+
+        val names = resolved.values.distinct().joinToString(", ")
+        LifeMonitorDatabase.getInstance(app).disciplineEventDao().insert(
+            DisciplineEventEntity(
+                timestampMs = nowMs,
+                dateKey = LifeMonitorPreferences.dateKey(nowMs),
+                eventType = "APP_LOCK_REMOVE",
+                title = "Unblocked: $names",
+                details = "manualRemoved=$removedManual, focusExempted=$targetPkgs, relaxedInterventions=$relaxedInterventions",
+                reason = reason.ifBlank { "Owner requested unblock" }
+            )
+        )
+
+        return JSONObject()
+            .put("success", true)
+            .put("unblockedPackages", JSONArray(targetPkgs))
+            .put("unblockedApps", JSONArray(resolved.values.distinct()))
+            .put("message", "Unblocked $names.")
+    }
+
     fun shouldSuppressNotification(ctx: Context, packageName: String): Boolean {
+        if (isEmergencyOrSystemApp(packageName, ctx.packageName)) return false
+        val manual = LifeMonitorPreferences.getManualBlockedApps(ctx)
+        if (packageName in manual) return true
         val state = LifeMonitorPreferences.getActiveFocusState(ctx)
         if (!state.isActive) return false
-        if (isEmergencyOrSystemApp(packageName, ctx.packageName)) return false
+        if (packageName in LifeMonitorPreferences.getFocusExemptPackages(ctx)) return false
         return packageName in LifeMonitorPreferences.getDistractionPackages(ctx)
     }
 
@@ -217,9 +360,32 @@ object FocusAndDisciplineController {
     }
 
     /**
-     * Evaluates the live foreground package and detected in-app sub-activity against Focus Mode,
-     * Strike Level >= 3, and active multi-day Behavioral Interventions:
-     * - Returns [LiveScreenDecision.BLOCK_FULL_APP] and shows [FocusBlockerActivity] for Focus/Strike or `FULL_APP_RESTRICT`.
+     * Ultra-fast synchronous package guard executed BEFORE accessibility tree extraction so a blocked
+     * app's interface is covered on frame 0 and can never become visible or interactive.
+     * Returns true when a full-app block shield was immediately triggered/kept active.
+     */
+    fun interceptPackageSynchronouslyIfBlocked(
+        ctx: Context,
+        pkg: String,
+        onPerformHome: (() -> Unit)? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val decision = evaluateLiveScreen(
+            ctx = ctx,
+            pkg = pkg,
+            subActivity = InAppActivityClassifier.SUB_ALL,
+            backPerformer = { false },
+            onPerformHome = onPerformHome,
+            nowMs = nowMs
+        )
+        return decision == LiveScreenDecision.BLOCK_FULL_APP
+    }
+
+    /**
+     * Evaluates the live foreground package and detected in-app sub-activity against targeted manual locks,
+     * Focus Mode, Strike Level >= 3, and active multi-day Behavioral Interventions:
+     * - Returns [LiveScreenDecision.BLOCK_FULL_APP] and immediately raises [InstantBlockShieldOverlay]
+     *   (or [FocusBlockerActivity] fallback) for manual locks, Focus/Strike, or `FULL_APP_RESTRICT`.
      * - Returns [LiveScreenDecision.EXIT_SUB_ACTIVITY] and invokes [backPerformer] (`GLOBAL_ACTION_BACK`)
      *   ONLY on targeted sub-activities (e.g. Reels/Shorts/Stories) while keeping parent app Feed/DMs open.
      */
@@ -228,19 +394,40 @@ object FocusAndDisciplineController {
         pkg: String,
         subActivity: String,
         backPerformer: () -> Boolean,
+        onPerformHome: (() -> Unit)? = null,
         nowMs: Long = System.currentTimeMillis()
     ): LiveScreenDecision {
         val app = ctx.applicationContext
         if (isEmergencyOrSystemApp(pkg, app.packageName)) return LiveScreenDecision.ALLOW
         ensureCacheLoadedAsync(app)
 
+        // 0. Per-app targeted manual block (independent of global Panic Focus & always enforced until unlocked/expired)
+        val manualEntry = LifeMonitorPreferences.getManualBlockedApps(app, nowMs)[pkg]
+        if (manualEntry != null && manualEntry.isActive(nowMs)) {
+            launchBlockerSynchronously(
+                uiCtx = ctx,
+                app = app,
+                pkg = pkg,
+                mode = "APP_LOCK",
+                title = "${manualEntry.appLabel} • Locked by ARKITAK",
+                reason = manualEntry.reason.ifBlank { "Locked by owner per-app block." },
+                endMs = manualEntry.untilMs,
+                interventionId = "",
+                subActivity = subActivity,
+                onPerformHome = onPerformHome,
+                nowMs = nowMs
+            )
+            return LiveScreenDecision.BLOCK_FULL_APP
+        }
+
         val focus = LifeMonitorPreferences.getActiveFocusState(app)
         val strikeLevel = LifeMonitorPreferences.getStrikeLevel(app)
         val excuseActive = LifeMonitorPreferences.getActiveExcuse(app, nowMs) != null
         val distractions = LifeMonitorPreferences.getDistractionPackages(app)
-        val isDistractionPkg = pkg in distractions
+        val exemptPackages = LifeMonitorPreferences.getFocusExemptPackages(app)
+        val isDistractionPkg = pkg in distractions && pkg !in exemptPackages
 
-        // 1. Focus Mode or Strike >= 3 always guards whole distraction package
+        // 1. Focus Mode or Strike >= 3 always guards whole distraction package (unless exempted by unblock_app)
         if (isDistractionPkg && (focus.isActive || (strikeLevel >= 3 && !excuseActive))) {
             val blockMode = if (focus.isActive) focus.mode else "STRIKE_LIMIT"
             val blockTitle = if (focus.isActive) focus.title else "Digital Discipline Guard"
@@ -249,7 +436,8 @@ object FocusAndDisciplineController {
             } else {
                 "Strike Level $strikeLevel/4 reached due to missed routine tasks and/or daily distraction excess."
             }
-            launchBlockerThrottled(
+            launchBlockerSynchronously(
+                uiCtx = ctx,
                 app = app,
                 pkg = pkg,
                 mode = blockMode,
@@ -258,6 +446,7 @@ object FocusAndDisciplineController {
                 endMs = focus.scheduledEndMs,
                 interventionId = "",
                 subActivity = subActivity,
+                onPerformHome = onPerformHome,
                 nowMs = nowMs
             )
             return LiveScreenDecision.BLOCK_FULL_APP
@@ -272,7 +461,8 @@ object FocusAndDisciplineController {
                 (it.subActivity == InAppActivityClassifier.SUB_ALL || it.subActivity == subActivity)
         }
         if (fullAppRule != null) {
-            launchBlockerThrottled(
+            launchBlockerSynchronously(
+                uiCtx = ctx,
                 app = app,
                 pkg = pkg,
                 mode = "BEHAVIOR_GUARD",
@@ -281,6 +471,7 @@ object FocusAndDisciplineController {
                 endMs = fullAppRule.nextEvaluationMs,
                 interventionId = fullAppRule.id,
                 subActivity = fullAppRule.subActivity,
+                onPerformHome = onPerformHome,
                 nowMs = nowMs
             )
             return LiveScreenDecision.BLOCK_FULL_APP
@@ -313,7 +504,8 @@ object FocusAndDisciplineController {
         }
     }
 
-    private fun launchBlockerThrottled(
+    private fun launchBlockerSynchronously(
+        uiCtx: Context,
         app: Context,
         pkg: String,
         mode: String,
@@ -322,10 +514,9 @@ object FocusAndDisciplineController {
         endMs: Long,
         interventionId: String = "",
         subActivity: String = "",
+        onPerformHome: (() -> Unit)? = null,
         nowMs: Long
     ) {
-        if (nowMs - lastBlockerLaunchMs < 3500L) return
-        lastBlockerLaunchMs = nowMs
         val appLabel = resolveAppLabel(app, pkg)
         LifeMonitorPreferences.recordLastBlockContext(
             ctx = app,
@@ -339,9 +530,34 @@ object FocusAndDisciplineController {
             subActivity = subActivity,
             recordedAtMs = nowMs
         )
+
+        // Instant zero-latency Accessibility / System Overlay shield (covers app synchronously in 0 frames)
+        val overlayAttached = InstantBlockShieldOverlay.showOrUpdateSynchronously(
+            ctx = uiCtx,
+            pkg = pkg,
+            appLabel = appLabel,
+            mode = mode,
+            title = title,
+            reason = reason,
+            endMs = endMs,
+            interventionId = interventionId,
+            subActivity = subActivity,
+            onPerformHome = onPerformHome
+        )
+        if (overlayAttached) {
+            return
+        }
+
+        // Fallback to zero-animation FocusBlockerActivity only if WindowManager overlay could not attach
+        if (nowMs - lastBlockerLaunchMs < 350L) return
+        lastBlockerLaunchMs = nowMs
         try {
             val intent = Intent(app, FocusBlockerActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                )
                 putExtra(FocusBlockerActivity.EXTRA_BLOCKED_PKG, pkg)
                 putExtra(FocusBlockerActivity.EXTRA_BLOCKED_APP_LABEL, appLabel)
                 putExtra(FocusBlockerActivity.EXTRA_FOCUS_MODE, mode)
@@ -458,6 +674,8 @@ object FocusAndDisciplineController {
                 reason = cleanReason
             )
         )
+        InstantBlockShieldOverlay.dismiss()
+        FocusBlockerActivity.finishIfActiveFor()
         return JSONObject()
             .put("success", true)
             .put("excuseReason", cleanReason)

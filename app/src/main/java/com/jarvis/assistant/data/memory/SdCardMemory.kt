@@ -35,11 +35,26 @@ object SdCardMemory {
     private const val PREFS = "arkitak_sd_memory"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_RESTORE_DONE = "restore_done"
+    private const val KEY_LAST_MERGED_VERSION = "last_merged_version"
+    private const val KEY_SEEN_BACKUPS = "seen_backup_signatures"
     internal const val FOLDER = "ARKITAK-Memory"
+    private val LEGACY_FOLDERS = listOf(
+        FOLDER,
+        "ARKITAK",
+        "Jarvis-Memory",
+        "JARVIS-Memory",
+        "JARVIS_MEMORY",
+        "JarvisMemory",
+        "jarvis_memory",
+        "ARKITAK_MEMORY"
+    )
     private const val FILE = "memory.json"
     private const val PREV = "memory.prev.json"
 
     data class Target(val dir: File, val survivesUninstall: Boolean, val label: String = "")
+
+    @Volatile internal var readableDirsOverrideForTesting: ((Context) -> List<File>)? = null
+    @Volatile internal var targetsOverrideForTesting: ((Context) -> List<Target>)? = null
 
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -52,6 +67,20 @@ object SdCardMemory {
     internal fun restoreDone(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_RESTORE_DONE, false)
     private fun markRestoreDone(ctx: Context) { prefs(ctx).edit().putBoolean(KEY_RESTORE_DONE, true).apply() }
 
+    private fun currentAppVersionCode(ctx: Context): Long = try {
+        val pm = ctx.applicationContext.packageManager
+        val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(ctx.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(ctx.packageName, 0)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode
+        else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
+    } catch (_: Exception) {
+        0L
+    }
+
     internal fun allFilesGranted(ctx: Context): Boolean = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
         else ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -63,6 +92,7 @@ object SdCardMemory {
 
     /** Every place a copy can live, best first: SD card root, phone storage root (both survive uninstall), then app folders. */
     fun allTargets(ctx: Context): List<Target> {
+        targetsOverrideForTesting?.let { return it(ctx) }
         val app = ctx.applicationContext
         val out = ArrayList<Target>()
         val granted = allFilesGranted(app)
@@ -91,18 +121,40 @@ object SdCardMemory {
     /** The best single place (used by the long-term memory too). */
     fun target(ctx: Context): Target? = allTargets(ctx).firstOrNull()
 
-    /** Every folder where an old copy might exist, including app folders; used to find something to restore. */
+    /** Every folder where an old or current copy might exist (including legacy names), used to find backups to restore/merge. */
     internal fun readableDirs(ctx: Context): List<File> {
+        readableDirsOverrideForTesting?.let { return it(ctx) }
         val list = ArrayList<File>()
-        allTargets(ctx).forEach { list.add(it.dir) }
+        val seenPaths = HashSet<String>()
+        fun addIfDir(dir: File?) {
+            if (dir != null && dir.isDirectory && seenPaths.add(dir.absolutePath)) {
+                list.add(dir)
+            }
+        }
+        allTargets(ctx).forEach { addIfDir(it.dir) }
+        val granted = allFilesGranted(ctx)
         try {
-            ctx.applicationContext.getExternalFilesDirs(null).filterNotNull().forEach { d ->
-                val f = File(d, FOLDER); if (f.isDirectory && f !in list) list.add(f)
+            val extDirs = ctx.applicationContext.getExternalFilesDirs(null).filterNotNull()
+            for (d in extDirs) {
+                for (name in LEGACY_FOLDERS) addIfDir(File(d, name))
+                if (granted) {
+                    val volumeRoot = d.absolutePath.substringBefore("/Android/", "")
+                    if (volumeRoot.isNotBlank()) {
+                        for (name in LEGACY_FOLDERS) addIfDir(File(volumeRoot, name))
+                    }
+                }
             }
         } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("SdCardMemory", e) }
-        if (allFilesGranted(ctx)) {
-            val root = File(Environment.getExternalStorageDirectory(), FOLDER)
-            if (root.isDirectory && root !in list) list.add(root)
+        if (granted) {
+            val storageRoot = try { Environment.getExternalStorageDirectory() } catch (_: Exception) { null }
+            if (storageRoot != null) {
+                for (name in LEGACY_FOLDERS) {
+                    addIfDir(File(storageRoot, name))
+                }
+                addIfDir(File(File(storageRoot, Environment.DIRECTORY_DOWNLOADS), FOLDER))
+                addIfDir(File(File(storageRoot, Environment.DIRECTORY_DOCUMENTS), FOLDER))
+                addIfDir(File(File(storageRoot, Environment.DIRECTORY_DOWNLOADS), "Jarvis-Memory"))
+            }
         }
         return list
     }
@@ -157,7 +209,7 @@ object SdCardMemory {
     fun write(ctx: Context, list: List<MemoryEntity>): String? {
         val all = allTargets(ctx)
         if (all.isEmpty()) return "No SD card or storage access is available."
-        // Until an old copy was restored, never touch the copies that survive uninstall (they hold the old memory).
+        // Until an old copy was restored/merged, never touch the copies that survive uninstall (they hold the old memory).
         val ts = all.filter { restoreDone(ctx) || !it.survivesUninstall }
         if (ts.isEmpty()) return null
         val safeList = list.filterNot {
@@ -184,68 +236,227 @@ object SdCardMemory {
         return if (ok > 0 || list.isEmpty()) null else "Could not write the copy: $last"
     }
 
-    private fun newestMemoryFile(ctx: Context): File? =
-        readableDirs(ctx).flatMap { listOf(File(it, FILE), File(it, PREV)) }.filter { it.exists() && it.length() > 2 }.maxByOrNull { it.lastModified() }
+    internal fun collectMemoryBackupFiles(ctx: Context): List<File> {
+        val seen = HashSet<String>()
+        val files = ArrayList<File>()
+        fun addIfValid(f: File) {
+            if (f.isFile && f.length() > 2 && seen.add(f.absolutePath)) files.add(f)
+        }
+        for (dir in readableDirs(ctx)) {
+            addIfValid(File(dir, PREV))
+            addIfValid(File(dir, FILE))
+            addIfValid(File(dir, "memories.json"))
+            val histDir = File(dir, "history")
+            if (histDir.isDirectory) {
+                histDir.listFiles { f -> f.isFile && f.name.startsWith("memory") && f.name.endsWith(".json") }
+                    ?.sortedBy { it.lastModified() }
+                    ?.forEach { addIfValid(it) }
+            }
+            val backupDir = File(dir, "backup")
+            if (backupDir.isDirectory) {
+                backupDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+                    ?.sortedBy { it.lastModified() }
+                    ?.forEach { addIfValid(it) }
+            }
+            dir.listFiles { f -> f.isFile && f.name.endsWith(".json") && (f.name.contains("memory", true) || f.name.contains("memories", true)) }
+                ?.sortedBy { it.lastModified() }
+                ?.forEach { addIfValid(it) }
+        }
+        return files.sortedBy { it.lastModified() }
+    }
 
-    /**
-     * Brings the saved memory back, MERGING it with whatever the new install already has (nothing is duplicated).
-     * Returns how many memories were added, or -1 when no saved copy could be read yet (e.g. permission still missing).
-     */
-    private suspend fun restoreMemories(ctx: Context, repo: MemoryRepository): Int {
-        val f = newestMemoryFile(ctx) ?: return -1
-        val arr = try { JSONObject(f.readText(Charsets.UTF_8)).optJSONArray("memories") } catch (_: Exception) { null } ?: return -1
-        val have = repo.getAllMemories().map { it.category + "|" + it.key + "|" + it.value }.toHashSet()
-        var n = 0
+    private fun normalizeCategory(raw: String?): String {
+        val lower = raw.orEmpty().trim().lowercase(Locale.ROOT)
+        return when {
+            lower == "personal" || lower == "personal_identity" || lower == "personality_profile" || lower == "identity" ->
+                MemoryEntity.CATEGORY_PERSONAL
+            lower == "preferences" || lower == "preference" || lower == "favorite_things" || lower == "unfavorite_things" || lower == "work_preferences" || lower == "music" ->
+                MemoryEntity.CATEGORY_PREFERENCES
+            lower == "contacts" || lower == "contact" || lower == "relationship_context" || lower == "people" ->
+                MemoryEntity.CATEGORY_CONTACTS
+            lower == "routines" || lower == "routine" || lower == "daily_activity" || lower == "schedule" ->
+                MemoryEntity.CATEGORY_ROUTINES
+            lower == "notes" || lower == "note" || lower.isBlank() ->
+                MemoryEntity.CATEGORY_NOTES
+            else -> MemoryEntity.ALL_CATEGORIES.firstOrNull { it.equals(raw?.trim(), ignoreCase = true) }
+                ?: MemoryEntity.CATEGORY_NOTES
+        }
+    }
+
+    internal fun parseMemoryEntitiesFromText(rawJson: String): List<MemoryEntity> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val arr: JSONArray = when {
+            trimmed.startsWith("[") -> try { JSONArray(trimmed) } catch (_: Exception) { return emptyList() }
+            trimmed.startsWith("{") -> {
+                val root = try { JSONObject(trimmed) } catch (_: Exception) { return emptyList() }
+                root.optJSONArray("memories")
+                    ?: root.optJSONArray("items")
+                    ?: root.optJSONArray("data")
+                    ?: root.optJSONArray("records")
+                    ?: root.optJSONArray("notes")
+                    ?: return emptyList()
+            }
+            else -> return emptyList()
+        }
+        val out = ArrayList<MemoryEntity>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val e = MemoryEntity(
-                category = o.optString("category", MemoryEntity.CATEGORY_NOTES), key = o.optString("key"),
-                value = o.optString("value"), rawText = o.optString("rawText"),
-                timestamp = o.optLong("timestamp", System.currentTimeMillis())
+            val rawText = listOf("rawText", "raw_text", "text", "fact", "memory", "content", "description", "value")
+                .firstNotNullOfOrNull { k -> o.optString(k).trim().takeIf { it.isNotBlank() } }
+                ?: continue
+            val value = o.optString("value").trim().ifBlank { rawText }
+            val key = listOf("key", "title", "subject")
+                .firstNotNullOfOrNull { k -> o.optString(k).trim().takeIf { it.isNotBlank() } }
+                ?: rawText.take(40).trim()
+            val catRaw = o.optString("category").ifBlank { o.optString("cat") }
+            val category = normalizeCategory(catRaw)
+            val ts = listOf("timestamp", "updatedAt", "createdAt", "time")
+                .firstOrNull { o.has(it) && o.optLong(it, 0L) > 0L }
+                ?.let { o.optLong(it) }
+                ?: System.currentTimeMillis()
+            out.add(
+                MemoryEntity(
+                    category = category,
+                    key = key,
+                    value = value,
+                    rawText = rawText,
+                    timestamp = ts
+                )
             )
-            if (e.value.contains("Tadipaar", true) || e.rawText.contains("Tadipaar", true)) continue // sample data of the original project
-            if (MemorySecretScanner.looksLikeSecret(e.rawText) || MemorySecretScanner.looksLikeSecret(e.value)) continue
-            if (!have.add(e.category + "|" + e.key + "|" + e.value)) continue
-            if (repo.importMemory(e) >= 0L) n++
         }
-        Log.i(TAG, "restored $n memories from ${f.path}")
+        return out
+    }
+
+    private fun dedupKey(e: MemoryEntity): String {
+        val normText = e.rawText.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+        return if (e.key.equals("favorite_song", ignoreCase = true) || e.key.equals("user_birthday", ignoreCase = true)) {
+            e.category.lowercase(Locale.ROOT) + "|" + e.key.trim().lowercase(Locale.ROOT) + "|" + e.value.trim().lowercase(Locale.ROOT)
+        } else {
+            e.category.lowercase(Locale.ROOT) + "|" + normText
+        }
+    }
+
+    /**
+     * Brings all saved memories back from ALL readable SD card / shared storage backups (including legacy folders & schemas),
+     * MERGING them into Room without duplicating anything. Returns how many memories were added, or -1 if no readable backups exist.
+     */
+    private suspend fun restoreMemories(ctx: Context, repo: MemoryRepository): Int {
+        val files = collectMemoryBackupFiles(ctx)
+        if (files.isEmpty()) return -1
+        val existing = repo.getAllMemories()
+        val haveKeys = existing.mapTo(HashSet()) { it.category + "|" + it.key + "|" + it.value }
+        val haveNorm = existing.mapTo(HashSet()) { dedupKey(it) }
+        var n = 0
+        var parsedAnyFile = false
+        for (f in files) {
+            val entries = try {
+                parseMemoryEntitiesFromText(f.readText(Charsets.UTF_8))
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (entries.isNotEmpty() || try { f.readText(Charsets.UTF_8).contains("memories") } catch (_: Exception) { false }) {
+                parsedAnyFile = true
+            }
+            for (e in entries) {
+                if (e.value.contains("Tadipaar", true) || e.rawText.contains("Tadipaar", true)) continue // sample data of the original project
+                if (MemorySecretScanner.looksLikeSecret(e.rawText) || MemorySecretScanner.looksLikeSecret(e.value)) continue
+                val legacyKey = e.category + "|" + e.key + "|" + e.value
+                val nKey = dedupKey(e)
+                if (legacyKey in haveKeys || nKey in haveNorm) continue
+                haveKeys.add(legacyKey)
+                haveNorm.add(nKey)
+                if (repo.importMemory(e) >= 0L) n++
+            }
+        }
+        if (!parsedAnyFile) return -1
+        Log.i(TAG, "merged $n memories from ${files.size} backup file(s)")
         return n
     }
 
-    /** One restore attempt of everything. Marks the restore as done when a copy was read, or when there is clearly none. */
-    suspend fun tryRestore(ctx: Context, repo: MemoryRepository): Int {
+    private fun backupSignatures(ctx: Context): Set<String> {
+        val sigs = HashSet<String>()
+        for (dir in readableDirs(ctx)) {
+            dir.walkTopDown().maxDepth(3).filter { it.isFile && it.length() > 2 && (it.name.endsWith(".json") || it.name.endsWith(".jsonl") || it.name.endsWith(".gz")) }.forEach { f ->
+                sigs.add("${f.absolutePath}|${f.length()}|${f.lastModified()}")
+            }
+        }
+        return sigs
+    }
+
+    private fun hasUnmergedChanges(ctx: Context): Boolean {
+        val sp = prefs(ctx)
+        if (!restoreDone(ctx)) return true
+        val ver = currentAppVersionCode(ctx)
+        if (ver > 0L && sp.getLong(KEY_LAST_MERGED_VERSION, 0L) != ver) return true
+        val seen = sp.getStringSet(KEY_SEEN_BACKUPS, emptySet()).orEmpty()
+        val current = backupSignatures(ctx)
+        return current.any { it !in seen }
+    }
+
+    private fun recordMergedSnapshot(ctx: Context, sigs: Set<String>) {
+        val ed = prefs(ctx).edit()
+            .putBoolean(KEY_RESTORE_DONE, true)
+            .putStringSet(KEY_SEEN_BACKUPS, sigs)
+        val ver = currentAppVersionCode(ctx)
+        if (ver > 0L) ed.putLong(KEY_LAST_MERGED_VERSION, ver)
+        ed.apply()
+    }
+
+    /** One restore/merge attempt across all readable SD/storage copies. Re-runs automatically on app update or when new SD backups become readable. */
+    suspend fun tryRestore(ctx: Context, repo: MemoryRepository, force: Boolean = false): Int {
         val app = ctx.applicationContext
-        if (restoreDone(app)) return 0
+        if (!force && !hasUnmergedChanges(app)) return 0
+        val currentSigs = backupSignatures(app)
         val n = try { restoreMemories(app, repo) } catch (e: Exception) { Log.w(TAG, "restore failed: ${e.message}"); -1 }
         val s = try { StateBackup.restore(app) } catch (e: Exception) { Log.w(TAG, "state restore failed: ${e.message}"); -1 }
         val l = try { com.jarvis.assistant.longmem.LongMemory.restoreFromBackupNow(app) } catch (_: Exception) { 0 }
         val dk = try { if (DeviceKnowledgeStore.tryRestoreFromSd(app)) 1 else 0 } catch (_: Exception) { 0 }
-        val foundSomething = n >= 0 || s >= 0 || l > 0 || dk > 0
-        // No copy anywhere and we are allowed to look everywhere: this is a fresh start, nothing to wait for.
-        if (foundSomething || allFilesGranted(app)) markRestoreDone(app)
+        val foundSomething = n >= 0 || s >= 0 || l > 0 || dk > 0 || currentSigs.isNotEmpty()
+        // Mark restore checked when something was merged or All files access lets us inspect everywhere.
+        if (foundSomething || allFilesGranted(app)) {
+            recordMergedSnapshot(app, currentSigs)
+        }
         return maxOf(n, 0) + maxOf(s, 0) + l + dk
     }
 
-    /** Called once from the Application: restores after a reinstall, then mirrors every change. */
+    @Volatile
+    private var initialRestoreSignal: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    suspend fun awaitInitialRestore(timeoutMs: Long = 1_500L) {
+        val signal = initialRestoreSignal ?: return
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            signal.await()
+        }
+    }
+
+    /** Called once from the Application: merges old SD/storage copies FIRST, then keeps backups up to date. */
     @OptIn(FlowPreview::class)
     fun attach(ctx: Context, repo: MemoryRepository, scope: CoroutineScope) {
         val app = ctx.applicationContext
+        val initialRestoreDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        initialRestoreSignal = initialRestoreDone
         scope.launch(Dispatchers.IO) {
             try {
                 if (isEnabled(app)) tryRestore(app, repo)
-            } catch (e: Exception) { Log.w(TAG, "first restore failed: ${e.message}") }
+            } catch (e: Exception) {
+                Log.w(TAG, "first restore failed: ${e.message}")
+            } finally {
+                initialRestoreDone.complete(Unit)
+            }
         }
-        // After a reinstall the "All files access" permission is gone: keep looking until it is granted.
+        // Keep watching until restoreDone OR whenever All Files Access is granted later / SD card is inserted.
         scope.launch(Dispatchers.IO) {
             try {
-                while (isEnabled(app) && !restoreDone(app)) {
+                while (isEnabled(app)) {
                     delay(15_000L)
-                    tryRestore(app, repo)
+                    if (hasUnmergedChanges(app)) tryRestore(app, repo)
                 }
             } catch (e: Exception) { Log.w(TAG, "restore watcher stopped: ${e.message}") }
         }
         scope.launch(Dispatchers.IO) {
             try {
+                initialRestoreDone.await()
                 repo.getAllMemoriesFlow().debounce(2_000L).collect { list ->
                     if (isEnabled(app) && restoreDone(app)) write(app, list)
                 }
@@ -253,6 +464,7 @@ object SdCardMemory {
         }
         scope.launch(Dispatchers.IO) {
             try {
+                initialRestoreDone.await()
                 var lastHash = 0
                 while (true) {
                     delay(60_000L)

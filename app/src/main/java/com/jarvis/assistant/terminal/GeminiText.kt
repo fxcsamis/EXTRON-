@@ -24,12 +24,32 @@ object GeminiText {
 
     data class Reply(val text: String?, val error: String?)
 
+    data class ToolCallRecord(
+        val name: String,
+        val args: JSONObject,
+        val result: JSONObject
+    )
+
+    data class ToolChatReply(
+        val text: String?,
+        val error: String?,
+        val toolCalls: List<ToolCallRecord> = emptyList()
+    )
+
+    internal data class HttpPostResponse(
+        val code: Int,
+        val body: String
+    )
+
     private const val TAG = "GeminiText"
     private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
     private const val FALLBACK_MODEL = "gemini-flash-latest"
     private val FALLBACK_MODELS = listOf("gemini-flash-latest", "gemini-2.5-flash")
     private const val PREFS = "terminal"
     private const val K_MODEL = "agent_model"
+
+    @Volatile
+    internal var postOverrideForTest: (suspend (url: String, apiKey: String, payload: JSONObject) -> HttpPostResponse)? = null
 
     private val http by lazy {
         OkHttpClient.Builder()
@@ -76,6 +96,7 @@ object GeminiText {
     private suspend fun model(ctx: Context, apiKey: String, onProgress: (String) -> Unit): String {
         modelOverride(ctx)?.let { return it }
         cachedModel?.let { return it }
+        if (postOverrideForTest != null) return FALLBACK_MODELS.last()
         onProgress("looking up the newest Gemini model for this key")
         val picked = withContext(Dispatchers.IO) {
             try {
@@ -107,6 +128,19 @@ object GeminiText {
         return chosen
     }
 
+    private suspend fun executePost(url: String, apiKey: String, payload: JSONObject, client: OkHttpClient = http): HttpPostResponse {
+        postOverrideForTest?.let { return it(url, apiKey, JSONObject(payload.toString())) }
+        val body = payload.toString().toRequestBody("application/json".toMediaType())
+        val req = Request.Builder()
+            .url(url)
+            .header("x-goog-api-key", apiKey)
+            .post(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            return HttpPostResponse(resp.code, resp.body?.string().orEmpty())
+        }
+    }
+
     private fun buildBody(system: String, turns: List<Pair<String, String>>, json: Boolean): JSONObject {
         val contents = JSONArray()
         for ((role, text) in turns) {
@@ -116,7 +150,7 @@ object GeminiText {
                     .put("parts", JSONArray().put(JSONObject().put("text", text)))
             )
         }
-        val gen = JSONObject().put("temperature", 0.2)
+        val gen = JSONObject().put("temperature", 0.45)
         if (json) gen.put("responseMimeType", "application/json")
         return JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
@@ -124,16 +158,61 @@ object GeminiText {
             .put("generationConfig", gen)
     }
 
+    private fun buildToolsBody(
+        system: String,
+        contents: JSONArray,
+        tools: JSONArray,
+        temperature: Float
+    ): JSONObject {
+        val gen = JSONObject().put("temperature", temperature.toDouble())
+        val root = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+            .put("contents", contents)
+            .put("generationConfig", gen)
+        if (tools.length() > 0) {
+            root.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", tools)))
+            root.put(
+                "toolConfig",
+                JSONObject().put(
+                    "functionCallingConfig",
+                    JSONObject().put("mode", "AUTO")
+                )
+            )
+        }
+        return root
+    }
+
+    private fun extractCandidateParts(body: String): JSONArray? =
+        JSONObject(body).optJSONArray("candidates")?.optJSONObject(0)
+            ?.optJSONObject("content")?.optJSONArray("parts")
+
     private fun extractText(body: String): String? {
-        val parts = JSONObject(body).optJSONArray("candidates")?.optJSONObject(0)
-            ?.optJSONObject("content")?.optJSONArray("parts") ?: return null
+        val parts = extractCandidateParts(body) ?: return null
         val sb = StringBuilder()
         for (i in 0 until parts.length()) {
             val p = parts.optJSONObject(i) ?: continue
             if (p.optBoolean("thought", false)) continue
-            sb.append(p.optString("text"))
+            val t = p.optString("text")
+            if (t.isNotEmpty()) sb.append(t)
         }
         return sb.toString().takeIf { it.isNotBlank() }
+    }
+
+    private fun extractFunctionCalls(parts: JSONArray): List<Pair<String, JSONObject>> {
+        val out = ArrayList<Pair<String, JSONObject>>()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            val fc = part.optJSONObject("functionCall") ?: continue
+            val name = fc.optString("name", "").trim()
+            if (name.isEmpty()) continue
+            val argsObj = when (val rawArgs = fc.opt("args")) {
+                is JSONObject -> rawArgs
+                is String -> runCatching { JSONObject(rawArgs) }.getOrDefault(JSONObject())
+                else -> JSONObject()
+            }
+            out += name to argsObj
+        }
+        return out
     }
 
     /** The error text Gemini sent back (its own "message" field), cut short. */
@@ -164,49 +243,43 @@ object GeminiText {
             var lastError = "no answer"
             while (attempt < 7 && mi < list.size) {
                 attempt++
-                val model = list[mi]
-                onProgress("asking $model (try $attempt)")
-                val body = buildBody(system, turns, useJson).toString().toRequestBody("application/json".toMediaType())
-                val req = Request.Builder()
-                    .url("$BASE/models/$model:generateContent")
-                    .header("x-goog-api-key", apiKey)
-                    .post(body)
-                    .build()
+                val m = list[mi]
+                onProgress("asking $m (try $attempt)")
+                val payload = buildBody(system, turns, useJson)
                 try {
-                    http.newCall(req).execute().use { resp ->
-                        val text = resp.body?.string().orEmpty()
-                        val msg = apiMessage(text)
-                        when {
-                            resp.isSuccessful -> {
-                                val t = try { extractText(text) } catch (_: Exception) { null }
-                                if (t != null) return@withContext Reply(t, null)
-                                lastError = "$model returned no text"
-                                onProgress("$model returned an empty answer; retrying")
-                                useJson = false
-                                delay(1_000L)
-                            }
-                            resp.code == 401 || resp.code == 403 || (resp.code == 400 && msg.contains("API key", ignoreCase = true)) ->
-                                return@withContext Reply(null, "The Gemini API key was rejected (HTTP ${resp.code}): $msg")
-                            resp.code == 400 && useJson -> {
-                                lastError = "HTTP 400: $msg"
-                                onProgress("HTTP 400 ($msg); retrying without JSON mode")
-                                useJson = false
-                            }
-                            resp.code == 404 -> {
-                                lastError = "model $model not found"
-                                cachedModel = null
-                                onProgress("model $model not found; trying the next one")
-                                mi++
-                            }
-                            resp.code == 429 || resp.code >= 500 -> {
-                                lastError = "HTTP ${resp.code}: $msg"
-                                val wait = 2L * attempt
-                                onProgress("HTTP ${resp.code} from $model ($msg); waiting ${wait}s")
-                                delay(wait * 1_000L)
-                                if (resp.code == 429 && attempt % 2 == 0) mi++
-                            }
-                            else -> return@withContext Reply(null, "Gemini error HTTP ${resp.code}: $msg")
+                    val resp = executePost("$BASE/models/$m:generateContent", apiKey, payload)
+                    val text = resp.body
+                    val msg = apiMessage(text)
+                    when {
+                        resp.code in 200..299 -> {
+                            val t = try { extractText(text) } catch (_: Exception) { null }
+                            if (t != null) return@withContext Reply(t, null)
+                            lastError = "$m returned no text"
+                            onProgress("$m returned an empty answer; retrying")
+                            useJson = false
+                            delay(1_000L)
                         }
+                        resp.code == 401 || resp.code == 403 || (resp.code == 400 && msg.contains("API key", ignoreCase = true)) ->
+                            return@withContext Reply(null, "The Gemini API key was rejected (HTTP ${resp.code}): $msg")
+                        resp.code == 400 && useJson -> {
+                            lastError = "HTTP 400: $msg"
+                            onProgress("HTTP 400 ($msg); retrying without JSON mode")
+                            useJson = false
+                        }
+                        resp.code == 404 -> {
+                            lastError = "model $m not found"
+                            cachedModel = null
+                            onProgress("model $m not found; trying the next one")
+                            mi++
+                        }
+                        resp.code == 429 || resp.code >= 500 -> {
+                            lastError = "HTTP ${resp.code}: $msg"
+                            val wait = 2L * attempt
+                            onProgress("HTTP ${resp.code} from $m ($msg); waiting ${wait}s")
+                            delay(wait * 1_000L)
+                            if (resp.code == 429 && attempt % 2 == 0) mi++
+                        }
+                        else -> return@withContext Reply(null, "Gemini error HTTP ${resp.code}: $msg")
                     }
                 } catch (e: IOException) {
                     Log.w(TAG, "request failed: ${e.message}")
@@ -218,6 +291,163 @@ object GeminiText {
             }
             Reply(null, "The planner did not answer after $attempt tries. Last problem: $lastError")
         }
+
+    /**
+     * Multi-step tool-calling REST loop for ARKITAK across typed chat, blocker chat, Text Selection, and agents.
+     * Supports arbitrary chaining of [tools] via Gemini `functionCall` + `functionResponse` rounds, preserving raw
+     * model parts (including `thought` and `thoughtSignature`) across turns.
+     */
+    suspend fun chatWithTools(
+        ctx: Context,
+        apiKey: String,
+        system: String,
+        turns: List<Pair<String, String>>,
+        tools: JSONArray,
+        maxToolRounds: Int = 8,
+        temperature: Float = 0.45f,
+        onToolStep: (toolName: String, round: Int) -> Unit = { _, _ -> },
+        toolExecutor: suspend (name: String, args: JSONObject) -> JSONObject
+    ): ToolChatReply = withContext(Dispatchers.IO) {
+        if (tools.length() == 0) {
+            val r = chat(ctx, apiKey, system, turns, json = false)
+            return@withContext ToolChatReply(r.text, r.error)
+        }
+
+        val models = LinkedHashSet<String>()
+        models.add(model(ctx, apiKey) {})
+        models.addAll(FALLBACK_MODELS)
+        val modelList = models.toList()
+
+        val contents = JSONArray()
+        for ((role, text) in turns) {
+            contents.put(
+                JSONObject()
+                    .put("role", role)
+                    .put("parts", JSONArray().put(JSONObject().put("text", text)))
+            )
+        }
+
+        val executedRecords = ArrayList<ToolCallRecord>()
+        var mi = 0
+        var round = 0
+        var retriesThisRound = 0
+        var lastError = "no answer"
+
+        while (round < maxToolRounds && mi < modelList.size) {
+            val activeModel = modelList[mi]
+            val payload = buildToolsBody(system, contents, tools, temperature)
+            try {
+                val resp = executePost("$BASE/models/$activeModel:generateContent", apiKey, payload)
+                val body = resp.body
+                val msg = apiMessage(body)
+                when {
+                    resp.code in 200..299 -> {
+                        val parts = try { extractCandidateParts(body) } catch (_: Exception) { null }
+                        if (parts == null || parts.length() == 0) {
+                            lastError = "$activeModel returned empty candidate"
+                            retriesThisRound++
+                            if (retriesThisRound >= 2) break
+                            delay(800L)
+                            continue
+                        }
+                        val calls = extractFunctionCalls(parts)
+                        if (calls.isEmpty()) {
+                            val finalText = extractText(body)
+                            if (!finalText.isNullOrBlank()) {
+                                return@withContext ToolChatReply(finalText.trim(), null, executedRecords)
+                            }
+                            lastError = "$activeModel returned no text"
+                            retriesThisRound++
+                            if (retriesThisRound >= 2) break
+                            delay(800L)
+                            continue
+                        }
+
+                        // Preserve exact model content parts (vital for thought + thoughtSignature on Gemini 2.5+)
+                        contents.put(JSONObject().put("role", "model").put("parts", parts))
+
+                        val responseParts = JSONArray()
+                        round++
+                        retriesThisRound = 0
+                        for ((toolName, toolArgs) in calls) {
+                            onToolStep(toolName, round)
+                            val toolResult = try {
+                                toolExecutor(toolName, toolArgs)
+                            } catch (t: Throwable) {
+                                JSONObject()
+                                    .put("success", false)
+                                    .put("error", t.message ?: t.javaClass.simpleName)
+                            }
+                            executedRecords += ToolCallRecord(toolName, toolArgs, toolResult)
+                            responseParts.put(
+                                JSONObject().put(
+                                    "functionResponse",
+                                    JSONObject()
+                                        .put("name", toolName)
+                                        .put("response", toolResult)
+                                )
+                            )
+                        }
+                        contents.put(JSONObject().put("role", "user").put("parts", responseParts))
+                    }
+                    resp.code == 401 || resp.code == 403 || (resp.code == 400 && msg.contains("API key", ignoreCase = true)) ->
+                        return@withContext ToolChatReply(null, "The Gemini API key was rejected (HTTP ${resp.code}): $msg", executedRecords)
+                    resp.code == 400 && (msg.contains("tools", ignoreCase = true) || msg.contains("function", ignoreCase = true)) -> {
+                        Log.w(TAG, "Endpoint rejected tools declaration ($msg); falling back to plain chat")
+                        val fallback = chat(ctx, apiKey, system, turns, json = false)
+                        return@withContext ToolChatReply(fallback.text, fallback.error, executedRecords)
+                    }
+                    resp.code == 404 -> {
+                        lastError = "model $activeModel not found"
+                        cachedModel = null
+                        mi++
+                        retriesThisRound = 0
+                    }
+                    resp.code == 429 || resp.code >= 500 -> {
+                        lastError = "HTTP ${resp.code}: $msg"
+                        retriesThisRound++
+                        if (retriesThisRound >= 3) {
+                            mi++
+                            retriesThisRound = 0
+                        } else {
+                            delay(1_500L * retriesThisRound)
+                        }
+                    }
+                    else -> return@withContext ToolChatReply(null, "Gemini error HTTP ${resp.code}: $msg", executedRecords)
+                }
+            } catch (e: IOException) {
+                lastError = "network problem: ${e.message ?: e.javaClass.simpleName}"
+                retriesThisRound++
+                if (retriesThisRound >= 3) break
+                delay(1_500L * retriesThisRound)
+            }
+        }
+
+        // If tool rounds exhausted after executing real tools, request one final summary without tools
+        if (executedRecords.isNotEmpty()) {
+            val summaryPrompt = contents.apply {
+                put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", "Summarize cleanly what you just verified and accomplished from those tool outputs in the user's language.")))
+                )
+            }
+            val activeModel = modelList.getOrElse(mi.coerceAtMost(modelList.lastIndex)) { FALLBACK_MODEL }
+            val finalResp = runCatching {
+                executePost(
+                    "$BASE/models/$activeModel:generateContent",
+                    apiKey,
+                    buildToolsBody(system, summaryPrompt, JSONArray(), temperature)
+                )
+            }.getOrNull()
+            val finalText = finalResp?.takeIf { it.code in 200..299 }?.let { runCatching { extractText(it.body) }.getOrNull() }
+            if (!finalText.isNullOrBlank()) {
+                return@withContext ToolChatReply(finalText.trim(), null, executedRecords)
+            }
+        }
+
+        ToolChatReply(null, "Could not complete request cleanly ($lastError).", executedRecords)
+    }
 
     /**
      * Sends one screenshot ([jpeg]) and a [question] to Gemini and returns what it sees. Used by the look_at_screen
@@ -235,7 +465,7 @@ object GeminiText {
             "inlineData",
             JSONObject().put("mimeType", "image/jpeg").put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))
         )
-        val body = JSONObject()
+        val payload = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put(
                 "contents",
@@ -245,7 +475,6 @@ object GeminiText {
                 )
             )
             .put("generationConfig", JSONObject().put("temperature", 0.2))
-            .toString().toRequestBody("application/json".toMediaType())
         // for pictures the fast, stable models go first (the newest preview model can take a minute to answer)
         val models = LinkedHashSet<String>()
         models.addAll(FALLBACK_MODELS)
@@ -255,19 +484,17 @@ object GeminiText {
         for ((n, m) in models.toList().withIndex()) {
             if (n >= 3) break
             onProgress("looking at the picture with $m")
-            val req = Request.Builder().url("$BASE/models/$m:generateContent").header("x-goog-api-key", apiKey).post(body).build()
             try {
-                quick.newCall(req).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    if (resp.isSuccessful) {
-                        val t = try { extractText(text) } catch (_: Exception) { null }
-                        if (!t.isNullOrBlank()) return@withContext Reply(t.trim(), null)
-                        lastError = "$m returned no text"
-                    } else if (resp.code == 401 || resp.code == 403) {
-                        return@withContext Reply(null, "The Gemini API key was rejected (HTTP ${resp.code}): ${apiMessage(text)}")
-                    } else {
-                        lastError = "HTTP ${resp.code}: ${apiMessage(text)}"
-                    }
+                val resp = executePost("$BASE/models/$m:generateContent", apiKey, payload, quick)
+                val text = resp.body
+                if (resp.code in 200..299) {
+                    val t = try { extractText(text) } catch (_: Exception) { null }
+                    if (!t.isNullOrBlank()) return@withContext Reply(t.trim(), null)
+                    lastError = "$m returned no text"
+                } else if (resp.code == 401 || resp.code == 403) {
+                    return@withContext Reply(null, "The Gemini API key was rejected (HTTP ${resp.code}): ${apiMessage(text)}")
+                } else {
+                    lastError = "HTTP ${resp.code}: ${apiMessage(text)}"
                 }
             } catch (e: IOException) {
                 lastError = "network problem: ${e.message ?: e.javaClass.simpleName}"

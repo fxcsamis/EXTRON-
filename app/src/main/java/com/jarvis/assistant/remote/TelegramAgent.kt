@@ -704,5 +704,5 @@ object TelegramAgent {
 
     private const val OUTCOME_SUMMARY_SYSTEM =
         "You summarize completed Android phone task outcomes for the owner on Telegram in 1-3 short plain-text sentences. " +
-            "Be strictly truthful about what succeeded, what changed, and any errors. Address the user as King."
+            "Be strictly truthful about what succeeded, what changed, and any errors. Vary addressing naturally with context (e.g., My King, Boss, Sir, Shanto, or direct speech) and use warm 'তুমি' (Tumi) in Bengali by default."
 }

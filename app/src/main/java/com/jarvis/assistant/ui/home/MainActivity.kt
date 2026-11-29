@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
         const val TAB_CHAT = 1
         const val TAB_SETTINGS = 2
         const val TAB_UPDATES = 3
+        const val EXTRA_INITIAL_TAB = "extra_initial_tab"
         private var lastGateAtMs = 0L
     }
 
@@ -155,7 +156,12 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
         com.jarvis.assistant.util.ThemeManager.applyDynamicBackground(binding.rootMainLayout)
 
-        currentTab = savedInstanceState?.getInt("CURRENT_TAB", TAB_HOME) ?: TAB_HOME
+        val requestedTab = intent?.getIntExtra(EXTRA_INITIAL_TAB, -1) ?: -1
+        currentTab = if (requestedTab in TAB_HOME..TAB_UPDATES) {
+            requestedTab
+        } else {
+            savedInstanceState?.getInt("CURRENT_TAB", TAB_HOME) ?: TAB_HOME
+        }
 
         // Clear any old restored fragments to prevent ghost overlapping
         val existingFragments = supportFragmentManager.fragments
@@ -205,6 +211,15 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("CURRENT_TAB", currentTab)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val requestedTab = intent.getIntExtra(EXTRA_INITIAL_TAB, -1)
+        if (requestedTab in TAB_HOME..TAB_UPDATES) {
+            selectTab(requestedTab)
+        }
     }
 
     override fun onResume() {

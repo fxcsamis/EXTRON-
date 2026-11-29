@@ -94,4 +94,46 @@ class CommanderPersonalityTest {
             prompt.contains("TWO-LLM ARCHITECTURE")
         )
     }
+
+    @Test
+    fun defaultCompanionPrompt_usesWarmTumiAndFlexibleAddressing_withoutLockingCommander() {
+        val block = CommanderProfile.promptBlock(ctx, "")
+        assertTrue(block.contains("NEVER stick to a single fixed title"))
+        assertTrue(block.contains("তুমি"))
+
+        val prompt = PromptGenerator.generateSystemPrompt(
+            personality = "Balanced",
+            userName = "",
+            commanderSection = block
+        )
+        assertFalse(
+            "Default prompt should NOT hardcode formal 'Apni' in Bengali",
+            prompt.contains("আপনার জন্য")
+        )
+        assertFalse(
+            "Default prompt should NOT force 'for your Commander'",
+            prompt.contains("for your Commander")
+        )
+        assertTrue(prompt.contains("তুমি"))
+        assertTrue(prompt.contains("My King"))
+        assertTrue(prompt.contains("Boss"))
+    }
+
+    @Test
+    fun liveInstruction_switchesBetweenTumiAndApni_andClearsFixedTitle() {
+        val tumiRes = CommanderProfile.applyCommanderInstruction(ctx, "তুমি করে বলো")
+        assertNotNull(tumiRes)
+        assertEquals(CommanderProfile.PRONOUN_TUMI, CommanderProfile.bengaliPronounMode(ctx))
+
+        val apniRes = CommanderProfile.applyCommanderInstruction(ctx, "apni kore bolo")
+        assertNotNull(apniRes)
+        assertEquals(CommanderProfile.PRONOUN_APNI, CommanderProfile.bengaliPronounMode(ctx))
+        assertTrue(CommanderProfile.promptBlock(ctx).contains("আপনি"))
+
+        CommanderProfile.setPreferredTitle(ctx, "Commander", explicit = true)
+        assertTrue(CommanderProfile.isExplicitTitle(ctx))
+        val flexRes = CommanderProfile.applyCommanderInstruction(ctx, "don't call me commander")
+        assertNotNull(flexRes)
+        assertFalse(CommanderProfile.isExplicitTitle(ctx))
+    }
 }

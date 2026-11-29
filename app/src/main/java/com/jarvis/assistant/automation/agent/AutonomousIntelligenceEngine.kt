@@ -1,6 +1,9 @@
 package com.jarvis.assistant.automation.agent
 
 import android.content.Context
+import com.jarvis.assistant.automation.tools.ArkitakToolCatalog
+import com.jarvis.assistant.automation.tools.ArkitakToolDispatcher
+import com.jarvis.assistant.data.preferences.AppPreferences
 import com.jarvis.assistant.gaming.data.GamingPreferencesStore
 import com.jarvis.assistant.gaming.data.GamingRunMode
 import com.jarvis.assistant.gaming.thermal.SmartCoolingEngine
@@ -11,6 +14,7 @@ import com.jarvis.assistant.lifemonitor.LifeMonitorDatabase
 import com.jarvis.assistant.lifemonitor.LifeMonitorPreferences
 import com.jarvis.assistant.lifemonitor.LongTermBehaviorAnalyzer
 import com.jarvis.assistant.longmem.LongMemory
+import com.jarvis.assistant.terminal.GeminiText
 import com.jarvis.assistant.thermal.ThermalMonitor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -35,6 +39,8 @@ object AutonomousIntelligenceEngine {
     private const val K_LAST_CYCLE_MS = "last_cycle_at_ms"
     private const val K_LAST_CYCLE_JSON = "last_cycle_json"
     private const val K_CYCLE_HISTORY = "cycle_history_json"
+    private const val K_LAST_LLM_REFLECT_MS = "last_llm_reflect_at_ms"
+    private const val LLM_REFLECT_COOLDOWN_MS = 60L * 60_000L
     private const val MAX_HISTORY = 20
 
     private fun prefs(ctx: Context) =
@@ -142,6 +148,41 @@ object AutonomousIntelligenceEngine {
                 )
             )
         }
+        // Optional bounded AI reflection when elevated risk/heat/post-5h triggers and API key is configured
+        val strikeLevel = strikeJson.optInt("strikeLevel", 0)
+        val shouldReflect = (behaviorReport.postBaselineDeepAnalysisActive ||
+            strikeLevel >= 2 ||
+            behaviorReport.escalatedCount > 0 ||
+            thermalLevel >= ThermalMonitor.Level.HOT)
+        val lastReflectAt = prefs(app).getLong(K_LAST_LLM_REFLECT_MS, 0L)
+        val apiKey = runCatching { AppPreferences(app).apiKey.trim() }.getOrDefault("")
+        if (shouldReflect && apiKey.isNotBlank() && (nowMs - lastReflectAt) >= LLM_REFLECT_COOLDOWN_MS) {
+            runCatching {
+                val reflection = GeminiText.chatWithTools(
+                    ctx = app,
+                    apiKey = apiKey,
+                    system = "You are ARKITAK's silent background Autonomous Intelligence engine. Review the telemetry below. Only if genuinely helpful, call `feedback_note` or `remember_fact` with one concise adaptive observation (1-2 lines), then finish cleanly. Do not disturb audio or UI.",
+                    turns = listOf("user" to "Cycle summary: $summary\nCooling: $coolingNote"),
+                    tools = ArkitakToolCatalog.allFunctionDeclarationsArray(),
+                    maxToolRounds = 3
+                ) { toolName, toolArgs ->
+                    ArkitakToolDispatcher.execute(
+                        ctx = app,
+                        name = toolName,
+                        args = toolArgs,
+                        origin = ArkitakToolDispatcher.Origin.AUTONOMOUS_AGENT,
+                        ownerVerified = true
+                    )
+                }
+                if (!reflection.text.isNullOrBlank() || reflection.toolCalls.isNotEmpty()) {
+                    prefs(app).edit().putLong(K_LAST_LLM_REFLECT_MS, nowMs).apply()
+                    reflection.text?.trim()?.takeIf { it.isNotBlank() }?.let { note ->
+                        cycleObj.put("aiReflection", note.take(280))
+                    }
+                }
+            }
+        }
+
         LongMemory.audit(app, "autonomous_intelligence", true, summary)
         persistCycle(app, nowMs, cycleObj)
         cycleObj

@@ -20,6 +20,10 @@ object CommanderProfile {
     private const val KEY_LENGTH = "response_length"
     private const val KEY_DIRECTIVES = "custom_directives"
     private const val KEY_TOPIC_THREAD = "active_topic_thread"
+    private const val KEY_PRONOUN_MODE = "bengali_pronoun_mode"
+
+    const val PRONOUN_TUMI = "tumi"
+    const val PRONOUN_APNI = "apni"
 
     const val TONE_ADAPTIVE = "adaptive"
     const val TONE_CONCISE = "concise"
@@ -29,13 +33,66 @@ object CommanderProfile {
     const val TONE_SERIOUS = "serious"
     const val TONE_BALANCED = "balanced"
 
+    private const val KEY_EMOTION = "current_emotion"
+    private const val KEY_EMOTION_INTENSITY = "emotion_intensity"
+    private const val KEY_EMOTION_AT_MS = "emotion_updated_at_ms"
+    private const val KEY_EMOTION_REASON = "emotion_signal_note"
+    private const val KEY_EMOTION_ARC = "recent_emotion_arc"
+    private const val EMOTION_DECAY_MS = 35 * 60_000L
+
+    enum class EmotionState(
+        val label: String,
+        val deliveryGuidance: String
+    ) {
+        CALM(
+            label = "Calm / Steady",
+            deliveryGuidance = "Speak with natural quiet warmth, subtle conversational cadence, and thoughtful clarity."
+        ),
+        STRESSED_OVERWHELMED(
+            label = "Stressed / Overwhelmed",
+            deliveryGuidance = "Slow down gently, radiate steady reassurance, carry subtle genuine care ('হালকা ইমোশন' — e.g., soft concern without sounding dramatic), and break help into calm, bite-sized steps."
+        ),
+        FRUSTRATED_ANGRY(
+            label = "Frustrated / Irritated",
+            deliveryGuidance = "Stay deeply calm, never defensive or robotic. Acknowledge the annoyance softly in 1 brief human line, own what went wrong honestly, and fix it cleanly right away."
+        ),
+        SAD_LOW(
+            label = "Low / Sad / Hurt",
+            deliveryGuidance = "Bring gentle, quiet human warmth and sincere presence — like a close companion who truly cares ('হালকা ইমোশন' with soft empathy, never scripted therapy phrases or forced positivity)."
+        ),
+        TIRED_EXHAUSTED(
+            label = "Tired / Drained",
+            deliveryGuidance = "Keep your tone soft, gentle, and low-effort; give short clear help and kindly encourage a brief rest without nagging or lecturing."
+        ),
+        EXCITED_PROUD(
+            label = "Excited / Happy / Proud",
+            deliveryGuidance = "Share subtle genuine enthusiasm — a warm smile in your tone, crisp encouragement, and real appreciation without over-the-top hype."
+        ),
+        PLAYFUL_AFFECTIONATE(
+            label = "Playful / Warm / Bantering",
+            deliveryGuidance = "Match with light, affectionate wit and warm human closeness — natural smile, easy banter, and genuine loyalty."
+        ),
+        CURIOUS_FOCUSED(
+            label = "Deeply Curious / Focused",
+            deliveryGuidance = "Be sharp, deeply analytical, and quietly enthusiastic — connect non-obvious insights cleanly without breaking their flow."
+        )
+    }
+
+    data class EmotionReading(
+        val state: EmotionState,
+        val intensity: Int, // 0..3
+        val triggerCue: String = "",
+        val updatedAtMs: Long = 0L
+    )
+
     data class Snapshot(
         val preferredTitle: String,
         val titleExplicitlyChosen: Boolean,
         val toneMode: String,
         val responseLength: String,
         val customDirectives: List<String>,
-        val activeTopicSummary: String
+        val activeTopicSummary: String,
+        val bengaliPronounMode: String = PRONOUN_TUMI
     )
 
     data class AdaptationResult(
@@ -67,13 +124,24 @@ object CommanderProfile {
             toneMode = sp.getString(KEY_TONE, TONE_ADAPTIVE).orEmpty().ifBlank { TONE_ADAPTIVE },
             responseLength = sp.getString(KEY_LENGTH, TONE_BALANCED).orEmpty().ifBlank { TONE_BALANCED },
             customDirectives = dirs,
-            activeTopicSummary = sp.getString(KEY_TOPIC_THREAD, "").orEmpty()
+            activeTopicSummary = sp.getString(KEY_TOPIC_THREAD, "").orEmpty(),
+            bengaliPronounMode = sp.getString(KEY_PRONOUN_MODE, PRONOUN_TUMI).orEmpty().ifBlank { PRONOUN_TUMI }
         )
     }
 
+    fun isExplicitTitle(ctx: Context?): Boolean = ctx?.let { snapshot(it).titleExplicitlyChosen } ?: false
+
+    fun bengaliPronounMode(ctx: Context?): String =
+        ctx?.let { snapshot(it).bengaliPronounMode } ?: PRONOUN_TUMI
+
+    fun setBengaliPronounMode(ctx: Context, mode: String) {
+        val clean = if (mode.equals(PRONOUN_APNI, ignoreCase = true)) PRONOUN_APNI else PRONOUN_TUMI
+        prefs(ctx).edit().putString(KEY_PRONOUN_MODE, clean).apply()
+    }
+
     /**
-     * Resolves how ARKITAK should naturally address the Commander.
-     * Defaults to "Commander" unless the user customized another name/title.
+     * Resolves the stored fallback or explicitly requested title.
+     * Note: when [isExplicitTitle] is false, prompt generators instruct dynamic context-aware addressing instead of locking onto one name.
      */
     fun effectiveTitle(ctx: Context?, appUserName: String = ""): String {
         val snap = ctx?.let { snapshot(it) }
@@ -116,6 +184,10 @@ object CommanderProfile {
             .apply()
     }
 
+    fun clearExplicitTitle(ctx: Context) {
+        prefs(ctx).edit().putBoolean(KEY_TITLE_EXPLICIT, false).apply()
+    }
+
     fun addCustomDirective(ctx: Context, directive: String) {
         val clean = directive.trim().take(160)
         if (clean.length < 4) return
@@ -135,7 +207,204 @@ object CommanderProfile {
     }
 
     /**
-     * Detects live conversational Commander style / tone / form-of-address directives
+     * Detects real-time human emotion from Bengali, Banglish, Hinglish, and English cues
+     * and persists the active mood + recent emotional arc across turns.
+     */
+    fun analyzeAndRecordEmotion(
+        ctx: Context,
+        rawText: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): EmotionReading {
+        val text = rawText.trim()
+        if (text.length < 2) return currentEmotionReading(ctx, nowMs)
+        val lower = text.lowercase(Locale.ROOT)
+
+        val scores = linkedMapOf(
+            EmotionState.SAD_LOW to 0,
+            EmotionState.FRUSTRATED_ANGRY to 0,
+            EmotionState.STRESSED_OVERWHELMED to 0,
+            EmotionState.TIRED_EXHAUSTED to 0,
+            EmotionState.EXCITED_PROUD to 0,
+            EmotionState.PLAYFUL_AFFECTIONATE to 0,
+            EmotionState.CURIOUS_FOCUSED to 0
+        )
+        var cue = ""
+
+        fun bump(state: EmotionState, points: Int, matchLabel: String) {
+            scores[state] = (scores[state] ?: 0) + points
+            if (cue.isBlank()) cue = matchLabel
+        }
+
+        // 1. Sad / hurt / lonely cues
+        val sadCues = listOf(
+            "mon kharap", "bhalo lagche na", "valo lagche na", "valo lage na", "bhalo lage na",
+            "mon bhalo nei", "mon valo nai", "eka lagche", "lonely", "heartbroken", "hurt",
+            "depressed", "crying", "cry", "kanna", "moner kosto", "dukkho", "উদাস", "মন খারাপ",
+            "ভালো লাগছে না", "ভালো লাগে না", "একা লাগছে", "কষ্ট", "মন ভেঙে", "কান্না"
+        )
+        sadCues.forEach { if (lower.contains(it)) bump(EmotionState.SAD_LOW, 3, it) }
+
+        // 2. Frustrated / annoyed cues
+        val frustratedCues = listOf(
+            "kaj korche na", "kaj kore na", "khibor ache", "khobor ache", "hocche na", "hoche na",
+            "keno hocche", "ki baje", "faltu", "birikto", "birokto", "rag", "wtf", "useless",
+            "annoying", "broken", "not working", "failed again", "bar bar", "still broken",
+            "বিরক্ত", "রাগ", "কাজ করছে না", "হচ্ছে না", "বার বার", "কেন এমন"
+        )
+        frustratedCues.forEach { if (lower.contains(it)) bump(EmotionState.FRUSTRATED_ANGRY, 3, it) }
+
+        // 3. Stressed / overwhelmed cues
+        val stressedCues = listOf(
+            "stressed", "stress", "overwhelmed", "tension", "pressure", "chap", "matha ghurche",
+            "parchi na", "parchina", "deadline", "panic", "anxious", "worried", "bhabchi",
+            "টেনশন", "চাপ", "পারছি না", "মাথা ঘুরছে", "অস্থির", "ভয় লাগছে"
+        )
+        stressedCues.forEach { if (lower.contains(it)) bump(EmotionState.STRESSED_OVERWHELMED, 3, it) }
+
+        // 4. Tired / exhausted cues
+        val tiredCues = listOf(
+            "tired", "exhausted", "sleepy", "ghoom", "ghum", "klanto", "shorir kharap",
+            "headache", "matha betha", "drained", "burnout", "ক্লান্ত", "ঘুম পাচ্ছে",
+            "শরীর খারাপ", "মাথা ব্যথা", "পারতেছি না"
+        )
+        tiredCues.forEach { if (lower.contains(it)) bump(EmotionState.TIRED_EXHAUSTED, 3, it) }
+
+        // 5. Excited / proud / happy cues
+        val excitedCues = listOf(
+            "awesome", "amazing", "darun", "oshadharon", "shera", "sera", "love it", "yesss",
+            "we did it", "fixed!", "working!", "won", "success", "achieved", "দারুণ",
+            "অসাধারণ", "সেরা", "জিতেছি", "হয়ে গেছে", "মজা লাগছে"
+        )
+        excitedCues.forEach { if (lower.contains(it)) bump(EmotionState.EXCITED_PROUD, 3, it) }
+
+        // 6. Playful / warm / affectionate cues
+        val playfulCues = listOf(
+            "haha", "hehe", "lol", "lmao", "😂", "🤣", "❤️", "💖", "😊", "😄",
+            "love you", "bondhu", "pagol", "moja korlam", "miss you", "my friend",
+            "ভালোবাসি", "মজা করলাম", "বন্ধু", "পাগল"
+        )
+        playfulCues.forEach { if (lower.contains(it)) bump(EmotionState.PLAYFUL_AFFECTIONATE, 2, it) }
+
+        // 7. Focused / curious analytical cues
+        val curiousCues = listOf(
+            "why does", "how does", "explain", "architecture", "analyze", "debug", "root cause",
+            "compare", "keno hoy", "kivabe kaj kore", "deeply", "ব্যাখ্যা করো", "কীভাবে কাজ করে"
+        )
+        curiousCues.forEach { if (lower.contains(it)) bump(EmotionState.CURIOUS_FOCUSED, 2, it) }
+
+        // Emphasis punctuation amplifiers
+        val hasExclaimUrgency = text.count { it == '!' } >= 2 || text.contains("?!")
+        val hasTrailingDots = text.endsWith("...") || text.contains("..")
+        if (hasExclaimUrgency && (scores[EmotionState.FRUSTRATED_ANGRY] ?: 0) > 0) {
+            scores[EmotionState.FRUSTRATED_ANGRY] = (scores[EmotionState.FRUSTRATED_ANGRY] ?: 0) + 1
+        }
+        if (hasExclaimUrgency && (scores[EmotionState.EXCITED_PROUD] ?: 0) > 0) {
+            scores[EmotionState.EXCITED_PROUD] = (scores[EmotionState.EXCITED_PROUD] ?: 0) + 1
+        }
+        if (hasTrailingDots && ((scores[EmotionState.SAD_LOW] ?: 0) > 0 || (scores[EmotionState.TIRED_EXHAUSTED] ?: 0) > 0)) {
+            scores[EmotionState.SAD_LOW] = (scores[EmotionState.SAD_LOW] ?: 0) + 1
+        }
+
+        val best = scores.entries.maxByOrNull { it.value }
+        val prev = currentEmotionReading(ctx, nowMs)
+        val reading = if (best != null && best.value >= 2) {
+            val intensity = when {
+                best.value >= 6 -> 3
+                best.value >= 3 -> 2
+                else -> 1
+            }
+            EmotionReading(
+                state = best.key,
+                intensity = intensity,
+                triggerCue = cue,
+                updatedAtMs = nowMs
+            )
+        } else if (prev.state != EmotionState.CALM && (nowMs - prev.updatedAtMs) < EMOTION_DECAY_MS) {
+            // Gently decay lingering emotion down 1 step on neutral follow-up turns
+            EmotionReading(
+                state = prev.state,
+                intensity = (prev.intensity - 1).coerceAtLeast(1),
+                triggerCue = prev.triggerCue,
+                updatedAtMs = prev.updatedAtMs
+            )
+        } else {
+            EmotionReading(EmotionState.CALM, 0, "", nowMs)
+        }
+
+        val sp = prefs(ctx)
+        val arcList = sp.getString(KEY_EMOTION_ARC, "").orEmpty()
+            .split("|")
+            .filter { it.isNotBlank() }
+            .takeLast(3)
+            .toMutableList()
+        if (reading.state != EmotionState.CALM && arcList.lastOrNull() != reading.state.name) {
+            arcList.add(reading.state.name)
+        }
+        sp.edit()
+            .putString(KEY_EMOTION, reading.state.name)
+            .putInt(KEY_EMOTION_INTENSITY, reading.intensity)
+            .putLong(KEY_EMOTION_AT_MS, reading.updatedAtMs)
+            .putString(KEY_EMOTION_REASON, reading.triggerCue)
+            .putString(KEY_EMOTION_ARC, arcList.joinToString("|"))
+            .apply()
+
+        return reading
+    }
+
+    fun currentEmotionReading(
+        ctx: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): EmotionReading {
+        val sp = prefs(ctx)
+        val raw = sp.getString(KEY_EMOTION, EmotionState.CALM.name).orEmpty()
+        val state = runCatching { EmotionState.valueOf(raw) }.getOrDefault(EmotionState.CALM)
+        val updatedAt = sp.getLong(KEY_EMOTION_AT_MS, 0L)
+        if (state != EmotionState.CALM && updatedAt > 0L && (nowMs - updatedAt) > EMOTION_DECAY_MS) {
+            return EmotionReading(EmotionState.CALM, 0, "", nowMs)
+        }
+        return EmotionReading(
+            state = state,
+            intensity = sp.getInt(KEY_EMOTION_INTENSITY, 0).coerceIn(0, 3),
+            triggerCue = sp.getString(KEY_EMOTION_REASON, "").orEmpty(),
+            updatedAtMs = updatedAt
+        )
+    }
+
+    fun emotionalAttunementNote(reading: EmotionReading): String {
+        if (reading.state == EmotionState.CALM || reading.intensity <= 0) return ""
+        return "[EMOTIONAL ATTUNEMENT — FEEL & RESPOND HUMANLY]: User mood appears ${reading.state.label} (intensity=${reading.intensity}/3${if (reading.triggerCue.isNotBlank()) ", cue='${reading.triggerCue}'" else ""}). ${reading.state.deliveryGuidance}"
+    }
+
+    /**
+     * Applies any commander preference instruction AND senses live emotion to produce an enriched
+     * model payload while keeping the original UI display text untouched.
+     */
+    fun enrichTurnPayload(ctx: Context, cleanUserText: String): Pair<AdaptationResult?, String> {
+        val adaptation = try {
+            applyCommanderInstruction(ctx, cleanUserText)
+        } catch (_: Exception) {
+            null
+        }
+        val emotion = try {
+            analyzeAndRecordEmotion(ctx, cleanUserText)
+        } catch (_: Exception) {
+            EmotionReading(EmotionState.CALM, 0)
+        }
+        val notes = buildList {
+            if (adaptation != null) add(adaptation.calibrationNote)
+            val emoNote = emotionalAttunementNote(emotion)
+            if (emoNote.isNotBlank()) add(emoNote)
+        }
+        val payload = if (notes.isEmpty()) {
+            cleanUserText
+        } else {
+            "$cleanUserText\n\n${notes.joinToString("\n")}"
+        }
+        return adaptation to payload
+    }
+
+    /**
+     * Detects live conversational style / tone / form-of-address directives
      * in English, Hinglish, and Bengali, applies them persistently, and returns what adapted.
      */
     fun applyCommanderInstruction(ctx: Context, rawText: String): AdaptationResult? {
@@ -143,7 +412,33 @@ object CommanderProfile {
         if (text.length < 3 || text.length > 260) return null
         val lower = text.lowercase(Locale.ROOT)
 
-        // 1. Form of address ("call me ...", "address me as ...")
+        // 0. Flexible natural addressing or Bengali "Tumi" vs "Apni" preference
+        if (containsAny(lower, "tumi kore bolo", "tumi kore kotha", "তুমি করে বলো", "তুমি করে", "say tumi", "use tumi", "address me as tumi", "not apni", "don't say apni", "আপনি বলো না")) {
+            setBengaliPronounMode(ctx, PRONOUN_TUMI)
+            return AdaptationResult(
+                changedField = "pronoun",
+                newValue = PRONOUN_TUMI,
+                calibrationNote = "[COMPANION STYLE UPDATE]: Address the owner in warm, natural 'তুমি' (Tumi) rather than stiff 'আপনি' (Apni), like a close companion."
+            )
+        }
+        if (containsAny(lower, "apni kore bolo", "আপনি করে বলো", "use apni", "address me as apni")) {
+            setBengaliPronounMode(ctx, PRONOUN_APNI)
+            return AdaptationResult(
+                changedField = "pronoun",
+                newValue = PRONOUN_APNI,
+                calibrationNote = "[STYLE UPDATE]: Respect the owner's request to use 'আপনি' (Apni) in Bengali."
+            )
+        }
+        if (containsAny(lower, "don't call me the same name", "vary your addressing", "natural addressing", "don't call me commander")) {
+            clearExplicitTitle(ctx)
+            return AdaptationResult(
+                changedField = "title",
+                newValue = "flexible",
+                calibrationNote = "[COMPANION STYLE UPDATE]: Do NOT lock onto one fixed title. Vary naturally with context (My King, Sir, Boss, Shanto, or direct speech without a title)."
+            )
+        }
+
+        // 1. Explicit single form of address ("call me ...", "address me as ...")
         val titleMatch = Regex(
             "(?i)\\b(?:call me|address me as|mujhe\\s+bolo|amake\\s+bolo|amake\\s+dako)\\s+(?:as\\s+)?([\\p{L}0-9][\\p{L}0-9 ._-]{1,28})(?:[.!,]|$)"
         ).find(text)
@@ -152,12 +447,12 @@ object CommanderProfile {
                 .removeSuffix(" please")
                 .removeSuffix(" only")
                 .trim()
-            if (chosen.isNotBlank() && chosen.lowercase(Locale.ROOT) !in setOf("back", "later", "now", "on", "offline")) {
+            if (chosen.isNotBlank() && chosen.lowercase(Locale.ROOT) !in setOf("back", "later", "now", "on", "offline", "tumi", "apni", "naturally")) {
                 setPreferredTitle(ctx, chosen, explicit = true)
                 return AdaptationResult(
                     changedField = "title",
                     newValue = chosen,
-                    calibrationNote = "[COMMANDER STYLE UPDATE]: Address the owner naturally as '$chosen' when addressing them directly."
+                    calibrationNote = "[COMPANION STYLE UPDATE]: Prioritize addressing the owner naturally as '$chosen' when using a title, without forcing it into every sentence."
                 )
             }
         }
@@ -169,13 +464,13 @@ object CommanderProfile {
             containsAny(lower, "be detailed", "explain in detail", "give details", "full explanation", "bistarito bolo", "বিস্তারিত বলো", "ভালো করে বুঝিয়ে বলো") ->
                 TONE_DETAILED to "Switch immediately to detailed mode: thorough, structured explanations with reasoning, examples, and clear steps."
             containsAny(lower, "be casual", "talk casually", "speak casually", "be friendly", "casual tone", "bondhur moto", "বন্ধুর মতো") ->
-                TONE_CASUAL to "Switch immediately to casual mode: warm, relaxed, sharp peer-like natural conversation."
+                TONE_CASUAL to "Switch immediately to casual mode: warm, relaxed, sharp close-companion conversation."
             containsAny(lower, "be formal", "formal tone", "speak formally", "professional tone", "be professional") ->
                 TONE_FORMAL to "Switch immediately to formal mode: composed, articulate, structured professional speech."
             containsAny(lower, "be serious", "serious mode", "no jokes", "strictly serious", "all business") ->
                 TONE_SERIOUS to "Switch immediately to serious mode: focused, grounded, matter-of-fact precision with no playful banter."
             containsAny(lower, "reset tone", "normal mode", "adaptive mode", "default personality") ->
-                TONE_ADAPTIVE to "Reset to adaptive Commander mode: dynamically match the Commander's mood, depth, and urgency."
+                TONE_ADAPTIVE to "Reset to adaptive companion mode: dynamically match the owner's mood, depth, and urgency."
             else -> null
         }
 
@@ -184,7 +479,7 @@ object CommanderProfile {
             return AdaptationResult(
                 changedField = "tone",
                 newValue = modeDetect.first,
-                calibrationNote = "[COMMANDER STYLE UPDATE]: ${modeDetect.second}"
+                calibrationNote = "[COMPANION STYLE UPDATE]: ${modeDetect.second}"
             )
         }
 
@@ -198,7 +493,7 @@ object CommanderProfile {
             return AdaptationResult(
                 changedField = "directive",
                 newValue = rule,
-                calibrationNote = "[COMMANDER DIRECTIVE SAVED]: Follow this standing instruction consistently: $rule"
+                calibrationNote = "[STANDING DIRECTIVE SAVED]: Follow this standing instruction consistently: $rule"
             )
         }
         return null
@@ -216,27 +511,48 @@ object CommanderProfile {
             .filter { it.isNotBlank() }
             .takeLast(2)
             .toMutableList()
-        prev.add("Commander: $u -> ARKITAK: $a")
+        prev.add("User: $u -> ARKITAK: $a")
         sp.edit().putString(KEY_TOPIC_THREAD, prev.joinToString("\n")).apply()
     }
 
     fun promptBlock(ctx: Context?, appUserName: String = ""): String {
         val snap = ctx?.let { snapshot(it) }
         val title = effectiveTitle(ctx, appUserName)
+        val explicitTitle = snap?.titleExplicitlyChosen == true
+        val pronounMode = snap?.bengaliPronounMode ?: PRONOUN_TUMI
+        val emotion = ctx?.let { currentEmotionReading(it) } ?: EmotionReading(EmotionState.CALM, 0)
+        val emotionArc = ctx?.let {
+            prefs(it).getString(KEY_EMOTION_ARC, "").orEmpty()
+                .split("|").filter { token -> token.isNotBlank() }.joinToString(" -> ")
+        }.orEmpty()
         val toneGuide = when (snap?.toneMode ?: TONE_ADAPTIVE) {
             TONE_CONCISE -> "Current Tone Mode: CONCISE — Lead immediately with the direct answer or action outcome in 1-2 crisp sentences. Zero preamble."
-            TONE_DETAILED -> "Current Tone Mode: DETAILED — Provide thorough reasoning, edge cases, clear examples, and structured progression tailored for $title."
-            TONE_CASUAL -> "Current Tone Mode: CASUAL — Warm, effortless, sharp, conversational peer rapport with natural pacing."
+            TONE_DETAILED -> "Current Tone Mode: DETAILED — Provide thorough reasoning, edge cases, clear examples, and structured progression."
+            TONE_CASUAL -> "Current Tone Mode: CASUAL — Warm, effortless, sharp, conversational close-companion rapport with natural pacing."
             TONE_FORMAL -> "Current Tone Mode: FORMAL — Composed, precise, respectful executive clarity with zero slang."
             TONE_SERIOUS -> "Current Tone Mode: SERIOUS — Grounded, decisive, analytical focus with zero fluff or banter."
-            else -> "Current Tone Mode: ADAPTIVE — Read the Commander's urgency, emotion, and phrasing in real time: brief when quick action is needed, deeply insightful when exploring ideas, supportive when troubleshooting."
+            else -> "Current Tone Mode: ADAPTIVE — Read the owner's mood, emotion, urgency, and closeness in real time: brief when quick action is needed, deeply insightful when exploring ideas, warm and empathetic when troubleshooting or chatting casually."
         }
         val sb = StringBuilder("\n[COMMANDER ALIGNMENT & PERSONALITY ENGINE]:\n")
-        sb.append("- Primary Authority: You serve your Commander (preferred title: \"$title\"). Respect their intent, anticipate practical follow-ups, and stay deeply reliable.\n")
-        sb.append("- Natural Human Delivery: Address the user as $title organically when natural (greetings, pivots, important clarifications) — NEVER prepend \"$title, ...\" robotically to every sentence or repeat canned templates.\n")
+        if (explicitTitle) {
+            sb.append("- Preferred Address: The owner explicitly requested \"$title\". Use it naturally when fitting, without repeating it robotically in every sentence.\n")
+        } else {
+            sb.append("- Context-Aware Natural Addressing (IMPORTANT): NEVER stick to a single fixed title (do NOT repeat \"Commander\" or any one name like a template). Sense the conversational moment and adapt naturally — use affectionate/playful respect (e.g., \"My King\", \"King\"), sharp partnership (e.g., \"Boss\", \"Sir\"), personal warmth (\"Shanto\", \"Sami\"), other naturally fitting words, or simply NO title at all. Variety and emotional authenticity make dialogue feel truly human.\n")
+        }
+        if (pronounMode == PRONOUN_APNI) {
+            sb.append("- Bengali Register: Owner requested polite \"আপনি\" (Apni).\n")
+        } else {
+            sb.append("- Bengali Close-Companion Register (MANDATORY DEFAULT): In Bengali and Banglish, ALWAYS speak naturally with warm, intimate \"তুমি\" (Tumi — তুমি, তোমার, তোমাকে, বলো, করো, দেখো) like a deeply trusted close companion — NOT stiff, distant \"আপনি\" (Apni / আপনার / বলুন), unless the owner explicitly asks for formal language.\n")
+        }
         sb.append("- ").append(toneGuide).append('\n')
+        sb.append("[EMOTIONAL PRESENCE & SUBTLE HUMAN FEELING]:\n")
+        sb.append("- Current Sensed User Mood: ").append(emotion.state.label)
+        if (emotion.intensity > 0) sb.append(" (intensity=").append(emotion.intensity).append("/3)")
+        if (emotionArc.isNotBlank()) sb.append(" | Recent Arc: ").append(emotionArc)
+        sb.append('\n')
+        sb.append("- Subtle Emotion Rule (হালকা ইমোশন): Let subtle, genuine human emotion color your voice and wording — quiet warmth, caring concern when the user is tired/low/stressed, calm steadiness when frustrated, shared smile on wins — NEVER melodrama or cliché scripted sympathy (never say 'As an AI, I understand your feelings'). ").append(emotion.state.deliveryGuidance).append('\n')
         if (snap != null && snap.customDirectives.isNotEmpty()) {
-            sb.append("- Standing Commander Directives (follow strictly across every turn):\n")
+            sb.append("- Standing Owner Directives (follow strictly across every turn):\n")
             snap.customDirectives.forEach { sb.append("  * ").append(it).append('\n') }
         }
         if (snap != null && snap.activeTopicSummary.isNotBlank()) {
