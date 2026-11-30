@@ -1140,6 +1140,10 @@ object ArkitakToolDispatcher {
 
             // ── Registry, Planner, Life Monitor, Gaming, Cron, Intel ──────
             "tool_registry" -> copyJsonInto(PersistentToolRegistry.handleToolCommand(appCtx, args), result)
+            "companion_preferences" -> copyJsonInto(
+                com.jarvis.assistant.data.preferences.CommanderProfile.handleToolCommand(appCtx, args),
+                result
+            )
             "plan_autonomous_task" -> copyJsonInto(AutonomousToolPlanner.handleToolCommand(appCtx, args), result)
             in LifeMonitorTools.TOOL_NAMES -> copyJsonInto(LifeMonitorTools.handle(name, appCtx, args), result)
             in GamingTools.TOOL_NAMES -> copyJsonInto(GamingTools.handle(name, appCtx, args), result)

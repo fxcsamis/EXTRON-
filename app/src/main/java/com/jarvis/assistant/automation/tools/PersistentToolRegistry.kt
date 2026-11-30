@@ -104,6 +104,11 @@ object PersistentToolRegistry {
     @Volatile
     internal var clockMs: () -> Long = { System.currentTimeMillis() }
 
+    @Volatile
+    internal var popupLauncher: (Context, android.content.Intent) -> Boolean = { c, i ->
+        com.jarvis.assistant.util.ActivityLauncherHelper.startActivitySafely(c, i)
+    }
+
     internal fun resetForTest() {
         synchronized(lock) {
             cachedDocument = null
@@ -116,6 +121,9 @@ object PersistentToolRegistry {
             sdTargetDirsProvider = { ctx -> SdCardMemory.allTargets(ctx).map { it.dir } }
             sdReadableDirsProvider = { ctx -> SdCardMemory.readableDirs(ctx) }
             clockMs = { System.currentTimeMillis() }
+            popupLauncher = { c, i ->
+                com.jarvis.assistant.util.ActivityLauncherHelper.startActivitySafely(c, i)
+            }
         }
     }
 
@@ -378,6 +386,54 @@ object PersistentToolRegistry {
                     put("message", if (matches.isEmpty()) "No tools matched '$query'." else "Matched ${matches.size} tools: ${matches.joinToString { it.name }}")
                 }
             }
+            "show_popup", "open_popup", "popup" -> {
+                val doc = refreshAvailability(ctx)
+                val cat = args.optString("category", "").trim()
+                val q = args.optString("query", "").trim()
+                val statusFilter = args.optString("status", "").trim().lowercase(Locale.ROOT)
+                val filteredCount = doc.tools.values.count { e ->
+                    val statusOk = when (statusFilter) {
+                        "ready", "available" -> e.availabilityStatus == ToolAvailability.AVAILABLE
+                        "gated", "needs_action", "unavailable" -> e.availabilityStatus != ToolAvailability.AVAILABLE
+                        else -> true
+                    }
+                    val catOk = cat.isEmpty() || e.category.equals(cat, ignoreCase = true)
+                    val qOk = q.isEmpty() ||
+                        e.name.contains(q, true) ||
+                        e.category.contains(q, true) ||
+                        e.purpose.contains(q, true)
+                    statusOk && catOk && qOk
+                }
+                val readyCount = doc.tools.values.count { it.availabilityStatus == ToolAvailability.AVAILABLE }
+                val launchIntent = com.jarvis.assistant.ui.tools.ToolsRegistryPopupActivity.createIntent(
+                    context = ctx,
+                    category = cat,
+                    query = q,
+                    statusFilter = statusFilter
+                )
+                val launched = try {
+                    popupLauncher(ctx, launchIntent)
+                } catch (e: Exception) {
+                    Log.w(TAG, "show_popup failed: ${e.message}")
+                    false
+                }
+                JSONObject().apply {
+                    put("success", launched)
+                    put("popupShown", launched)
+                    put("totalTools", doc.tools.size)
+                    put("availableNowCount", readyCount)
+                    put("gatedCount", doc.tools.size - readyCount)
+                    put("filteredCount", filteredCount)
+                    put(
+                        "message",
+                        if (launched) {
+                            "Opened ARKITAK Tools Registry popup window showing $filteredCount of ${doc.tools.size} indexed tools ($readyCount ready now)."
+                        } else {
+                            "Could not open the tools popup window on screen. Tell the user honestly that the popup failed to launch."
+                        }
+                    )
+                }
+            }
             "list" -> {
                 val doc = refreshAvailability(ctx)
                 val cat = args.optString("category", "").trim().lowercase(Locale.ROOT)
@@ -388,6 +444,7 @@ object PersistentToolRegistry {
                 }
                 JSONObject().apply {
                     put("success", true)
+                    put("popupShown", false)
                     put("total", filtered.size)
                     put("categories", JSONArray(doc.tools.values.map { it.category }.distinct().sorted()))
                     put("tools", JSONArray().apply {
@@ -400,7 +457,7 @@ object PersistentToolRegistry {
                             })
                         }
                     })
-                    put("message", "Listed ${filtered.size} tools from persistent registry.")
+                    put("message", "Listed ${filtered.size} tools in data only (no popup shown — call action='show_popup' if the user wants a visible popup).")
                 }
             }
             else -> {
@@ -592,7 +649,8 @@ object PersistentToolRegistry {
         sb.append("- AUTONOMOUS PLAN-FIRST MANDATE (FULL TOOL CONTROL ACROSS ALL CHANNELS):\n")
         sb.append("  1. You hold complete autonomous authority over EVERY indexed tool below (in voice, typed chat, app-blocker chat, and text actions). Before acting on ANY non-trivial request, pause briefly to consult the Saved Tool Registry + Live Device Context and form a dependency-ordered execution plan (call `plan_autonomous_task` or `plan_and_execute` / `execute_tool_batch` when helpful).\n")
         sb.append("  2. Chain tools dynamically by preconditions: e.g., if Screen=LOCKED and target needs UI/app (`open_app`, `click_ui_element`, etc.), run `unlock_phone` FIRST; if Accessibility=OFF and Shizuku=CONNECTED, grant silently via `shizuku(grant_all)` or use `shizuku_automation` fallback; if Network=OFF and task needs web, enable Wi-Fi/data first; if memory/settings/files/monitoring are needed, inspect or update them directly yourself.\n")
-        sb.append("  3. Execute cleanly in order, inspect real returned JSON (`success`, `verified`, `locked`, `requires_confirmation`), adapt/replan immediately on failure, and verify the real outcome honestly.\n")
+        sb.append("  3. Execute cleanly in order, inspect real returned JSON (`success`, `verified`, `locked`, `popupShown`, `requires_confirmation`), adapt/replan immediately on failure, and verify the real outcome honestly.\n")
+        sb.append("  4. TOOLS POPUP MANDATE: When the user asks to view/see your tools list in a popup or window, ALWAYS call `tool_registry(action=\"show_popup\")` — NEVER call `list`/`status` and pretend a popup is open! Only confirm the popup opened if `" + "\"popupShown\": true" + "` is returned.\n")
 
         val grouped = doc.tools.values.groupBy { it.category }.toSortedMap()
         sb.append("- Indexed Capabilities by Category:\n")

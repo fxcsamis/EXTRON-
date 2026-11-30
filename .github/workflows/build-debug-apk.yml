@@ -71,6 +71,7 @@ jobs:
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace
       - name: Upload debug APK artifact
+        if: github.event_name != 'push'
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -125,7 +126,7 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: bash .github/scripts/run-emulator-tests.sh
       - name: Upload emulator test reports and logcat
-        if: always()
+        if: failure()
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:

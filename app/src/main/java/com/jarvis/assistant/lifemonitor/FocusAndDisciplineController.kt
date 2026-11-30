@@ -59,11 +59,49 @@ object FocusAndDisciplineController {
     @Volatile
     private var lastBackBlockMs = 0L
 
-    fun isEmergencyOrSystemApp(pkg: String, selfPkg: String): Boolean {
+    fun isEmergencyOrSystemApp(
+        pkg: String,
+        selfPkg: String,
+        launcherPackages: Set<String> = emptySet()
+    ): Boolean {
         if (pkg.isBlank() || pkg == selfPkg) return true
+        if (pkg in launcherPackages) return true
         val lower = pkg.lowercase(Locale.US)
-        if ("inputmethod" in lower || "keyboard" in lower || "launcher" in lower) return true
+        if ("inputmethod" in lower || "keyboard" in lower || "launcher" in lower ||
+            lower == "com.miui.home" || lower.endsWith(".home") || lower == "android"
+        ) {
+            return true
+        }
         return SAFE_EMERGENCY_PREFIXES.any { lower.startsWith(it) }
+    }
+
+    fun isPackageBlockedNow(
+        ctx: Context,
+        pkg: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (pkg.isBlank()) return false
+        val app = ctx.applicationContext
+        val launchers = LifeMonitorPreferences.getLauncherPackages(app)
+        if (isEmergencyOrSystemApp(pkg, app.packageName, launchers)) return false
+
+        val manualEntry = LifeMonitorPreferences.getManualBlockedApps(app, nowMs)[pkg]
+        if (manualEntry != null && manualEntry.isActive(nowMs)) return true
+
+        val focus = LifeMonitorPreferences.getActiveFocusState(app)
+        val strikeLevel = LifeMonitorPreferences.getStrikeLevel(app)
+        val excuseActive = LifeMonitorPreferences.getActiveExcuse(app, nowMs) != null
+        val distractions = LifeMonitorPreferences.getDistractionPackages(app)
+        val exemptPackages = LifeMonitorPreferences.getFocusExemptPackages(app)
+        val isDistractionPkg = pkg in distractions && pkg !in exemptPackages
+        if (isDistractionPkg && (focus.isActive || (strikeLevel >= 3 && !excuseActive))) {
+            return true
+        }
+        if (excuseActive) return false
+
+        return activeInterventionsById.values.any {
+            it.targetPackage == pkg && it.interventionType == "FULL_APP_RESTRICT"
+        }
     }
 
     fun refreshActiveInterventionsCache(interventions: List<BehavioralInterventionEntity>) {
@@ -146,7 +184,24 @@ object FocusAndDisciplineController {
         val app = ctx.applicationContext
         val state = LifeMonitorPreferences.getActiveFocusState(app)
         if (!state.isActive) {
-            return JSONObject().put("success", false).put("message", "No active Focus or Panic Focus session.")
+            val activeOverlayPkg = InstantBlockShieldOverlay.currentBlockedPackage()
+            if (activeOverlayPkg.isNotBlank() && !isPackageBlockedNow(app, activeOverlayPkg, nowMs)) {
+                InstantBlockShieldOverlay.dismiss()
+                FocusBlockerActivity.finishIfActiveFor(activeOverlayPkg)
+            }
+            val manual = LifeMonitorPreferences.getManualBlockedApps(app, nowMs)
+            val manualLabels = manual.values.map { it.appLabel }.distinct()
+            val msg = if (manualLabels.isNotEmpty()) {
+                "No active Focus session, but targeted app lock is still active for: ${manualLabels.joinToString(", ")}. Call unblock_app or unblock_apps(all=true) to unlock."
+            } else {
+                "No active Focus or Panic Focus session."
+            }
+            return JSONObject()
+                .put("success", false)
+                .put("activeManualLocks", JSONArray(manualLabels))
+                .put("overlayShowing", InstantBlockShieldOverlay.isShowing())
+                .put("overlayDismissed", !InstantBlockShieldOverlay.isShowing())
+                .put("message", msg)
         }
 
         if (!confirmedByUser && !isEmergencyOverride && state.mode == MODE_CLASS && state.awaitingEndConfirmation) {
@@ -205,6 +260,8 @@ object FocusAndDisciplineController {
             .put("mode", state.mode)
             .put("focusMinutes", elapsedMinutes)
             .put("emergencyOverride", isEmergencyOverride)
+            .put("overlayShowing", InstantBlockShieldOverlay.isShowing())
+            .put("overlayDismissed", !InstantBlockShieldOverlay.isShowing())
             .put("message", details)
     }
 
@@ -216,10 +273,11 @@ object FocusAndDisciplineController {
         nowMs: Long = System.currentTimeMillis()
     ): JSONObject {
         val app = ctx.applicationContext
+        val launchers = LifeMonitorPreferences.getLauncherPackages(app)
         val resolved = LinkedHashMap<String, String>()
         for (raw in rawTargets) {
             LifeMonitorPreferences.resolveTargetAppPackages(app, raw).forEach { (pkg, label) ->
-                if (!isEmergencyOrSystemApp(pkg, app.packageName)) {
+                if (!isEmergencyOrSystemApp(pkg, app.packageName, launchers)) {
                     resolved[pkg] = label
                 }
             }
@@ -247,6 +305,21 @@ object FocusAndDisciplineController {
         }
         LifeMonitorPreferences.addManualBlockedApps(app, entries, nowMs)
 
+        // If the blocked app is currently in the foreground, enforce immediately without waiting for next event
+        var enforcedForegroundNow = false
+        val svc = com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance
+        val topNow = svc?.inspectTopForegroundSnapshot()
+        if (svc != null && topNow != null && !topNow.isScreenLockedOrOff && topNow.topAppPackage in resolved.keys) {
+            enforcedForegroundNow = interceptPackageSynchronouslyIfBlocked(
+                ctx = svc,
+                pkg = topNow.topAppPackage,
+                onPerformHome = {
+                    svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+                },
+                nowMs = nowMs
+            )
+        }
+
         val names = resolved.values.distinct().joinToString(", ")
         val pkgsArr = JSONArray(resolved.keys.toList())
         LifeMonitorDatabase.getInstance(app).disciplineEventDao().insert(
@@ -265,6 +338,7 @@ object FocusAndDisciplineController {
             .put("blockedPackages", pkgsArr)
             .put("blockedApps", JSONArray(resolved.values.distinct()))
             .put("durationMinutes", cleanDur)
+            .put("enforcedForegroundNow", enforcedForegroundNow)
             .put(
                 "message",
                 "Blocked ONLY $names (${if (cleanDur > 0) "for ${cleanDur}m" else "until you ask to unblock"}). All other apps remain unlocked."
@@ -278,17 +352,41 @@ object FocusAndDisciplineController {
         nowMs: Long = System.currentTimeMillis()
     ): JSONObject {
         val app = ctx.applicationContext
+        val normalizedTargets = rawTargets.map { it.trim() }.filter { it.isNotEmpty() }
+        val isWildcardAll = normalizedTargets.any {
+            it.equals("all", true) || it.equals("everything", true) || it.equals("all apps", true)
+        }
+        if (isWildcardAll) {
+            return unblockAllBlockedApps(app, reason, nowMs)
+        }
+
+        val currentManual = LifeMonitorPreferences.getManualBlockedApps(app, nowMs)
+        val activeOverlayPkg = InstantBlockShieldOverlay.currentBlockedPackage()
+        val lastCtx = LifeMonitorPreferences.getLastBlockContext(app)
+
         val resolved = LinkedHashMap<String, String>()
-        for (raw in rawTargets) {
+        val isGenericOverlayPhrase = normalizedTargets.isEmpty() || normalizedTargets.all { t ->
+            val l = t.lowercase(Locale.US)
+            l in setOf("overlay", "blocking overlay", "block screen", "shield", "blocker", "this app", "current")
+        }
+        if (isGenericOverlayPhrase) {
+            val inferredPkg = activeOverlayPkg.ifBlank {
+                if (currentManual.size == 1) currentManual.keys.first()
+                else lastCtx?.packageName.orEmpty()
+            }
+            if (inferredPkg.isNotBlank()) {
+                val inferredLabel = currentManual[inferredPkg]?.appLabel
+                    ?: lastCtx?.takeIf { it.packageName == inferredPkg }?.appLabel?.ifBlank { null }
+                    ?: resolveAppLabel(app, inferredPkg)
+                resolved[inferredPkg] = inferredLabel
+            }
+        }
+
+        for (raw in normalizedTargets) {
             LifeMonitorPreferences.resolveTargetAppPackages(app, raw).forEach { (pkg, label) ->
                 resolved[pkg] = label
             }
-        }
-        // Also allow partial case-insensitive label match against active manual blocks
-        val currentManual = LifeMonitorPreferences.getManualBlockedApps(app, nowMs)
-        for (raw in rawTargets) {
-            val q = raw.trim().lowercase(Locale.US)
-            if (q.isBlank()) continue
+            val q = raw.lowercase(Locale.US)
             currentManual.values.forEach { entry ->
                 if (entry.packageName.equals(q, true) ||
                     entry.appLabel.lowercase(Locale.US).contains(q)
@@ -296,11 +394,27 @@ object FocusAndDisciplineController {
                     resolved[entry.packageName] = entry.appLabel
                 }
             }
+            activeInterventionsById.values.forEach { rule ->
+                if (rule.targetPackage.equals(q, true) ||
+                    rule.targetLabel.lowercase(Locale.US).contains(q)
+                ) {
+                    resolved[rule.targetPackage] = rule.targetLabel
+                }
+            }
+            if (lastCtx != null && lastCtx.packageName.isNotBlank() &&
+                (lastCtx.packageName.equals(q, true) || lastCtx.appLabel.lowercase(Locale.US).contains(q))
+            ) {
+                resolved.putIfAbsent(lastCtx.packageName, lastCtx.appLabel.ifBlank { resolveAppLabel(app, lastCtx.packageName) })
+            }
         }
         if (resolved.isEmpty()) {
+            InstantBlockShieldOverlay.dismiss()
+            FocusBlockerActivity.finishIfActiveFor()
             return JSONObject()
                 .put("success", false)
-                .put("message", "Could not find any blocked app matching '${rawTargets.joinToString()}'.")
+                .put("overlayShowing", InstantBlockShieldOverlay.isShowing())
+                .put("overlayDismissed", !InstantBlockShieldOverlay.isShowing())
+                .put("message", "Could not find any blocked app matching '${normalizedTargets.joinToString()}'.")
         }
 
         val targetPkgs = resolved.keys.toList()
@@ -321,6 +435,10 @@ object FocusAndDisciplineController {
         }
         refreshActiveInterventionsCache(dao.getActive())
 
+        val currentShield = InstantBlockShieldOverlay.currentBlockedPackage()
+        if (currentShield.isBlank() || currentShield in targetPkgs || !isPackageBlockedNow(app, currentShield, nowMs)) {
+            InstantBlockShieldOverlay.dismiss()
+        }
         targetPkgs.forEach { pkg ->
             InstantBlockShieldOverlay.dismiss(pkg)
             FocusBlockerActivity.finishIfActiveFor(pkg)
@@ -342,11 +460,61 @@ object FocusAndDisciplineController {
             .put("success", true)
             .put("unblockedPackages", JSONArray(targetPkgs))
             .put("unblockedApps", JSONArray(resolved.values.distinct()))
+            .put("overlayShowing", InstantBlockShieldOverlay.isShowing())
+            .put("overlayDismissed", !InstantBlockShieldOverlay.isShowing())
             .put("message", "Unblocked $names.")
     }
 
+    suspend fun unblockAllBlockedApps(
+        ctx: Context,
+        reason: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ): JSONObject {
+        val app = ctx.applicationContext
+        val manual = LifeMonitorPreferences.getManualBlockedApps(app, nowMs)
+        val manualPkgs = manual.keys.toList()
+        val manualLabels = manual.values.map { it.appLabel }.distinct()
+        LifeMonitorPreferences.clearAllManualBlockedApps(app)
+
+        val focus = LifeMonitorPreferences.getActiveFocusState(app)
+        if (focus.isActive || LifeMonitorPreferences.getStrikeLevel(app) >= 3) {
+            val allDistractions = LifeMonitorPreferences.getDistractionPackages(app)
+            LifeMonitorPreferences.addFocusExemptPackages(app, allDistractions + manualPkgs)
+        }
+
+        val dao = LifeMonitorDatabase.getInstance(app).behavioralInterventionDao()
+        var relaxedCount = 0
+        dao.getActive().filter { it.interventionType == "FULL_APP_RESTRICT" }.forEach { rule ->
+            dao.upsert(rule.copy(status = "RELAXED", lastEvaluatedMs = nowMs))
+            relaxedCount++
+        }
+        refreshActiveInterventionsCache(dao.getActive())
+
+        InstantBlockShieldOverlay.dismiss()
+        FocusBlockerActivity.finishIfActiveFor()
+
+        LifeMonitorDatabase.getInstance(app).disciplineEventDao().insert(
+            DisciplineEventEntity(
+                timestampMs = nowMs,
+                dateKey = LifeMonitorPreferences.dateKey(nowMs),
+                eventType = "APP_LOCK_CLEAR_ALL",
+                title = "Cleared All App Locks",
+                details = "cleared=${manualPkgs.joinToString()}, relaxedInterventions=$relaxedCount",
+                reason = reason.ifBlank { "Owner requested full unblock" }
+            )
+        )
+
+        return JSONObject()
+            .put("success", true)
+            .put("unblockedPackages", JSONArray(manualPkgs))
+            .put("unblockedApps", JSONArray(manualLabels))
+            .put("overlayShowing", InstantBlockShieldOverlay.isShowing())
+            .put("overlayDismissed", !InstantBlockShieldOverlay.isShowing())
+            .put("message", "Cleared all app locks and removed blocking overlay.")
+    }
+
     fun shouldSuppressNotification(ctx: Context, packageName: String): Boolean {
-        if (isEmergencyOrSystemApp(packageName, ctx.packageName)) return false
+        if (isEmergencyOrSystemApp(packageName, ctx.packageName, LifeMonitorPreferences.getLauncherPackages(ctx))) return false
         val manual = LifeMonitorPreferences.getManualBlockedApps(ctx)
         if (packageName in manual) return true
         val state = LifeMonitorPreferences.getActiveFocusState(ctx)
@@ -398,7 +566,9 @@ object FocusAndDisciplineController {
         nowMs: Long = System.currentTimeMillis()
     ): LiveScreenDecision {
         val app = ctx.applicationContext
-        if (isEmergencyOrSystemApp(pkg, app.packageName)) return LiveScreenDecision.ALLOW
+        if (isEmergencyOrSystemApp(pkg, app.packageName, LifeMonitorPreferences.getLauncherPackages(app))) {
+            return LiveScreenDecision.ALLOW
+        }
         ensureCacheLoadedAsync(app)
 
         // 0. Per-app targeted manual block (independent of global Panic Focus & always enforced until unlocked/expired)

@@ -451,11 +451,12 @@ class MemoryManager(
         }
 
         scope.launch(Dispatchers.IO) {
-            try {
+            val adaptation = try {
                 com.jarvis.assistant.data.preferences.CommanderProfile.applyCommanderInstruction(
                     com.jarvis.assistant.JarvisApp.instance.applicationContext, clean
                 )
             } catch (_: Exception) {
+                null
             }
             val lower = clean.lowercase(Locale.ROOT)
 
@@ -475,10 +476,23 @@ class MemoryManager(
             }
 
             // 2. USER NAME & IDENTITY
-            val nameMatch = Regex("(?i).*\\b(?:my\\s+name\\s+is|call\\s+me|i\\s+am\\s+called|mera\\s+naam\\s+hai|mera\\s+naam)\\s+([a-zA-Z]+)(?:[.,!]|\\s+\$|\\s+hai)?").find(clean)
+            val isNegativeName = Regex("(?i)\\b(?:don't|do\\s+not|never|not|ar)\\s+(?:call\\s+me|bolo|dako|dakba|dakhba)\\b")
+                .containsMatchIn(clean)
+            if (adaptation?.changedField == "title" && adaptation.newValue != "flexible") {
+                repository.deleteMemoriesByKeyword("User's preferred name is")
+                repository.saveMemory(
+                    rawText = "User's preferred addressing title is ${adaptation.newValue}",
+                    category = MemoryEntity.CATEGORY_PERSONAL,
+                    key = "user_name",
+                    value = adaptation.newValue
+                )
+            }
+            val nameMatch = if (!isNegativeName) {
+                Regex("(?i).*\\b(?:my\\s+name\\s+is|call\\s+me|i\\s+am\\s+called|mera\\s+naam\\s+hai|mera\\s+naam)\\s+([a-zA-Z]+)(?:[.,!]|\\s+\$|\\s+hai)?").find(clean)
+            } else null
             if (nameMatch != null) {
                 val name = nameMatch.groupValues[1].trim().replaceFirstChar { it.uppercase() }
-                if (name.length > 1 && !listOf("arkitak", "architect", "sir", "boss", "you", "who", "not").contains(name.lowercase(Locale.ROOT))) {
+                if (name.length > 1 && !listOf("arkitak", "architect", "sir", "boss", "you", "who", "not", "just", "only").contains(name.lowercase(Locale.ROOT))) {
                     preferences.userName = name
                     repository.saveMemory(
                         rawText = "User's preferred name is $name",
@@ -633,7 +647,7 @@ class MemoryManager(
         val sb = StringBuilder("\n${com.jarvis.assistant.security.DeveloperInfo.ownerIdentityPromptSection(includeSensitiveDob = true)}\n\n[USER PERSONAL PROFILE & MEMORY CORE - PERMANENT STORAGE]:\n")
         val explicitTitle = explicitOwnerLabelOrNull()
         if (explicitTitle != null) {
-            sb.append("- Owner's Requested Title: $explicitTitle\n")
+            sb.append("- Owner's Requested Title (STRICT LOCK): $explicitTitle — ALWAYS address the owner ONLY as \"$explicitTitle\" (or omit titles), NEVER as 'Sami' or 'Shanto'.\n")
         } else {
             sb.append("- Addressing Style: Flexible, context-aware companion (vary naturally among \"My King\", \"Sir\", \"Boss\", \"Shanto\", \"Sami\", or direct natural speech — never repeat a single fixed label like \"Commander\"; use warm \"তুমি / Tumi\" in Bengali).\n")
         }

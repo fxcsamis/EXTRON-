@@ -60,6 +60,7 @@ object LifeMonitorPreferences {
         "com.instagram.android",
         "com.zhiliaoapp.musically",
         "com.ss.android.ugc.trill",
+        "com.zhiliaoapp.musically.go",
         "com.facebook.katana",
         "com.facebook.lite",
         "com.google.android.youtube",
@@ -382,13 +383,17 @@ object LifeMonitorPreferences {
         }
 
         val knownAliases: List<Pair<List<String>, List<Pair<String, String>>>> = listOf(
+            listOf("youtube music", "yt music") to listOf(
+                "com.google.android.apps.youtube.music" to "YouTube Music"
+            ),
             listOf("youtube", "ইউটিউব", "yt") to listOf(
                 "com.google.android.youtube" to "YouTube",
                 "app.revanced.android.youtube" to "YouTube ReVanced"
             ),
-            listOf("tiktok", "tik tok", "টিকটক") to listOf(
+            listOf("tiktok", "tik tok", "টিকটক", "টেকটক", "টিক টক") to listOf(
                 "com.zhiliaoapp.musically" to "TikTok",
-                "com.ss.android.ugc.trill" to "TikTok"
+                "com.ss.android.ugc.trill" to "TikTok",
+                "com.zhiliaoapp.musically.go" to "TikTok Lite"
             ),
             listOf("instagram", "insta", "ig", "ইনস্টাগ্রাম") to listOf(
                 "com.instagram.android" to "Instagram"
@@ -458,6 +463,42 @@ object LifeMonitorPreferences {
         }
 
         return results.entries.map { it.key to it.value }
+    }
+
+    @Volatile
+    private var cachedLauncherPackages: Set<String>? = null
+
+    fun getLauncherPackages(ctx: Context): Set<String> {
+        cachedLauncherPackages?.let { return it }
+        val resolved = linkedSetOf(
+            "com.miui.home",
+            "com.mi.android.globallauncher",
+            "com.sec.android.app.launcher",
+            "com.google.android.apps.nexuslauncher",
+            "com.android.launcher",
+            "com.android.launcher3",
+            "com.oppo.launcher",
+            "com.oneplus.launcher",
+            "com.bbk.launcher2",
+            "com.huawei.android.launcher",
+            "com.hihonor.android.launcher",
+            "com.motorola.launcher3",
+            "com.transsion.XOSLauncher",
+            "com.transsion.hilauncher"
+        )
+        runCatching {
+            val homeIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+                addCategory(android.content.Intent.CATEGORY_HOME)
+            }
+            @Suppress("DEPRECATION")
+            val infos = ctx.packageManager.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            for (ri in infos) {
+                val pkg = ri.activityInfo?.packageName?.trim().orEmpty()
+                if (pkg.isNotEmpty()) resolved += pkg
+            }
+        }
+        cachedLauncherPackages = resolved
+        return resolved
     }
 
     fun getStrikeLevel(ctx: Context): Int = p(ctx).getInt(K_STRIKE_LEVEL, 0).coerceIn(0, 4)

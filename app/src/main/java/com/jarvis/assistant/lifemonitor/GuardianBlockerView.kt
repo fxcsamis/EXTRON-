@@ -15,6 +15,7 @@ import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -111,16 +112,18 @@ class GuardianBlockerView(
             intArrayOf(NAVY_TOP, NAVY_MID, NAVY_BOT)
         )
 
-        // Subtle curved cyan corner accent glow at top-left
+        // Smooth seamless radial cyan corner glow (no hard box edges)
         val topLeftAura = View(context).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.argb(95, 14, 165, 233), Color.TRANSPARENT)
-            )
+            background = GradientDrawable().apply {
+                gradientType = GradientDrawable.RADIAL_GRADIENT
+                setGradientCenter(0.06f, 0.04f)
+                gradientRadius = dp(280).toFloat()
+                colors = intArrayOf(Color.argb(85, 14, 165, 233), Color.TRANSPARENT)
+            }
             isClickable = false
             isFocusable = false
         }
-        addView(topLeftAura, LayoutParams(dp(220), dp(180), Gravity.TOP or Gravity.START))
+        addView(topLeftAura, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // Main vertical layout (Top bar -> Hero Stage -> Headline & Status -> Question Pills -> Answer Card -> Chat Bar)
         mainColumn = LinearLayout(context).apply {
@@ -804,6 +807,10 @@ class GuardianBlockerView(
         answerCard.visibility = View.GONE
     }
 
+    override fun onTouchEvent(event: MotionEvent?): Boolean {
+        return true
+    }
+
     private fun sendChatMessage() {
         val text = chatInput.text?.toString()?.trim().orEmpty()
         if (text.isBlank()) return
@@ -826,7 +833,9 @@ class GuardianBlockerView(
             var dismissIfUnblocked = false
             val replyText = withContext(Dispatchers.IO) {
                 val sysPrompt = FocusBlockerDetailsProvider.buildLlmSystemPrompt(snap, appCtx)
-                val mainKey = runCatching { AppPreferences(appCtx).apiKey.trim() }.getOrDefault("")
+                val sharedPrefs = (appCtx as? com.jarvis.assistant.JarvisApp)?.preferences
+                val mainKey = sharedPrefs?.apiKey?.trim()?.takeIf { it.isNotBlank() }
+                    ?: runCatching { AppPreferences(appCtx).apiKey.trim() }.getOrDefault("")
                 when {
                     mainKey.isNotBlank() -> {
                         val res = GeminiText.chatWithTools(
@@ -847,25 +856,30 @@ class GuardianBlockerView(
                                 ownerVerified = true
                             )
                         }
-                        if (res.toolCalls.any { it.name in setOf("focus_discipline_mode", "unlock_app", "life_activity_monitor") }) {
+                        val unblockToolsRan = res.toolCalls.any {
+                            it.name in setOf("focus_discipline_mode", "unlock_app", "life_activity_monitor")
+                        }
+                        if (unblockToolsRan) {
                             val blockedPkg = snap.blockedPackage
-                            val excuseNow = LifeMonitorPreferences.getActiveExcuse(appCtx)
-                            val manualStillBlocked = blockedPkg.isNotBlank() &&
-                                LifeMonitorPreferences.getManualBlockedApps(appCtx).containsKey(blockedPkg)
-                            val focusNow = LifeMonitorPreferences.getActiveFocusState(appCtx)
-                            val exemptNow = blockedPkg.isNotBlank() &&
-                                blockedPkg in LifeMonitorPreferences.getFocusExemptPackages(appCtx)
-                            val activeFullGuard = blockedPkg.isNotBlank() && runCatching {
-                                LifeMonitorDatabase.getInstance(appCtx).behavioralInterventionDao()
-                                    .getForPackage(blockedPkg)
-                                    .any { it.status in setOf("ACTIVE", "ESCALATED") && it.interventionType == "FULL_APP_RESTRICT" }
-                            }.getOrDefault(false)
-                            if (excuseNow != null || (!manualStillBlocked && (!focusNow.isActive || exemptNow) && !activeFullGuard)) {
+                            val dismissedByTool = res.toolCalls.any {
+                                it.result.optBoolean("overlayDismissed", false) ||
+                                    (it.name == "focus_discipline_mode" &&
+                                        it.args.optString("action").lowercase(Locale.US) in setOf("dismiss_overlay", "hide_overlay", "remove_overlay", "unblock_app", "unblock_apps", "end_panic_focus", "stop_focus", "end_focus", "grant_excuse", "emergency_override") &&
+                                        it.result.optBoolean("success", false))
+                            }
+                            if (dismissedByTool ||
+                                (blockedPkg.isNotBlank() && !FocusAndDisciplineController.isPackageBlockedNow(appCtx, blockedPkg)) ||
+                                LifeMonitorPreferences.getActiveExcuse(appCtx) != null
+                            ) {
                                 dismissIfUnblocked = true
                             }
                         }
                         res.text?.trim()?.takeIf { it.isNotBlank() }
-                            ?: FocusBlockerDetailsProvider.buildOfflineFallbackReply(snap, text)
+                            ?: if (!res.error.isNullOrBlank()) {
+                                "${res.error}\n\nপ্রয়োজনে উপরে ডানদিকে 'Override' ট্যাপ করে বা Home-এ গিয়ে ভয়েস/চ্যাট দিয়ে আনব্লক করতে পারো।"
+                            } else {
+                                FocusBlockerDetailsProvider.buildOfflineFallbackReply(snap, text)
+                            }
                     }
                     ChatLlm.isConfigured(context) -> {
                         val res = ChatLlm.chat(context, sysPrompt, chatHistory.takeLast(8))
@@ -878,7 +892,7 @@ class GuardianBlockerView(
             chatHistory += ("model" to replyText)
             renderChatTranscript(pendingStatus = null)
             if (dismissIfUnblocked) {
-                InstantBlockShieldOverlay.dismiss(snap.blockedPackage.ifBlank { null })
+                InstantBlockShieldOverlay.dismiss()
                 onOverrideCompleted()
             }
         }

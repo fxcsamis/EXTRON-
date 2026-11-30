@@ -203,6 +203,9 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.foregroundSnapshotProvider = { _ ->
+            inspectTopForegroundSnapshot()
+        }
         Log.i(TAG, "JarvisAccessibilityService connected and active")
         ensureJarvisServiceActive()
         if (com.jarvis.assistant.panic.PanicController.isArmed(this) &&
@@ -211,6 +214,70 @@ class JarvisAccessibilityService : AccessibilityService() {
             collapseShadeIfPanicArmed()
             com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this)
         }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.dismiss()
+        com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.foregroundSnapshotProvider = null
+        if (instance === this) instance = null
+        return super.onUnbind(intent)
+    }
+
+    fun inspectTopForegroundSnapshot(): com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.ForegroundSnapshot {
+        val lockedOrOff = com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.isDeviceLockedOrScreenOff(this)
+        val launchers = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.getLauncherPackages(this)
+        val activeRootPkg = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+        val displayHeight = runCatching { resources.displayMetrics.heightPixels }.getOrDefault(1920)
+        val winList = runCatching { windows.orEmpty() }.getOrDefault(emptyList())
+
+        var topAppWin: AccessibilityWindowInfo? = null
+        var topAppLayer = Int.MIN_VALUE
+        var topSystemCoverLayer = Int.MIN_VALUE
+        var topSystemCoverPkg = ""
+
+        for (w in winList) {
+            val wType = w.type
+            if (wType == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                wType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+            ) {
+                continue
+            }
+            val wPkg = runCatching { w.root?.packageName?.toString().orEmpty() }.getOrDefault("")
+            val layer = w.layer
+            if (wType == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                if (wPkg.isNotBlank() && layer >= topAppLayer) {
+                    topAppLayer = layer
+                    topAppWin = w
+                }
+            } else if (wType == AccessibilityWindowInfo.TYPE_SYSTEM) {
+                val bounds = Rect()
+                runCatching { w.getBoundsInScreen(bounds) }
+                val isFullOrShade = bounds.height() > (displayHeight * 0.35f)
+                if (isFullOrShade && layer >= topSystemCoverLayer) {
+                    topSystemCoverLayer = layer
+                    topSystemCoverPkg = wPkg
+                }
+            }
+        }
+
+        val topAppPkg = runCatching { topAppWin?.root?.packageName?.toString().orEmpty() }
+            .getOrDefault("")
+            .ifBlank {
+                if (activeRootPkg.isNotBlank() && activeRootPkg != packageName) activeRootPkg else ""
+            }
+        val sysCovering = topSystemCoverLayer > topAppLayer && topSystemCoverPkg.isNotBlank()
+        val isHome = topAppPkg in launchers ||
+            activeRootPkg in launchers ||
+            topAppPkg.contains("launcher", ignoreCase = true) ||
+            topAppPkg == "com.miui.home"
+
+        return com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.ForegroundSnapshot(
+            topAppPackage = topAppPkg,
+            activeRootPackage = activeRootPkg,
+            isScreenLockedOrOff = lockedOrOff,
+            isHomeOrLauncher = isHome,
+            isSystemUiOrRecents = sysCovering
+        )
     }
 
     private fun ensureJarvisServiceActive() {
@@ -289,50 +356,64 @@ class JarvisAccessibilityService : AccessibilityService() {
             eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
 
         if (isShieldTriggerEvent) {
-            val activeRootPkg = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
-            val activeWinPkg = runCatching {
-                if (pkg.isNotBlank() && pkg != packageName && !pkg.contains("systemui", ignoreCase = true) &&
-                    !pkg.contains("inputmethod", ignoreCase = true) && !pkg.contains("keyboard", ignoreCase = true)
-                ) {
-                    pkg
-                } else {
-                    windows?.lastOrNull { w ->
-                        w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
-                            w.root?.packageName?.toString()?.let { p -> p.isNotBlank() && p != packageName } == true
-                    }?.root?.packageName?.toString().orEmpty().ifBlank { activeRootPkg }
-                }
-            }.getOrDefault(pkg)
-
-            val candidatePkg = activeWinPkg.ifBlank { pkg }
+            val snap = inspectTopForegroundSnapshot()
             val isContentOrScrollTrigger = eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
                 eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
-            com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.clearReturningHomeSuppressIfLeft(activeRootPkg.ifBlank { candidatePkg })
-            var shieldedNow = false
-            if (candidatePkg.isNotBlank() &&
-                !com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.shouldIgnoreTransientEvent(candidatePkg, isContentOrScrollTrigger)
-            ) {
-                shieldedNow = com.jarvis.assistant.lifemonitor.FocusAndDisciplineController
-                    .interceptPackageSynchronouslyIfBlocked(
-                        ctx = this,
-                        pkg = candidatePkg,
-                        onPerformHome = { performGlobalAction(GLOBAL_ACTION_HOME) }
+
+            if (snap.isScreenLockedOrOff || snap.isHomeOrLauncher || snap.isSystemUiOrRecents) {
+                if (com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.isShowing()) {
+                    com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.dismiss()
+                }
+                if (snap.topAppPackage.isNotBlank()) {
+                    com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.clearReturningHomeSuppressIfLeft(snap.topAppPackage)
+                }
+            } else {
+                val activeRootPkg = snap.activeRootPackage
+                val topAppPkg = snap.topAppPackage
+                val eventIsSystemUiOrIme = pkg.contains("systemui", ignoreCase = true) ||
+                    pkg.contains("inputmethod", ignoreCase = true) ||
+                    pkg.contains("keyboard", ignoreCase = true)
+
+                val candidatePkg = when {
+                    !isContentOrScrollTrigger && !eventIsSystemUiOrIme && pkg.isNotBlank() -> pkg
+                    topAppPkg.isNotBlank() -> topAppPkg
+                    else -> activeRootPkg
+                }
+
+                if (candidatePkg.isNotBlank()) {
+                    com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.clearReturningHomeSuppressIfLeft(
+                        topAppPkg.ifBlank { candidatePkg }
                     )
-            }
-            if (!shieldedNow && (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED || eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)) {
+                }
+
+                // Background video/animation ticks from an app that is NO LONGER the topmost app must never raise the shield
+                val contentFromBackgroundWindow = isContentOrScrollTrigger &&
+                    topAppPkg.isNotBlank() &&
+                    pkg.isNotBlank() &&
+                    pkg != topAppPkg &&
+                    pkg != packageName
+
+                var shieldedNow = false
+                if (!contentFromBackgroundWindow &&
+                    candidatePkg.isNotBlank() &&
+                    !com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.shouldIgnoreTransientEvent(candidatePkg, isContentOrScrollTrigger)
+                ) {
+                    shieldedNow = com.jarvis.assistant.lifemonitor.FocusAndDisciplineController
+                        .interceptPackageSynchronouslyIfBlocked(
+                            ctx = this,
+                            pkg = candidatePkg,
+                            onPerformHome = { performGlobalAction(GLOBAL_ACTION_HOME) }
+                        )
+                }
+
                 val activeShieldPkg = com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.currentBlockedPackage()
-                if (activeShieldPkg.isNotBlank()) {
-                    val blockedAppStillInWindows = runCatching {
-                        val wins = windows
-                        if (wins.isNullOrEmpty()) true
-                        else wins.any { w ->
-                            w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
-                                w.root?.packageName?.toString() == activeShieldPkg
-                        }
-                    }.getOrDefault(true)
-                    if (!blockedAppStillInWindows && (activeRootPkg.contains("launcher", ignoreCase = true) ||
-                            (candidatePkg.isNotBlank() && candidatePkg != packageName))
-                    ) {
-                        com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.dismiss(activeShieldPkg)
+                if (activeShieldPkg.isNotBlank() && !shieldedNow) {
+                    val leftBlockedApp = com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay
+                        .shouldDismissForForegroundSnapshot(this, activeShieldPkg, snap) ||
+                        !com.jarvis.assistant.lifemonitor.FocusAndDisciplineController.isPackageBlockedNow(this, activeShieldPkg) ||
+                        (!eventIsSystemUiOrIme && !isContentOrScrollTrigger && candidatePkg.isNotBlank() && candidatePkg != activeShieldPkg)
+                    if (leftBlockedApp) {
+                        com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.dismiss()
                     }
                 }
             }
@@ -364,27 +445,36 @@ class JarvisAccessibilityService : AccessibilityService() {
             if (shouldInspect) {
                 lastSubActivityInspectElapsedMs = nowElapsed
                 try {
-                    val snapshot = com.jarvis.assistant.lifemonitor.InAppActivityClassifier.extractSignals(
-                        root = rootInActiveWindow,
-                        packageName = pkg,
-                        className = cls
-                    )
-                    val subActivity = com.jarvis.assistant.lifemonitor.InAppActivityClassifier.classify(snapshot)
-                    val nowWall = System.currentTimeMillis()
-                    com.jarvis.assistant.lifemonitor.SubActivityTracker.onScreenObserved(
-                        this,
-                        pkg,
-                        subActivity,
-                        nowWall
-                    )
-                    com.jarvis.assistant.lifemonitor.FocusAndDisciplineController.evaluateLiveScreen(
-                        ctx = this,
-                        pkg = pkg,
-                        subActivity = subActivity,
-                        backPerformer = { performGlobalAction(GLOBAL_ACTION_BACK) },
-                        onPerformHome = { performGlobalAction(GLOBAL_ACTION_HOME) },
-                        nowMs = nowWall
-                    )
+                    val snap = inspectTopForegroundSnapshot()
+                    val isBlockedByLockOrBackground = snap.isScreenLockedOrOff ||
+                        snap.isHomeOrLauncher ||
+                        snap.isSystemUiOrRecents ||
+                        (isContentOrScroll && snap.topAppPackage.isNotBlank() && pkg != snap.topAppPackage)
+                    if (!isBlockedByLockOrBackground &&
+                        !com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.shouldIgnoreTransientEvent(pkg, isContentOrScroll)
+                    ) {
+                        val snapshot = com.jarvis.assistant.lifemonitor.InAppActivityClassifier.extractSignals(
+                            root = rootInActiveWindow,
+                            packageName = pkg,
+                            className = cls
+                        )
+                        val subActivity = com.jarvis.assistant.lifemonitor.InAppActivityClassifier.classify(snapshot)
+                        val nowWall = System.currentTimeMillis()
+                        com.jarvis.assistant.lifemonitor.SubActivityTracker.onScreenObserved(
+                            this,
+                            pkg,
+                            subActivity,
+                            nowWall
+                        )
+                        com.jarvis.assistant.lifemonitor.FocusAndDisciplineController.evaluateLiveScreen(
+                            ctx = this,
+                            pkg = pkg,
+                            subActivity = subActivity,
+                            backPerformer = { performGlobalAction(GLOBAL_ACTION_BACK) },
+                            onPerformHome = { performGlobalAction(GLOBAL_ACTION_HOME) },
+                            nowMs = nowWall
+                        )
+                    }
                 } catch (_: Throwable) {}
             }
         }
@@ -535,6 +625,8 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         shadeRetryJob?.let { handler.removeCallbacks(it) }
         shadeRetryJob = null
+        com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.dismiss()
+        com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.foregroundSnapshotProvider = null
         if (instance === this) instance = null
         super.onDestroy()
     }

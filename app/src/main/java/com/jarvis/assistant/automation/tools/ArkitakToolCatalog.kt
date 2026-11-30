@@ -200,7 +200,7 @@ object ArkitakToolCatalog {
             n in setOf("file_manager", "send_file_to_telegram") -> "storage_files"
             n in setOf("life_activity_monitor", "routine_scheduler", "english_tutor", "focus_discipline_mode") || n in CronJobTools.TOOL_NAMES -> "daily_life_automation"
             n in com.jarvis.assistant.gaming.GamingTools.TOOL_NAMES || n.startsWith("gaming_") -> "gaming_performance"
-            n in setOf("tool_registry", "plan_autonomous_task", "plan_and_execute", "execute_tool_batch", "autonomous_intelligence", "run_feature_check", "read_error_log") -> "autonomous_core"
+            n in setOf("tool_registry", "plan_autonomous_task", "plan_and_execute", "execute_tool_batch", "autonomous_intelligence", "run_feature_check", "read_error_log", "companion_preferences") -> "autonomous_core"
             n == "analyze_image" || d.contains("camera") || n.startsWith("camera_") -> "hardware_camera"
             else -> "system_control"
         }

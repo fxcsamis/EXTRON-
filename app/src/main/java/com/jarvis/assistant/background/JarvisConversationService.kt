@@ -742,6 +742,10 @@ class JarvisConversationService : Service() {
     private var isCurrentTurnTypedByOwner = false
     @Volatile
     private var lastOwnerVerifiedTimestamp = 0L
+    @Volatile
+    private var activeLiveSessionTitle: String = ""
+    @Volatile
+    private var activeLiveSessionExplicitTitle: Boolean = false
 
     private val serviceDispatcherHooks = object : com.jarvis.assistant.automation.tools.ArkitakToolDispatcher.ServiceHooks {
         override fun flushAudioPlayback() { audioPlayer?.flush() }
@@ -1636,6 +1640,8 @@ class JarvisConversationService : Service() {
 
         serviceScope.launch(Dispatchers.IO) {
             val systemPrompt = generateCurrentSystemPrompt()
+            activeLiveSessionExplicitTitle = com.jarvis.assistant.data.preferences.CommanderProfile.isExplicitTitle(applicationContext)
+            activeLiveSessionTitle = com.jarvis.assistant.data.preferences.CommanderProfile.effectiveTitle(applicationContext, preferences.userName)
 
             withContext(Dispatchers.Main) {
                 if (!_isSessionOn.value) return@withContext
@@ -1678,8 +1684,11 @@ class JarvisConversationService : Service() {
                                     val alertText = pendingAlertText
                                     pendingAlertText = null
                                     if (alertText != null || !hasSpeechInCurrentUtterance) {
+                                        val explicitNow = com.jarvis.assistant.data.preferences.CommanderProfile.isExplicitTitle(applicationContext)
+                                        val ownerTitle = com.jarvis.assistant.data.preferences.CommanderProfile.effectiveTitle(applicationContext, preferences.userName)
+                                        val titleRule = if (explicitNow) " Address them strictly as '$ownerTitle' (NEVER 'Sami' or any other name)." else ""
                                         liveWebSocket?.sendClientContent(
-                                            if (alertText != null) alertText else if (welcomeBack) "ARKITAK was just reopened. Greet the user once with a short \"ARKITAK, welcome back\" and then wait for their request."
+                                            if (alertText != null) alertText else if (welcomeBack) "ARKITAK was just reopened. Greet the user once with a short \"ARKITAK, welcome back\"$titleRule and then wait for their request."
                                             else "Hey ARKITAK"
                                         )
                                     }
@@ -4444,6 +4453,12 @@ class JarvisConversationService : Service() {
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
 
+                    "companion_preferences" -> {
+                        val r = com.jarvis.assistant.data.preferences.CommanderProfile.handleToolCommand(applicationContext, args)
+                        refreshCachedSystemPromptAsync()
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
                     "plan_autonomous_task" -> {
                         val r = com.jarvis.assistant.automation.agent.AutonomousToolPlanner.handleToolCommand(applicationContext, args)
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
@@ -5278,36 +5293,47 @@ class JarvisConversationService : Service() {
         priorityController.markContextProcessing()
         setConversationState(ConversationState.THINKING)
 
+        val isExplicitNow = com.jarvis.assistant.data.preferences.CommanderProfile.isExplicitTitle(applicationContext)
+        val currentTitle = com.jarvis.assistant.data.preferences.CommanderProfile.effectiveTitle(applicationContext, preferences.userName)
+        val needsLiveTitleReminder = isExplicitNow &&
+            (!activeLiveSessionExplicitTitle || !activeLiveSessionTitle.equals(currentTitle, ignoreCase = true)) &&
+            !payload.contains("STRICT ADDRESSING LOCK")
+        val effectivePayload = if (needsLiveTitleReminder) {
+            "$payload\n\n[ACTIVE ADDRESSING LOCK]: Strictly address the owner ONLY as '$currentTitle' — NEVER call them 'Sami' or any other name."
+        } else {
+            payload
+        }
+
         if (!_isSessionOn.value) {
-            enqueuePendingTextEntry(PendingTextEntry(clean, payload, seq, turnId))
+            enqueuePendingTextEntry(PendingTextEntry(clean, effectivePayload, seq, turnId))
             if (PermissionHelper.hasAllRequiredPermissions(this)) {
                 beginActiveConversation()
-                scheduleTypedRestFallback(applicationContext, apiKey, clean, payload, seq, turnId = turnId, delayMs = 4_500L)
+                scheduleTypedRestFallback(applicationContext, apiKey, clean, effectivePayload, seq, turnId = turnId, delayMs = 4_500L)
             } else {
-                scheduleTypedRestFallback(applicationContext, apiKey, clean, payload, seq, turnId = turnId, delayMs = 0L)
+                scheduleTypedRestFallback(applicationContext, apiKey, clean, effectivePayload, seq, turnId = turnId, delayMs = 0L)
             }
             return
         }
 
         val ws = liveWebSocket
         if (ws != null && ws.isSessionReady()) {
-            val sent = ws.enqueueOrSendClientContent(payload)
+            val sent = ws.enqueueOrSendClientContent(effectivePayload)
             scheduleTypedRestFallback(
                 applicationContext,
                 apiKey,
                 clean,
-                payload,
+                effectivePayload,
                 seq,
                 turnId = turnId,
                 delayMs = if (sent) 9_000L else 1_500L
             )
         } else {
             if (ws != null) {
-                ws.enqueueOrSendClientContent(payload)
+                ws.enqueueOrSendClientContent(effectivePayload)
             } else {
-                enqueuePendingTextEntry(PendingTextEntry(clean, payload, seq, turnId))
+                enqueuePendingTextEntry(PendingTextEntry(clean, effectivePayload, seq, turnId))
             }
-            scheduleTypedRestFallback(applicationContext, apiKey, clean, payload, seq, turnId = turnId, delayMs = 4_500L)
+            scheduleTypedRestFallback(applicationContext, apiKey, clean, effectivePayload, seq, turnId = turnId, delayMs = 4_500L)
         }
     }
 

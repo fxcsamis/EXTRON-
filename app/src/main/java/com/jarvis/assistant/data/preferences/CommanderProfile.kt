@@ -2,6 +2,7 @@ package com.jarvis.assistant.data.preferences
 
 import android.content.Context
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
 /**
@@ -438,21 +439,41 @@ object CommanderProfile {
             )
         }
 
-        // 1. Explicit single form of address ("call me ...", "address me as ...")
-        val titleMatch = Regex(
-            "(?i)\\b(?:call me|address me as|mujhe\\s+bolo|amake\\s+bolo|amake\\s+dako)\\s+(?:as\\s+)?([\\p{L}0-9][\\p{L}0-9 ._-]{1,28})(?:[.!,]|$)"
+        // 1. Explicit single form of address (English, Hinglish, Bengali, and Banglish word orders)
+        val extractedTitle = extractExplicitTitleCandidate(text)
+        if (extractedTitle != null) {
+            setPreferredTitle(ctx, extractedTitle, explicit = true)
+            val currentSnap = snapshot(ctx)
+            val cleanedDirs = currentSnap.customDirectives.filterNot {
+                it.contains("address the owner as", ignoreCase = true)
+            }
+            if (cleanedDirs.size != currentSnap.customDirectives.size) {
+                prefs(ctx).edit().putString(KEY_DIRECTIVES, JSONArray(cleanedDirs).toString()).apply()
+            }
+            return AdaptationResult(
+                changedField = "title",
+                newValue = extractedTitle,
+                calibrationNote = strictTitleCalibrationNote(extractedTitle)
+            )
+        }
+
+        // Reject-specific-name instruction ("Sami bolo na", "don't call me Sami") without replacement title
+        val rejectNameMatch = Regex(
+            "(?i)\\b(?:don't|do not|never|ar)\\s+(?:call me|bolo|bolba|dako|dakba|dakio)\\s+([\\p{L}\\p{M}0-9]{2,24})\\b|(?:^|[\\s,])([\\p{L}\\p{M}0-9]{2,24})\\s+(?:bole|bola|বলে)?\\s*(?:bolo na|bolba na|bolio na|dakba na|dakhba na|dakio na|dakis na|বলো না|ডাকো না|ডাকবা না)(?:[.!,?।\\s]|$)"
         ).find(text)
-        if (titleMatch != null) {
-            val chosen = titleMatch.groupValues[1].trim()
-                .removeSuffix(" please")
-                .removeSuffix(" only")
-                .trim()
-            if (chosen.isNotBlank() && chosen.lowercase(Locale.ROOT) !in setOf("back", "later", "now", "on", "offline", "tumi", "apni", "naturally")) {
-                setPreferredTitle(ctx, chosen, explicit = true)
+        if (rejectNameMatch != null) {
+            val banned = (rejectNameMatch.groupValues[1].ifBlank { rejectNameMatch.groupValues[2] }).trim()
+            if (banned.isNotBlank() && banned.lowercase(Locale.ROOT) !in setOf("me", "tumi", "apni", "na", "the")) {
+                val cur = snapshot(ctx)
+                if (cur.titleExplicitlyChosen && cur.preferredTitle.equals(banned, ignoreCase = true)) {
+                    clearExplicitTitle(ctx)
+                }
+                val rule = "NEVER address the owner as '$banned' in any greeting or reply."
+                addCustomDirective(ctx, rule)
                 return AdaptationResult(
-                    changedField = "title",
-                    newValue = chosen,
-                    calibrationNote = "[COMPANION STYLE UPDATE]: Prioritize addressing the owner naturally as '$chosen' when using a title, without forcing it into every sentence."
+                    changedField = "directive",
+                    newValue = rule,
+                    calibrationNote = "[COMPANION STYLE UPDATE]: $rule"
                 )
             }
         }
@@ -535,7 +556,10 @@ object CommanderProfile {
         }
         val sb = StringBuilder("\n[COMMANDER ALIGNMENT & PERSONALITY ENGINE]:\n")
         if (explicitTitle) {
-            sb.append("- Preferred Address: The owner explicitly requested \"$title\". Use it naturally when fitting, without repeating it robotically in every sentence.\n")
+            val forbiddenSamples = listOf("Sami", "Shanto", "Boss", "Sir", "Commander", "My King")
+                .filterNot { it.equals(title, ignoreCase = true) }
+                .joinToString(", ") { "\"$it\"" }
+            sb.append("- STRICT ADDRESSING LOCK (MANDATORY): The owner explicitly chose to be called ONLY \"$title\". ONLY use \"$title\" when addressing or greeting the owner (or speak directly without any title). NEVER address them as $forbiddenSamples even though alternate aliases exist in [CREATOR IDENTITY].\n")
         } else {
             sb.append("- Context-Aware Natural Addressing (IMPORTANT): NEVER stick to a single fixed title (do NOT repeat \"Commander\" or any one name like a template). Sense the conversational moment and adapt naturally — use affectionate/playful respect (e.g., \"My King\", \"King\"), sharp partnership (e.g., \"Boss\", \"Sir\"), personal warmth (\"Shanto\", \"Sami\"), other naturally fitting words, or simply NO title at all. Variety and emotional authenticity make dialogue feel truly human.\n")
         }
@@ -560,6 +584,156 @@ object CommanderProfile {
             snap.activeTopicSummary.lines().forEach { sb.append("  ").append(it).append('\n') }
         }
         return sb.toString()
+    }
+
+    /** Handles `companion_preferences` tool invocations from Gemini Live / REST chat / Voice. */
+    fun handleToolCommand(ctx: Context, args: JSONObject): JSONObject {
+        val action = args.optString("action", "get").trim().lowercase(Locale.ROOT)
+        return when (action) {
+            "set_title" -> {
+                val raw = args.optString("preferred_title", args.optString("title", "")).trim()
+                val normalized = cleanExtractedTitle(raw) ?: raw.take(36).trim()
+                if (normalized.isBlank()) {
+                    JSONObject().put("success", false).put("message", "Provide non-empty preferred_title.")
+                } else {
+                    setPreferredTitle(ctx, normalized, explicit = true)
+                    JSONObject().apply {
+                        put("success", true)
+                        put("preferredTitle", normalized)
+                        put("explicitTitle", true)
+                        put("message", strictTitleCalibrationNote(normalized))
+                    }
+                }
+            }
+            "clear_title" -> {
+                clearExplicitTitle(ctx)
+                JSONObject().apply {
+                    put("success", true)
+                    put("explicitTitle", false)
+                    put("message", "Cleared fixed title lock; flexible addressing restored.")
+                }
+            }
+            "set_pronoun" -> {
+                val p = args.optString("pronoun_mode", PRONOUN_TUMI).trim()
+                setBengaliPronounMode(ctx, p)
+                JSONObject().apply {
+                    put("success", true)
+                    put("bengaliPronounMode", bengaliPronounMode(ctx))
+                    put("message", "Bengali pronoun register updated to ${bengaliPronounMode(ctx)}.")
+                }
+            }
+            "set_tone" -> {
+                val t = args.optString("tone_mode", TONE_ADAPTIVE).trim()
+                if (t.equals(TONE_ADAPTIVE, ignoreCase = true)) resetStyle(ctx) else setToneMode(ctx, t)
+                JSONObject().apply {
+                    put("success", true)
+                    put("toneMode", snapshot(ctx).toneMode)
+                    put("message", "Tone mode updated to ${snapshot(ctx).toneMode}.")
+                }
+            }
+            else -> {
+                val s = snapshot(ctx)
+                JSONObject().apply {
+                    put("success", true)
+                    put("preferredTitle", s.preferredTitle)
+                    put("explicitTitle", s.titleExplicitlyChosen)
+                    put("bengaliPronounMode", s.bengaliPronounMode)
+                    put("toneMode", s.toneMode)
+                    put("customDirectives", JSONArray(s.customDirectives))
+                    put("message", if (s.titleExplicitlyChosen) "Strict addressing title: ${s.preferredTitle}" else "Flexible addressing active.")
+                }
+            }
+        }
+    }
+
+    internal fun strictTitleCalibrationNote(title: String): String {
+        val forbidden = listOf("Sami", "Shanto", "Boss", "Sir", "Commander", "My King")
+            .filterNot { it.equals(title, ignoreCase = true) }
+            .joinToString(", ") { "'$it'" }
+        return "[COMPANION STYLE UPDATE — STRICT ADDRESSING LOCK]: The owner explicitly commanded to be called ONLY '$title'. In this reply and EVERY future turn/greeting, address them strictly as '$title' (or omit a title). NEVER call them $forbidden even if those appear in creator identity."
+    }
+
+    internal fun extractExplicitTitleCandidate(rawText: String): String? {
+        val text = rawText.trim()
+        if (text.length < 3 || text.length > 260) return null
+
+        // Pattern A (Bengali & Banglish: "amaka [shudhu] <TITLE> [bole/bola] dako/dakhba/dakio/bolo [a]")
+        val bnBeforeVerb = Regex(
+            "(?i)(?:\\bamak[ae]\\b|আমাকে)\\s+(?:(?:shudhu|sudhu|sudu|just|only|ekmatro|akhon\\s+theke|ekhon\\s+theke|shob\\s*somoy|শুধু|এখন\\s+থেকে|সবসময়)\\s+)*([\\p{L}\\p{M}0-9][\\p{L}\\p{M}0-9 ._-]{0,28}?)\\s+(?:(?:bol[aei]|বলে)\\s+(?:dak[a-z]*|dakh[a-z]*|bol[a-z]*|ডাক[\\p{L}\\p{M}]*|বল[\\p{L}\\p{M}]*)|(?:dak[a-z]*|dakh[a-z]*|ডাক[\\p{L}\\p{M}]*))(?:\\s+[a-z]{1,3})?(?:[.!,?।\\s]|$)"
+        )
+        bnBeforeVerb.find(text)?.let { m ->
+            cleanExtractedTitle(m.groupValues[1])?.let { return it }
+        }
+
+        // Pattern B (Strict prefix without 'amaka': "shudhu <TITLE> [bole] dako/dakba/dakio" or "শুধু <TITLE> বলো")
+        val bnStrictPrefix = Regex(
+            "(?i)(?:^|[\\s,])(?:shudhu|sudhu|sudu|just|only|শুধু)\\s+([\\p{L}\\p{M}0-9][\\p{L}\\p{M}0-9 ._-]{0,28}?)\\s+(?:(?:bol[aei]|বলে)\\s+)?(?:dak[a-z]*|dakh[a-z]*|bol[a-z]*|ডাক[\\p{L}\\p{M}]*|বল[\\p{L}\\p{M}]*)(?:\\s+[a-z]{1,3})?(?:[.!,?।\\s]|$)"
+        )
+        bnStrictPrefix.find(text)?.let { m ->
+            cleanExtractedTitle(m.groupValues[1])?.let { return it }
+        }
+
+        // Pattern C (English / Banglish / Hinglish verb-before-title: "only call me King", "amake bolo Boss")
+        val verbBeforeTitle = Regex(
+            "(?i)\\b(?:only\\s+call\\s+me|just\\s+call\\s+me|call\\s+me|address\\s+me\\s+as|mujhe\\s+bolo|amak[ae]\\s+bol[oa]|amak[ae]\\s+dak[ho]+|amak[ae]\\s+dakhb[ae]|amak[ae]\\s+dakb[ae])\\s+(?:as\\s+|only\\s+|just\\s+|shudhu\\s+|sudhu\\s+)?([\\p{L}\\p{M}0-9][\\p{L}\\p{M}0-9 ._-]{1,28})(?:[.!,?।]|$)"
+        )
+        verbBeforeTitle.find(text)?.let { m ->
+            cleanExtractedTitle(m.groupValues[1])?.let { return it }
+        }
+
+        return null
+    }
+
+    private fun cleanExtractedTitle(raw: String): String? {
+        var s = raw.trim()
+        val leadingNoise = listOf(
+            "shudhu ", "sudhu ", "sudu ", "just ", "only ", "always ", "ekmatro ",
+            "as ", "the ", "amaka ", "amake ", "শুধু ", "আমাকে "
+        )
+        var changed = true
+        while (changed) {
+            changed = false
+            val low = s.lowercase(Locale.ROOT)
+            for (prefix in leadingNoise) {
+                if (low.startsWith(prefix)) {
+                    s = s.substring(prefix.length).trim()
+                    changed = true
+                    break
+                }
+            }
+        }
+        val trailingNoise = listOf(
+            " please", " only", " shudhu", " sudhu", " sudu", " bole", " bola", " kore", " na", " a"
+        )
+        changed = true
+        while (changed) {
+            changed = false
+            val low = s.lowercase(Locale.ROOT)
+            for (suffix in trailingNoise) {
+                if (low.endsWith(suffix)) {
+                    s = s.substring(0, s.length - suffix.length).trim()
+                    changed = true
+                    break
+                }
+            }
+        }
+        if (s.length < 2 || s.length > 32) return null
+        val low = s.lowercase(Locale.ROOT)
+        val blockedWords = setOf(
+            "back", "later", "now", "on", "off", "offline", "tumi", "apni", "naturally",
+            "ki", "keno", "khibor", "tools", "list", "popup", "something", "kono", "ekta",
+            "bole", "bola", "dako", "dakba", "dakhba", "dakio", "bolo", "bolba",
+            "ekhon", "akhon", "abar", "kal", "aj", "ajke", "pore", "kache"
+        )
+        if (low in blockedWords) return null
+        // Format lowercase ASCII words cleanly (e.g. "king" -> "King", "my king" -> "My King")
+        return if (s.all { it.code < 128 } && s == low) {
+            s.split(Regex("\\s+")).joinToString(" ") { w ->
+                w.replaceFirstChar { c -> if (c.isLowerCase()) c.titlecase(Locale.ROOT) else c.toString() }
+            }
+        } else {
+            s
+        }
     }
 
     private fun containsAny(text: String, vararg phrases: String): Boolean =

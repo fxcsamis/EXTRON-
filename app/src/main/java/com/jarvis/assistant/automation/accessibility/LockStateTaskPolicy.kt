@@ -64,6 +64,7 @@ object LockStateTaskPolicy {
         "toggle_wifi",
         "toggle_bluetooth",
         "tool_registry",
+        "companion_preferences",
         "plan_autonomous_task",
         "execute_tool_batch",
         "plan_and_execute",

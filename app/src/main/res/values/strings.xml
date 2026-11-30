@@ -70,5 +70,17 @@
     <string name="chat_status_processing">✓</string>
     <string name="chat_status_success">✓✓</string>
     <string name="chat_status_failed">✕</string>
+    <string name="tools_popup_eyebrow">ARKITAK // TOOL REGISTRY</string>
+    <string name="tools_popup_title">All Capabilities &amp; Tools</string>
+    <string name="tools_popup_loading">Inspecting live tool availability&#8230;</string>
+    <string name="tools_popup_subtitle_fmt">%1$d shown of %2$d indexed • %3$d ready now</string>
+    <string name="tools_popup_close_desc">Close tools popup</string>
+    <string name="tools_popup_search_hint">Search tools, categories, or capabilities&#8230;</string>
+    <string name="tools_popup_clear_search_desc">Clear tool search</string>
+    <string name="tools_popup_empty_title">No matching tools found</string>
+    <string name="tools_popup_empty_hint">Try a different keyword or clear the active category/status filters.</string>
+    <string name="tools_popup_reset_filters">Clear Filters</string>
+    <string name="tools_popup_refresh">Refresh Status</string>
+    <string name="tools_popup_done">Done</string>
 </resources>
 

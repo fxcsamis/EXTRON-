@@ -850,16 +850,16 @@ internal object CoreToolDeclarations {
 
         JSONObject().apply {
             put("name", "tool_registry")
-            put("description", "Inspects, searches, or differentially syncs ARKITAK's persistent SD-card & local Tool Registry (capabilities, parameters, permissions, preconditions, availability, version, and delta updates).")
+            put("description", "Inspects, searches, differentially syncs, OR OPENS AN ON-SCREEN POPUP WINDOW of ARKITAK's persistent Tool Registry (all tools, categories, availability, permissions, parameters). CRITICAL: Whenever the user asks to see, list, or open your tools in a popup/window on screen (e.g. 'popup a dakho', 'tools list dakhao', 'show tools'), you MUST call tool_registry(action='show_popup') — NEVER call only 'status' or 'list' and pretend a popup was shown! Only tell the user a popup is open if 'popupShown' is true.")
             put("parameters", JSONObject().apply {
                 put("type", "OBJECT")
                 put("properties", JSONObject().apply {
                     put("action", JSONObject().apply {
                         put("type", "STRING")
                         put("enum", JSONArray().apply {
-                            put("status"); put("list"); put("inspect"); put("find_for_goal"); put("sync_now"); put("force_rescan")
+                            put("show_popup"); put("status"); put("list"); put("inspect"); put("find_for_goal"); put("sync_now"); put("force_rescan")
                         })
-                        put("description", "Action: 'status' (registry health & SD backup), 'list' (filter by category/availability), 'inspect' (single tool_name details), 'find_for_goal' (semantic capability match), 'sync_now' (differential delta sync), 'force_rescan' (full rebuild).")
+                        put("description", "Action: 'show_popup' (OPENS the interactive tools list popup window on screen), 'status' (registry health & SD backup), 'list' (internal JSON list only — no UI popup), 'inspect' (single tool_name details), 'find_for_goal' (semantic capability match), 'sync_now' (differential delta sync), 'force_rescan' (full rebuild).")
                     })
                     put("tool_name", JSONObject().apply {
                         put("type", "STRING")
@@ -867,11 +867,45 @@ internal object CoreToolDeclarations {
                     })
                     put("category", JSONObject().apply {
                         put("type", "STRING")
-                        put("description", "Optional category filter for 'list'.")
+                        put("description", "Optional category filter for 'list' or 'show_popup'.")
                     })
                     put("query", JSONObject().apply {
                         put("type", "STRING")
-                        put("description", "Goal or capability query for 'find_for_goal' or 'list'.")
+                        put("description", "Goal or capability search query for 'find_for_goal', 'list', or 'show_popup'.")
+                    })
+                    put("status", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Optional readiness filter for 'show_popup': 'all', 'ready', or 'gated'.")
+                    })
+                })
+                put("required", JSONArray().put("action"))
+            })
+        },
+
+        JSONObject().apply {
+            put("name", "companion_preferences")
+            put("description", "Persists the owner's explicit addressing name/title (e.g. 'King', 'Boss', 'Shanto'), Bengali pronoun register ('tumi' vs 'apni'), or tone preference. Call IMMEDIATELY whenever the owner asks to be called ONLY by a specific name/title (e.g. 'Amaka king bola dakhba', 'shudhu King bole dakio', 'call me Boss') or asks to stop calling them another name (e.g. 'Sami bolo na').")
+            put("parameters", JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", JSONObject().apply {
+                    put("action", JSONObject().apply {
+                        put("type", "STRING")
+                        put("enum", JSONArray().apply {
+                            put("set_title"); put("clear_title"); put("set_pronoun"); put("set_tone"); put("get")
+                        })
+                        put("description", "Action: 'set_title' locks addressing strictly to preferred_title only, 'clear_title' returns to flexible varied addressing, 'set_pronoun' switches between tumi/apni, 'set_tone' updates reply style, 'get' returns current settings.")
+                    })
+                    put("preferred_title", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Exact title/name to call the owner (e.g. 'King', 'My King', 'Boss', 'Sir'). Required for 'set_title'.")
+                    })
+                    put("pronoun_mode", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "For 'set_pronoun': 'tumi' or 'apni'.")
+                    })
+                    put("tone_mode", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "For 'set_tone': 'adaptive', 'concise', 'detailed', 'casual', 'formal', or 'serious'.")
                     })
                 })
                 put("required", JSONArray().put("action"))

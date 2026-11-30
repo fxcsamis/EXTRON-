@@ -233,6 +233,14 @@
         </activity>
 
         <activity
+            android:name=".ui.tools.ToolsRegistryPopupActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Arkitak.Floating"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".gaming.ui.GamingHubActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />

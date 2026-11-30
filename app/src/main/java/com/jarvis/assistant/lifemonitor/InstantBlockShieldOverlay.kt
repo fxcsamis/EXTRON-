@@ -1,12 +1,16 @@
 package com.jarvis.assistant.lifemonitor
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -14,24 +18,45 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Synchronous, zero-latency WindowManager shield anchored directly over any restricted app
+ * Synchronous, zero-latency WindowManager shield anchored strictly over a restricted app
  * inside [AccessibilityService] (`TYPE_ACCESSIBILITY_OVERLAY`) or `TYPE_APPLICATION_OVERLAY`.
  *
- * Eliminates the 150-450ms Activity transition gap where a blocked app's UI used to remain briefly visible
- * and clickable after launch or Recent Apps switching.
+ * Scoped purely to the blocked app:
+ * - Race-free [attachGeneration] prevents queued attaches from resurrecting the overlay after [dismiss].
+ * - Tracks every attached view and removes it unconditionally on detach so no orphan window can get stuck.
+ * - Live foreground watchdog + Accessibility exit detection auto-dismisses immediately on Home/Launcher,
+ *   Recents, Lock Screen, Screen-Off, ARKITAK, or any non-blocked app switch.
  */
 object InstantBlockShieldOverlay {
 
     private const val TAG = "InstantBlockShield"
+    private const val WATCHDOG_INTERVAL_MS = 200L
+    private const val RETURN_HOME_SUPPRESS_MS = 1800L
+
+    data class ForegroundSnapshot(
+        val topAppPackage: String = "",
+        val activeRootPackage: String = "",
+        val isScreenLockedOrOff: Boolean = false,
+        val isHomeOrLauncher: Boolean = false,
+        val isSystemUiOrRecents: Boolean = false
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val attachGeneration = AtomicLong(0L)
+    private val trackedViews = Collections.synchronizedSet(LinkedHashSet<GuardianBlockerView>())
 
     @Volatile
     private var attachedView: GuardianBlockerView? = null
 
     @Volatile
     private var attachedWindowManager: WindowManager? = null
+
+    @Volatile
+    private var attachedAppContext: Context? = null
 
     @Volatile
     private var activeBlockedPackage: String = ""
@@ -45,9 +70,77 @@ object InstantBlockShieldOverlay {
     @Volatile
     private var returningHomeUntilElapsedMs: Long = 0L
 
+    /** Test/Service hook that supplies the active non-overlay foreground window state. */
+    @Volatile
+    var foregroundSnapshotProvider: ((Context) -> ForegroundSnapshot?)? = null
+
+    /** Optional hook invoked when blocking overlay attaches while media is playing (testable in Robolectric). */
+    @Volatile
+    var mediaPauseHookForTest: ((Context) -> Unit)? = null
+
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            val v = attachedView ?: return
+            val pkg = activeBlockedPackage
+            val ctx = attachedAppContext ?: v.context.applicationContext
+            if (pkg.isBlank()) {
+                detachAllOnMain()
+                return
+            }
+            if (isDeviceLockedOrScreenOff(ctx)) {
+                detachAllOnMain()
+                return
+            }
+            if (!FocusAndDisciplineController.isPackageBlockedNow(ctx, pkg)) {
+                detachAllOnMain()
+                return
+            }
+            val snap = runCatching { foregroundSnapshotProvider?.invoke(ctx) }.getOrNull()
+            if (snap != null && shouldDismissForForegroundSnapshot(ctx, pkg, snap)) {
+                detachAllOnMain()
+                return
+            }
+            if (attachedView != null) {
+                mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
+            }
+        }
+    }
+
+    fun shouldDismissForForegroundSnapshot(
+        ctx: Context,
+        activeShieldPkg: String,
+        snap: ForegroundSnapshot
+    ): Boolean {
+        if (snap.isScreenLockedOrOff || snap.isHomeOrLauncher || snap.isSystemUiOrRecents) {
+            return true
+        }
+        val topApp = snap.topAppPackage.trim()
+        if (topApp.isNotBlank() && topApp != activeShieldPkg) {
+            // Left the blocked app (e.g. returned to ARKITAK or another non-blocked app)
+            if (!FocusAndDisciplineController.isPackageBlockedNow(ctx, topApp)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isDeviceLockedOrScreenOff(ctx: Context): Boolean {
+        val pm = runCatching { ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager }.getOrNull()
+        if (pm != null && !pm.isInteractive) return true
+        val km = runCatching { ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager }.getOrNull()
+        if (km != null && km.isKeyguardLocked) return true
+        return false
+    }
+
+    fun suppressTransientEventsForPackage(pkg: String, durationMs: Long = RETURN_HOME_SUPPRESS_MS) {
+        if (pkg.isBlank()) return
+        returningHomeFromPkg = pkg
+        returningHomeUntilElapsedMs = SystemClock.elapsedRealtime() + durationMs.coerceAtLeast(250L)
+    }
+
     fun shouldIgnoreTransientEvent(pkg: String, isContentOrScroll: Boolean): Boolean {
         if (!isContentOrScroll || returningHomeFromPkg.isBlank()) return false
-        val now = android.os.SystemClock.elapsedRealtime()
+        val now = SystemClock.elapsedRealtime()
         if (now > returningHomeUntilElapsedMs) {
             returningHomeFromPkg = ""
             returningHomeUntilElapsedMs = 0L
@@ -65,7 +158,8 @@ object InstantBlockShieldOverlay {
 
     fun isShowing(pkg: String? = null): Boolean {
         val v = attachedView ?: return false
-        if (!v.isAttachedToWindow) return false
+        if (activeBlockedPackage.isBlank()) return false
+        if (!v.isAttachedToWindow && trackedViews.isEmpty()) return false
         return pkg.isNullOrBlank() || activeBlockedPackage == pkg
     }
 
@@ -83,6 +177,9 @@ object InstantBlockShieldOverlay {
         subActivity: String,
         onPerformHome: (() -> Unit)? = null
     ): Boolean {
+        if (pkg.isBlank()) return false
+        if (isDeviceLockedOrScreenOff(ctx)) return false
+
         if (onPerformHome != null) {
             goHomeAction = onPerformHome
         }
@@ -97,31 +194,56 @@ object InstantBlockShieldOverlay {
             putExtra(FocusBlockerActivity.EXTRA_SUB_ACTIVITY, subActivity)
         }
 
+        val gen = attachGeneration.get()
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            return attachOrUpdateOnMain(ctx, pkg, intent)
+            return attachOrUpdateOnMain(ctx, pkg, intent, gen)
         }
-        mainHandler.post { attachOrUpdateOnMain(ctx, pkg, intent) }
+        mainHandler.post { attachOrUpdateOnMain(ctx, pkg, intent, gen) }
         return true
     }
 
     fun dismiss(onlyIfPackageMatches: String? = null) {
-        if (!onlyIfPackageMatches.isNullOrBlank() && activeBlockedPackage != onlyIfPackageMatches) {
+        val cur = activeBlockedPackage
+        if (!onlyIfPackageMatches.isNullOrBlank() && cur.isNotBlank() && cur != onlyIfPackageMatches) {
             return
         }
+        attachGeneration.incrementAndGet()
+        activeBlockedPackage = ""
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            detachOnMain()
+            detachAllOnMain()
         } else {
-            mainHandler.post { detachOnMain() }
+            mainHandler.postAtFrontOfQueue { detachAllOnMain() }
         }
     }
 
-    private fun attachOrUpdateOnMain(ctx: Context, pkg: String, intent: Intent): Boolean {
+    private fun attachOrUpdateOnMain(
+        ctx: Context,
+        pkg: String,
+        intent: Intent,
+        expectedGen: Long
+    ): Boolean {
+        if (expectedGen != attachGeneration.get()) {
+            return false
+        }
+        if (isDeviceLockedOrScreenOff(ctx)) {
+            return false
+        }
+        if (!FocusAndDisciplineController.isPackageBlockedNow(ctx.applicationContext, pkg)) {
+            return false
+        }
+        val currentSnap = runCatching { foregroundSnapshotProvider?.invoke(ctx.applicationContext) }.getOrNull()
+        if (currentSnap != null && shouldDismissForForegroundSnapshot(ctx.applicationContext, pkg, currentSnap)) {
+            return false
+        }
+
         val existing = attachedView
-        if (existing != null && existing.isAttachedToWindow) {
+        if (existing != null) {
             if (activeBlockedPackage != pkg) {
                 activeBlockedPackage = pkg
                 existing.bind(intent)
+                pauseBackgroundMediaIfPlaying(ctx)
             }
+            scheduleWatchdogOnMain()
             return true
         }
 
@@ -145,8 +267,7 @@ object InstantBlockShieldOverlay {
         @Suppress("DEPRECATION")
         val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_DIM_BEHIND or
-            WindowManager.LayoutParams.FLAG_BLUR_BEHIND or
-            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            WindowManager.LayoutParams.FLAG_BLUR_BEHIND
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -170,7 +291,7 @@ object InstantBlockShieldOverlay {
             context = ctx,
             onReturnHome = { navigateHomeAndHide(ctx) },
             onEmergencyDialer = { openDialerAndHide(ctx) },
-            onOverrideCompleted = { detachOnMain() }
+            onOverrideCompleted = { dismiss() }
         ).apply {
             setOnKeyListener { _, keyCode, event ->
                 if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
@@ -195,24 +316,49 @@ object InstantBlockShieldOverlay {
         return try {
             wm.addView(shieldView, lp)
             attachedView = shieldView
+            trackedViews.add(shieldView)
             attachedWindowManager = wm
+            attachedAppContext = ctx.applicationContext
             activeBlockedPackage = pkg
             shieldView.bind(intent)
             shieldView.requestFocus()
+            pauseBackgroundMediaIfPlaying(ctx)
+            scheduleWatchdogOnMain()
             true
         } catch (t: Throwable) {
             Log.w(TAG, "InstantBlockShield attach failed ($windowType): ${t.message}")
-            detachOnMain()
+            detachAllOnMain()
             false
+        }
+    }
+
+    private fun scheduleWatchdogOnMain() {
+        mainHandler.removeCallbacks(watchdogRunnable)
+        mainHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
+    }
+
+    private fun pauseBackgroundMediaIfPlaying(ctx: Context) {
+        mediaPauseHookForTest?.let { hook ->
+            runCatching { hook(ctx) }
+            return
+        }
+        runCatching {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (!am.isMusicActive) return
+            val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            val up = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            am.dispatchMediaKeyEvent(down)
+            am.dispatchMediaKeyEvent(up)
         }
     }
 
     private fun navigateHomeAndHide(ctx: Context) {
         val exitingPkg = activeBlockedPackage
+        attachGeneration.incrementAndGet()
         if (exitingPkg.isNotBlank()) {
-            returningHomeFromPkg = exitingPkg
-            returningHomeUntilElapsedMs = android.os.SystemClock.elapsedRealtime() + 450L
+            suppressTransientEventsForPackage(exitingPkg, RETURN_HOME_SUPPRESS_MS)
         }
+        detachAllOnMain()
         val homeCb = goHomeAction
         if (homeCb != null) {
             runCatching { homeCb() }
@@ -226,26 +372,45 @@ object InstantBlockShieldOverlay {
                 )
             }
         }
-        mainHandler.postDelayed({ detachOnMain() }, 180L)
     }
 
     private fun openDialerAndHide(ctx: Context) {
+        val exitingPkg = activeBlockedPackage
+        attachGeneration.incrementAndGet()
+        if (exitingPkg.isNotBlank()) {
+            suppressTransientEventsForPackage(exitingPkg, RETURN_HOME_SUPPRESS_MS)
+        }
+        detachAllOnMain()
         runCatching {
             ctx.startActivity(Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
-        detachOnMain()
     }
 
-    private fun detachOnMain() {
-        val view = attachedView
+    private fun detachAllOnMain() {
+        mainHandler.removeCallbacks(watchdogRunnable)
+        val primaryView = attachedView
         val wm = attachedWindowManager
         attachedView = null
         attachedWindowManager = null
+        attachedAppContext = null
         activeBlockedPackage = ""
-        if (view != null) {
+
+        val toRemove = LinkedHashSet<GuardianBlockerView>()
+        synchronized(trackedViews) {
+            toRemove.addAll(trackedViews)
+            trackedViews.clear()
+        }
+        if (primaryView != null) {
+            toRemove.add(primaryView)
+        }
+
+        for (view in toRemove) {
             runCatching { view.unbind() }
-            if (wm != null && view.isAttachedToWindow) {
-                runCatching { wm.removeViewImmediate(view) }
+            if (wm != null) {
+                val removedImmediate = runCatching { wm.removeViewImmediate(view) }.isSuccess
+                if (!removedImmediate) {
+                    runCatching { wm.removeView(view) }
+                }
             }
         }
     }
