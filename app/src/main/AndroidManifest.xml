@@ -241,6 +241,14 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".ui.popup.SpecialPopupActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Arkitak.Floating"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".gaming.ui.GamingHubActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />

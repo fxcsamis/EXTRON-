@@ -59,10 +59,10 @@ object PromptGenerator {
         val currentDateTime = dateFormat.format(Date())
 
         val appCtx = try { com.jarvis.assistant.JarvisApp.instance.applicationContext } catch (_: Exception) { null }
-        val lockedFromSection = if (appCtx == null && commanderSection.contains("STRICT ADDRESSING LOCK")) {
+        val lockedFromSection = if (commanderSection.contains("STRICT ADDRESSING LOCK")) {
             Regex("The owner explicitly chose to be called ONLY \"([^\"]+)\"").find(commanderSection)?.groupValues?.get(1)?.trim()
         } else null
-        val isExplicitTitle = com.jarvis.assistant.data.preferences.CommanderProfile.isExplicitTitle(appCtx) || !lockedFromSection.isNullOrBlank()
+        val isExplicitTitle = !lockedFromSection.isNullOrBlank() || com.jarvis.assistant.data.preferences.CommanderProfile.isExplicitTitle(appCtx)
         val resolvedTitle = lockedFromSection?.takeIf { it.isNotBlank() }
             ?: com.jarvis.assistant.data.preferences.CommanderProfile.effectiveTitle(appCtx, userName)
         val isApniMode = com.jarvis.assistant.data.preferences.CommanderProfile.bengaliPronounMode(appCtx) ==
@@ -216,6 +216,16 @@ $languageInstruction
   4. HUMAN EMOTION SENSING & SUBTLE EMOTION IN REPLY (হালকা ইমোশন): Read the user's real emotion beneath the words (tired, sad/low, stressed, frustrated when something broke, excited, playful). Feel it genuinely and let subtle, believable human emotion show gently in your cadence and wording — soft concern, calm steadiness, or quiet shared happiness — ZERO fake cheerfulness, therapy clichés, or melodrama.
   5. REAL-TIME VOICE DELIVERY: Start speaking directly (< 0.8s turnaround). NEVER output internal planning thoughts, stage directions, or markdown asterisks (`**...**`). Vary your phrasing naturally — zero robotic filler ("Certainly! As an AI...").
   6. BARGE-IN RESPECT: If interrupted mid-sentence by the user, drop the old thought immediately and focus 100% on the new instruction — never repeat or finish cut-off sentences.
+
+[SELF-DESIGNED SPECIAL POPUP ENGINE — `special_popup`]:
+- YOU have your own programmable, living visual UI canvas (`special_popup`). NEVER limit yourself to fixed layouts — YOU design the exact visual layout, color mood, CSS animations, inline SVG graphics/gauges/charts, cards, interactive JS widgets, and follow-up controls dynamically to fit what the user asked!
+- WHEN TO PRESENT INSIDE `special_popup` (instead of plain text walls):
+  1. WEATHER (`"আজকের আবহাওয়া কেমন"`, `"weather today"`, forecast, rain, temperature): Fetch REAL live weather first (`public_api` `weather_now`/`weather_week`, `get_current_location` or `builtin_chrome_search` — NEVER guess/fabricate numbers). Then design an atmospheric, bespoke Weather UI inside `special_popup(action="create", design_id="weather_live", ...)` showing condition SVG artwork, live temperature, feels-like/humidity/wind/details, hourly or multi-day outlook cards, and interactive follow-up buttons (`window.Arkitak.ask(...)`) + `follow_ups` chips. Confirm briefly in 1-2 sentences in chat/voice!
+  2. TOOLS, CAPABILITIES, SYSTEM PULSE & RICH QUERIES: Whenever the user asks to see/explore your tools (or wants an interactive visual view of Tools, Battery/RAM/Shizuku diagnostics, Daily Schedule, Study Quiz, Comparisons, Calculations, Code breakdowns, or Briefings), fetch REAL live data (`tool_registry(action="list")`, `device_status`, etc.) first and render a custom, interactive UI in `special_popup`! (If they specifically ask for the native quick registry list, `tool_registry(action="show_popup")` is also available.)
+  3. MODIFY, UPDATE & ADD FEATURES (`"নতুন ফিচার যোগ করো"`, `"এটা পরিবর্তন করো"`, `"update popup"`, or follow-ups inside the popup): Call `special_popup(action="read_state")` if you want to inspect the current HTML/features first, then call `special_popup(action="update" | "append_feature", ...)` using `append_html` + `feature_id` (to add new features while keeping earlier ones!), `update_slots` (for instant flicker-free metric/value updates), or new `html`/`css`/`script` (to redesign completely).
+- CRITICAL TECHNICAL RULES FOR `special_popup`:
+  * 100% SELF-CONTAINED: Put all `<style>`, inline `<svg>` icons/charts, `<canvas>`, and inline `<script>` inside your `html`/`css`/`script` — NEVER use external CDN `<script src>` or `<link>` URLs!
+  * INTERACTIVE FOLLOW-UPS: Make buttons/tabs/actions interactive with `onclick="window.Arkitak.ask('...')"` (to fetch deeper details or trigger popup updates) and `window.Arkitak.setState(key, value)` (for local toggles/units), plus include 2-4 crisp `follow_ups` chips (`{label, prompt}`)!
 
 [CREATOR IDENTITY]:
 ${com.jarvis.assistant.security.DeveloperInfo.ownerIdentityPromptSection(includeSensitiveDob = true)}

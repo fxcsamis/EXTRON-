@@ -913,6 +913,89 @@ internal object CoreToolDeclarations {
         },
 
         JSONObject().apply {
+            put("name", "special_popup")
+            put("description", "ARKITAK's own unlimited, self-designed interactive Special Popup canvas. NO fixed layout: design bespoke HTML5 + CSS3 + SVG/Canvas + JS UIs dynamically for Weather, Tools, System Health, Quizzes, Comparisons, Briefings, Calculators, or ANY rich visual response instead of plain text walls, AND evolve/update/modify/add features to open or saved popups in real time. Use inline CSS/SVG/JS (never external CDN URLs) and wire interactive follow-up buttons to window.Arkitak.ask('...'). Always fetch real facts first (e.g. public_api / builtin_chrome_search / tool_registry) before rendering metrics.")
+            put("parameters", JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", JSONObject().apply {
+                    put("action", JSONObject().apply {
+                        put("type", "STRING")
+                        put("enum", JSONArray().apply {
+                            put("create"); put("update"); put("append_feature"); put("read_state"); put("list_designs"); put("open_saved"); put("delete_design"); put("close")
+                        })
+                        put("description", "'create' opens/designs a new popup UI; 'update' modifies HTML/CSS/JS/data/slots on an open or saved design; 'append_feature' injects a new feature_id section into existing UI without erasing prior content; 'read_state' inspects current HTML/features/data before editing; 'list_designs' lists saved popup designs; 'open_saved' reopens a design_id; 'close' closes popup.")
+                    })
+                    put("design_id", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Stable slug ID for this popup design (e.g. 'weather_live', 'tools_hub', 'system_pulse').")
+                    })
+                    put("title", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Header title shown in the Special Popup bar.")
+                    })
+                    put("subtitle", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Compact status/location/timestamp subtitle shown under the title.")
+                    })
+                    put("accent_color", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Hex accent color (e.g. '#38BDF8', '#F59E0B', '#22C55E', '#A78BFA') matching the UI theme.")
+                    })
+                    put("html", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Self-contained custom HTML markup (may include inline <style>, <svg>, <canvas>, and <script> using window.Arkitak.ask('...') / window.Arkitak.setState(k,v)). Never reference external URLs/CDNs.")
+                    })
+                    put("css", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Optional CSS stylesheet injected for this design.")
+                    })
+                    put("script", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Optional JavaScript block executed inside the popup.")
+                    })
+                    put("append_html", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "For 'update' or 'append_feature': new HTML feature block to add/replace cleanly by feature_id without losing existing content.")
+                    })
+                    put("feature_id", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Logical ID of a feature block (e.g. 'hourly_chart', 'aqi_card', 'tool_filters') for modular addition/replacement.")
+                    })
+                    put("remove_feature", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Feature ID to remove from the existing popup design.")
+                    })
+                    put("update_slots", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "JSON object string mapping element #id or data-slot names to updated HTML/text for flicker-free live refresh.")
+                    })
+                    put("data_json", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "JSON object string exposed as window.ARKITAK_STATE inside the popup.")
+                    })
+                    put("follow_ups", JSONObject().apply {
+                        put("type", "ARRAY")
+                        put("description", "Interactive follow-up chips displayed in the popup bar; tapping one asks ARKITAK and updates the UI.")
+                        put("items", JSONObject().apply {
+                            put("type", "OBJECT")
+                            put("properties", JSONObject().apply {
+                                put("label", JSONObject().apply { put("type", "STRING") })
+                                put("prompt", JSONObject().apply { put("type", "STRING") })
+                            })
+                            put("required", JSONArray().apply { put("label"); put("prompt") })
+                        })
+                    })
+                    put("features", JSONObject().apply {
+                        put("type", "ARRAY")
+                        put("description", "List of feature IDs/names included in this popup design.")
+                        put("items", JSONObject().apply { put("type", "STRING") })
+                    })
+                })
+                put("required", JSONArray().put("action"))
+            })
+        },
+
+        JSONObject().apply {
             put("name", "plan_autonomous_task")
             put("description", "Analyzes the user's goal against ARKITAK's persistent Tool Registry and live device state (locked/unlocked, Accessibility, Shizuku, Network, Vault PIN, permissions) to produce a dependency-ordered execution plan before acting, without hardcoded workflows.")
             put("parameters", JSONObject().apply {

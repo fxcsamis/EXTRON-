@@ -562,6 +562,7 @@ class JarvisConversationService : Service() {
                     )
                     _events.emit(friendly)
                 }
+                com.jarvis.assistant.ui.popup.SpecialPopupEngine.setUpdating(false)
             }
         }
 
@@ -609,10 +610,16 @@ class JarvisConversationService : Service() {
             val turnId = app?.chatRepository?.addPendingUserTurn(clean).orEmpty()
 
             com.jarvis.assistant.util.DebugLog.add("prompt", clean)
-            val (adaptation, payload) = try {
+            val (adaptation, enrichedTurn) = try {
                 com.jarvis.assistant.data.preferences.CommanderProfile.enrichTurnPayload(appCtx, clean)
             } catch (_: Exception) {
                 null to clean
+            }
+            val popupHint = com.jarvis.assistant.ui.popup.SpecialPopupEngine.activePromptHint()
+            val payload = if (popupHint != null && !enrichedTurn.contains("ACTIVE SPECIAL POPUP ON SCREEN")) {
+                "$enrichedTurn\n\n$popupHint"
+            } else {
+                enrichedTurn
             }
             val seq = activeTypedTurnSeq.incrementAndGet()
             if (turnId.isNotBlank()) {
@@ -1925,6 +1932,7 @@ class JarvisConversationService : Service() {
 
                         override fun onTurnCompleted() {
                             com.jarvis.assistant.util.DebugLog.add("turn_complete", "")
+                            com.jarvis.assistant.ui.popup.SpecialPopupEngine.setUpdating(false)
                             autoResumeAwaitingResponse = false
                             thinkingTimeoutJob?.cancel()
                             thinkingTimeoutJob = null
@@ -4456,6 +4464,11 @@ class JarvisConversationService : Service() {
                     "companion_preferences" -> {
                         val r = com.jarvis.assistant.data.preferences.CommanderProfile.handleToolCommand(applicationContext, args)
                         refreshCachedSystemPromptAsync()
+                        r.keys().forEach { k -> result.put(k, r.get(k)) }
+                    }
+
+                    "special_popup" -> {
+                        val r = com.jarvis.assistant.ui.popup.SpecialPopupEngine.handleToolCommand(applicationContext, args)
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
 

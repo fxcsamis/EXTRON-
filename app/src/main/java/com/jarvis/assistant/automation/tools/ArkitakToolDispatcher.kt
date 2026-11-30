@@ -1144,6 +1144,10 @@ object ArkitakToolDispatcher {
                 com.jarvis.assistant.data.preferences.CommanderProfile.handleToolCommand(appCtx, args),
                 result
             )
+            "special_popup" -> copyJsonInto(
+                com.jarvis.assistant.ui.popup.SpecialPopupEngine.handleToolCommand(appCtx, args),
+                result
+            )
             "plan_autonomous_task" -> copyJsonInto(AutonomousToolPlanner.handleToolCommand(appCtx, args), result)
             in LifeMonitorTools.TOOL_NAMES -> copyJsonInto(LifeMonitorTools.handle(name, appCtx, args), result)
             in GamingTools.TOOL_NAMES -> copyJsonInto(GamingTools.handle(name, appCtx, args), result)

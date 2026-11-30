@@ -82,5 +82,11 @@
     <string name="tools_popup_reset_filters">Clear Filters</string>
     <string name="tools_popup_refresh">Refresh Status</string>
     <string name="tools_popup_done">Done</string>
+    <string name="special_popup_default_title">ARKITAK Special Canvas</string>
+    <string name="special_popup_live_badge">Dynamic AI-Crafted Interface</string>
+    <string name="special_popup_updating">ARKITAK is updating UI&#8230;</string>
+    <string name="special_popup_input_hint">Ask follow-up or tell ARKITAK to edit this UI&#8230;</string>
+    <string name="special_popup_send_desc">Send follow-up or UI change to ARKITAK</string>
+    <string name="special_popup_close_desc">Close Special Popup</string>
 </resources>
 
