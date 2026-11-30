@@ -76,7 +76,7 @@ class AutonomousToolMasteryAndEmotionTest {
             "life_activity_monitor" to JSONObject().put("action", "status"),
             "routine_scheduler" to JSONObject().put("action", "list"),
             "focus_discipline_mode" to JSONObject().put("action", "status"),
-            "behavioral_intervention_control" to JSONObject().put("action", "list"),
+            "english_tutor" to JSONObject().put("action", "get_session_context"),
             "app_usage" to JSONObject().put("days", 1),
             "list_installed_apps" to JSONObject().put("query", "settings"),
             "voice_auth_status" to JSONObject().put("action", "status"),
@@ -348,7 +348,7 @@ class AutonomousToolMasteryAndEmotionTest {
         PersistentToolRegistry.syncIfNeeded(app)
         val summary = PersistentToolRegistry.promptSection(app)
         assertTrue("Expected full registry summary over 3000 chars", summary.length > 3_000)
-        assertTrue("Expected autonomous full-control header", summary.contains("full autonomous authority"))
+        assertTrue("Expected autonomous full-control header", summary.contains("complete autonomous authority"))
         assertTrue("Expected cron/gaming/shizuku tools present", summary.contains("cron_schedule") && summary.contains("gaming_command_center"))
         assertFalse("Should still respect bounded ceiling", summary.length > 7_600)
     }
