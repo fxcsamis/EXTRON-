@@ -211,12 +211,34 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
-            android:name=".lifemonitor.FocusBlockerActivity"
+            android:name="com.arkotak.guardian.ui.GuardianActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name="com.arkotak.guardian.blocker.GuardianBlockActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.JarvisAssistant.FocusBlocker"
+            android:theme="@style/Theme.JarvisAssistant"
             android:windowSoftInputMode="adjustResize" />
+
+        <service
+            android:name="com.arkotak.guardian.website.GuardianDnsVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local DNS filtering VPN service for Arkotak Guardian website and SafeSearch protection" />
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name="com.arkotak.guardian.scheduler.GuardianAlarmReceiver"
+            android:exported="false" />
 
         <activity
             android:name=".ui.processtext.ProcessTextAskActivity"

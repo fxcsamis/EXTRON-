@@ -97,37 +97,43 @@ class LifeAutomationReceiver : BroadcastReceiver() {
 
                     ACTION_TASK_START -> {
                         val mode = when (category.uppercase()) {
-                            "CLASS" -> FocusAndDisciplineController.MODE_CLASS
-                            "OFFICE" -> FocusAndDisciplineController.MODE_OFFICE
-                            "STUDY" -> FocusAndDisciplineController.MODE_STUDY
-                            else -> FocusAndDisciplineController.MODE_PANIC_FOCUS
+                            "CLASS" -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_CLASS
+                            "OFFICE" -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_OFFICE
+                            "STUDY" -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_STUDY
+                            else -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_CUSTOM
                         }
-                        FocusAndDisciplineController.startFocusSession(
-                            ctx, mode, title.ifBlank { "$mode Session" }, durationMin, taskId, nowMs = now
+                        com.arkotak.guardian.focus.FocusEngine.startFocus(
+                            context = ctx,
+                            profile = mode,
+                            durationMinutes = durationMin,
+                            nowMs = now
                         )
                         SmartRoutineScheduler.postAutomationNotification(
                             ctx,
                             notifId = 5103 + (taskId.toInt() and 0xFF),
                             title = "$mode Focus Active",
-                            body = "$title ($durationMin min) distraction guard active.",
-                            proactivePromptIfLive = "[SYSTEM FOCUS START TRIGGER]: Routine '$title' ($mode, ${durationMin}m) just started and guardian controls are active. Inform the owner concisely."
+                            body = "$title ($durationMin min) Guardian focus active.",
+                            proactivePromptIfLive = "[SYSTEM FOCUS START TRIGGER]: Routine '$title' ($mode, ${durationMin}m) just started and Arkotak Guardian focus is active. Inform the owner concisely."
                         )
                     }
 
                     ACTION_TASK_END -> {
-                        val endRes = FocusAndDisciplineController.endFocusSession(
-                            ctx,
-                            confirmedByUser = (category.uppercase() != "CLASS"),
+                        val isClass = category.uppercase() == "CLASS"
+                        val endRes = com.arkotak.guardian.focus.FocusEngine.endFocus(
+                            context = ctx,
+                            confirmed = !isClass,
+                            completedNormally = !isClass,
+                            reason = "Routine slot '$title' finished",
                             nowMs = now
                         )
-                        val awaiting = endRes.optBoolean("awaiting_confirmation")
+                        val awaiting = endRes.requiresConfirmation
                         SmartRoutineScheduler.postAutomationNotification(
                             ctx,
                             notifId = 5203 + (taskId.toInt() and 0xFF),
                             title = if (awaiting) "Class End Confirmation Needed" else "Focus Block Complete",
                             body = if (awaiting) "Tap to confirm if '$title' has finished." else "'$title' focus session completed.",
                             proactivePromptIfLive = if (awaiting) {
-                                "[SYSTEM CLASS END TRIGGER]: Scheduled duration for '$title' ended. Ask the owner naturally whether class actually ended before calling focus_discipline_mode(action=\"end_class\", confirmed=true)."
+                                "[SYSTEM CLASS END TRIGGER]: Scheduled duration for '$title' ended. Ask the owner naturally whether class actually ended before calling guardian_end_focus(confirmed=true)."
                             } else null
                         )
                     }

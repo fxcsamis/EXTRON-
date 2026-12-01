@@ -57,12 +57,28 @@ class SmsCommandReceiver : BroadcastReceiver() {
         val arkMatch = Regex("^ark\\s+(\\S+)\\s*(.*)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(body)
         if (arkMatch != null) {
             if (!OfflineMode.senderAllowed(app, sender)) return
-            when (OfflineMode.tryPin(app, arkMatch.groupValues[1], sender)) {
-                OfflineMode.PinResult.OK -> {
-                    val cmd = arkMatch.groupValues[2].trim().ifBlank { "status" }
-                    dispatchTwoWaySms(app, sender, cmd, pinVerified = true)
+            val pw = arkMatch.groupValues[1]
+            val cmd = arkMatch.groupValues[2].trim().ifBlank { "status" }
+            val pr = try { goAsync() } catch (_: Throwable) { null }
+            smsScope.launch {
+                try {
+                    when (OfflineMode.tryPin(app, pw, sender)) {
+                        OfflineMode.PinResult.OK -> {
+                            val reply = SmsAiBridge.processIncomingSms(
+                                ctx = app,
+                                sender = sender,
+                                text = cmd,
+                                pinVerified = true
+                            )
+                            if (reply.isNotBlank()) sendSms(app, sender, reply)
+                        }
+                        else -> Log.w(TAG, "SMS command rejected (wrong PIN or locked)")
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Two-way ARK SMS processing failed: ${t.message}")
+                } finally {
+                    try { pr?.finish() } catch (_: Throwable) {}
                 }
-                else -> Log.w(TAG, "SMS command rejected (wrong PIN or locked)")
             }
             return
         }

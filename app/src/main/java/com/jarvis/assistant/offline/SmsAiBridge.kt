@@ -144,7 +144,7 @@ object SmsAiBridge {
         clean: String,
         pinVerified: Boolean
     ): String {
-        val turns = OfflineMode.recentSmsTurns(app, sender).ifEmpty { listOf("user" to clean) }
+        val turns = OfflineMode.recentSmsTurns(app, sender).takeLast(6).ifEmpty { listOf("user" to clean) }
         val systemPrompt = buildString {
             append("You are ARKITAK responding to the phone's owner via SMS.\n")
             append("Keep responses concise, plain text (no Markdown bold/code blocks), accurate, and under 700 characters.\n")
@@ -170,7 +170,13 @@ object SmsAiBridge {
         }
 
         val toolResult = executeSafeSmsTask(app, delegated, pinVerified)
-        val resultMsg = toolResult.optString("message", "").ifBlank { toolResult.toString().take(600) }
+        val resultMsg = toolResult.optString("message", "").trim().ifBlank { toolResult.toString().take(600) }
+        val looksCleanPlainText = resultMsg.length <= 450 &&
+            !resultMsg.startsWith("{") &&
+            !resultMsg.startsWith("[")
+        if (looksCleanPlainText && chatFollowUpOverride == null) {
+            return resultMsg
+        }
 
         val followTurns = turns + listOf(
             "model" to "[Tool result for '$delegated']: $resultMsg",

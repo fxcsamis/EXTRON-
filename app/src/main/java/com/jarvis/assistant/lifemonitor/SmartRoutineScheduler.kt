@@ -63,9 +63,9 @@ object SmartRoutineScheduler {
         val startMin = (startHour.coerceIn(0, 23) * 60) + startMinute.coerceIn(0, 59)
         val focus = when {
             autoFocusMode != "NONE" && autoFocusMode.isNotBlank() -> autoFocusMode.uppercase(Locale.US)
-            normCat == "CLASS" -> FocusAndDisciplineController.MODE_CLASS
-            normCat == "OFFICE" -> FocusAndDisciplineController.MODE_OFFICE
-            normCat == "STUDY" -> FocusAndDisciplineController.MODE_STUDY
+            normCat == "CLASS" -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_CLASS
+            normCat == "OFFICE" -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_OFFICE
+            normCat == "STUDY" -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_STUDY
             else -> "NONE"
         }
         val entity = RoutineTaskEntity(
@@ -108,8 +108,8 @@ object SmartRoutineScheduler {
                 missReason = ""
             )
         )
-        if (LifeMonitorPreferences.getActiveFocusState(ctx).taskId == taskId) {
-            FocusAndDisciplineController.endFocusSession(ctx, confirmedByUser = true, nowMs = nowMs)
+        if (com.arkotak.guardian.focus.FocusEngine.getStatus(ctx, nowMs).isActive) {
+            com.arkotak.guardian.focus.FocusEngine.endFocus(ctx, confirmed = true, reason = "Task completed", nowMs = nowMs)
         }
         return JSONObject()
             .put("success", true)
@@ -149,7 +149,9 @@ object SmartRoutineScheduler {
         val excuseKeywords = listOf("sick", "ill", "fever", "emergency", "hospital", "অসুস্থ", "জ্বর", "জরুরি", "ব্যস্ত")
         val excuseGranted = excuseKeywords.any { cleanReason.contains(it, ignoreCase = true) }
         if (excuseGranted) {
-            FocusAndDisciplineController.grantExcuse(app, cleanReason, hours = 12, nowMs = nowMs)
+            com.arkotak.guardian.strike.StrikeModeEngine.grantEmergencyException(
+                app, durationMinutes = 12 * 60, reason = cleanReason, nowMs = nowMs
+            )
         }
 
         dao.upsert(

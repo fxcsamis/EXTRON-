@@ -27,6 +27,11 @@ object LongTermBehaviorAnalyzer {
     const val MIN_CONFIGURABLE_DAYS = 3
     const val EVALUATION_INTERVAL_MS = 48L * 3_600_000L
 
+    private const val SUB_STUDY = "STUDY"
+    private const val SUB_CALLS = "CALLS"
+    private const val SUB_ALL = "ALL_APP"
+    private val TARGETABLE_SUB_ACTIVITIES = setOf("REELS", "SHORTS", "STORIES", "EXPLORE", "WATCH")
+
     data class BehaviorTrendItem(
         val id: String,
         val targetPackage: String,
@@ -178,7 +183,7 @@ object LongTermBehaviorAnalyzer {
         val subNightMs = HashMap<Pair<String, String>, MutableMap<String, Long>>()
         subActivities.forEach { sa ->
             if (sa.packageName == app.packageName) return@forEach
-            if (sa.subActivity == InAppActivityClassifier.SUB_STUDY || sa.subActivity == InAppActivityClassifier.SUB_CALLS) {
+            if (sa.subActivity == SUB_STUDY || sa.subActivity == SUB_CALLS) {
                 return@forEach
             }
             val key = sa.packageName to sa.subActivity
@@ -196,7 +201,7 @@ object LongTermBehaviorAnalyzer {
         val packagesWithSubBlocking = HashSet<String>()
         for ((pkgAndSub, dailyMap) in subDailyMs) {
             val (pkg, sub) = pkgAndSub
-            if (sub !in InAppActivityClassifier.TARGETABLE_SUB_ACTIVITIES) continue
+            if (sub !in TARGETABLE_SUB_ACTIVITIES) continue
             val label = labelByPkg[pkg] ?: pkg.substringAfterLast('.')
             val item = evaluateSeries(
                 pkg = pkg,
@@ -246,7 +251,7 @@ object LongTermBehaviorAnalyzer {
 
             // If we already enforce sub-activity blocking on Instagram/YouTube/Facebook, only restrict the whole app
             // if overall non-messaging usage still explodes separately; messaging-heavy apps use SUB_ALL.
-            val subKey = InAppActivityClassifier.SUB_ALL
+            val subKey = SUB_ALL
             val item = evaluateSeries(
                 pkg = pkg,
                 label = label,
@@ -280,7 +285,7 @@ object LongTermBehaviorAnalyzer {
         }
 
         val activeList = interventionDao.getActive()
-        FocusAndDisciplineController.refreshActiveInterventionsCache(activeList)
+        com.arkotak.guardian.data.GuardianRepository.getInstance(app).warmCaches()
 
         val summary = buildSummaryMessage(
             distinctDays = allDates.size,
@@ -616,7 +621,7 @@ object LongTermBehaviorAnalyzer {
                 )
             )
         }
-        FocusAndDisciplineController.refreshActiveInterventionsCache(dao.getActive())
+        com.arkotak.guardian.data.GuardianRepository.getInstance(app).warmCaches()
         return JSONObject()
             .put("success", true)
             .put("updatedCount", targets.size)

@@ -18,8 +18,7 @@ object LifeMonitorTools {
     val TOOL_NAMES: Set<String> = setOf(
         "life_activity_monitor",
         "routine_scheduler",
-        "english_tutor",
-        "focus_discipline_mode"
+        "english_tutor"
     )
 
     suspend fun handle(name: String, ctx: Context, args: JSONObject): JSONObject = withContext(Dispatchers.IO) {
@@ -29,7 +28,6 @@ object LifeMonitorTools {
                 "life_activity_monitor" -> handleActivityMonitor(app, args)
                 "routine_scheduler" -> handleRoutineScheduler(app, args)
                 "english_tutor" -> handleEnglishTutor(app, args)
-                "focus_discipline_mode" -> handleFocusDiscipline(app, args)
                 else -> JSONObject().put("success", false).put("message", "Unknown tool: $name")
             }
         } catch (e: Throwable) {
@@ -99,7 +97,7 @@ object LifeMonitorTools {
             }
             "active_interventions" -> {
                 val active = LifeMonitorDatabase.getInstance(ctx).behavioralInterventionDao().getActive()
-                FocusAndDisciplineController.refreshActiveInterventionsCache(active)
+                com.arkotak.guardian.data.GuardianRepository.getInstance(ctx).warmCaches()
                 val arr = JSONArray().apply { active.forEach { put(LongTermBehaviorAnalyzer.interventionToJson(it)) } }
                 JSONObject()
                     .put("success", true)
@@ -217,198 +215,6 @@ object LifeMonitorTools {
         }
     }
 
-    private fun collectTargetApps(args: JSONObject): List<String> {
-        val targets = LinkedHashSet<String>()
-        listOf("app_name", "app", "package", "package_name", "target").forEach { key ->
-            val v = args.optString(key, "").trim()
-            if (v.isNotEmpty()) targets += v
-        }
-        listOf("packages", "apps", "app_names").forEach { key ->
-            val arr = args.optJSONArray(key)
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val v = arr.optString(i).trim()
-                    if (v.isNotEmpty()) targets += v
-                }
-            }
-        }
-        return targets.toList()
-    }
-
-    private suspend fun handleFocusDiscipline(ctx: Context, args: JSONObject): JSONObject {
-        val action = args.optString("action", "status").trim().lowercase()
-        return when (action) {
-            "status", "overlay_status" -> {
-                val st = LifeMonitorPreferences.getActiveFocusState(ctx)
-                val excuse = LifeMonitorPreferences.getActiveExcuse(ctx)
-                val manual = LifeMonitorPreferences.getManualBlockedApps(ctx)
-                val manualArr = JSONArray().apply {
-                    manual.values.forEach { entry ->
-                        put(
-                            JSONObject()
-                                .put("packageName", entry.packageName)
-                                .put("appLabel", entry.appLabel)
-                                .put("reason", entry.reason)
-                                .put("untilMs", entry.untilMs)
-                        )
-                    }
-                }
-                val exempt = LifeMonitorPreferences.getFocusExemptPackages(ctx)
-                val overlayShowing = InstantBlockShieldOverlay.isShowing()
-                val overlayPkg = InstantBlockShieldOverlay.currentBlockedPackage()
-                JSONObject()
-                    .put("success", true)
-                    .put("activeFocus", st.isActive)
-                    .put("mode", st.mode)
-                    .put("title", st.title)
-                    .put("awaitingEndConfirmation", st.awaitingEndConfirmation)
-                    .put("strikeLevel", LifeMonitorPreferences.getStrikeLevel(ctx))
-                    .put("activeExcuse", excuse.orEmpty())
-                    .put("overlayShowing", overlayShowing)
-                    .put("overlayPackage", overlayPkg)
-                    .put("manuallyBlockedApps", manualArr)
-                    .put("focusExemptPackages", JSONArray(exempt.toList()))
-                    .put("distractionPackages", JSONArray(LifeMonitorPreferences.getDistractionPackages(ctx).toList()))
-                    .put("dailyLimitMinutes", LifeMonitorPreferences.getDailyDistractionLimitMinutes(ctx))
-                    .put("normalBaselineMinutes", LifeMonitorPreferences.getNormalDailyScreenTimeMinutes(ctx))
-                    .put(
-                        "message",
-                        "focus=${st.mode}, overlayShowing=$overlayShowing ($overlayPkg), manualLocks=${manual.values.joinToString { it.appLabel }.ifBlank { "none" }}, strike=${LifeMonitorPreferences.getStrikeLevel(ctx)}, normalBaseline=${LifeMonitorPreferences.getNormalDailyScreenTimeMinutes(ctx)}m, excuse=${excuse.orEmpty()}"
-                    )
-            }
-            "start_class" -> FocusAndDisciplineController.startFocusSession(
-                ctx,
-                FocusAndDisciplineController.MODE_CLASS,
-                args.optString("title", "Class Session"),
-                args.optInt("duration_minutes", 60),
-                args.optLong("task_id", 0L),
-                requireEndConfirmation = true
-            )
-            "end_class" -> FocusAndDisciplineController.endFocusSession(
-                ctx,
-                confirmedByUser = args.optBoolean("confirmed", false)
-            )
-            "start_office" -> FocusAndDisciplineController.startFocusSession(
-                ctx,
-                FocusAndDisciplineController.MODE_OFFICE,
-                args.optString("title", "Office Focus Block"),
-                args.optInt("duration_minutes", 120),
-                args.optLong("task_id", 0L),
-                requireEndConfirmation = false
-            )
-            "end_office" -> FocusAndDisciplineController.endFocusSession(ctx, confirmedByUser = true)
-            "start_panic_focus" -> FocusAndDisciplineController.startFocusSession(
-                ctx,
-                FocusAndDisciplineController.MODE_PANIC_FOCUS,
-                args.optString("title", "High-Focus Session"),
-                args.optInt("duration_minutes", 45),
-                args.optLong("task_id", 0L),
-                requireEndConfirmation = false
-            )
-            "end_panic_focus", "stop_focus", "end_focus" -> FocusAndDisciplineController.endFocusSession(
-                ctx,
-                confirmedByUser = true,
-                isEmergencyOverride = args.optBoolean("emergency_override", false),
-                overrideReason = args.optString("reason", "Owner ended focus mode")
-            )
-            "block_app", "block_apps" -> {
-                val targets = collectTargetApps(args)
-                if (targets.isEmpty()) {
-                    JSONObject()
-                        .put("success", false)
-                        .put("message", "Specify app_name or package to block.")
-                } else {
-                    FocusAndDisciplineController.blockSpecificApps(
-                        ctx = ctx,
-                        rawTargets = targets,
-                        durationMinutes = args.optInt("duration_minutes", 0),
-                        reason = args.optString("reason", "")
-                    )
-                }
-            }
-            "unblock_app", "unblock_apps" -> {
-                val targets = collectTargetApps(args)
-                if (args.optBoolean("all", false)) {
-                    FocusAndDisciplineController.unblockAllBlockedApps(
-                        ctx = ctx,
-                        reason = args.optString("reason", "")
-                    )
-                } else {
-                    FocusAndDisciplineController.unblockSpecificApps(
-                        ctx = ctx,
-                        rawTargets = targets,
-                        reason = args.optString("reason", "")
-                    )
-                }
-            }
-            "dismiss_overlay", "hide_overlay", "remove_overlay" -> {
-                val activePkg = InstantBlockShieldOverlay.currentBlockedPackage()
-                val alsoUnblock = args.optBoolean("unblock_current", false)
-                if (alsoUnblock && activePkg.isNotBlank()) {
-                    FocusAndDisciplineController.unblockSpecificApps(
-                        ctx = ctx,
-                        rawTargets = listOf(activePkg),
-                        reason = args.optString("reason", "Owner requested overlay removal")
-                    )
-                } else {
-                    if (activePkg.isNotBlank()) {
-                        InstantBlockShieldOverlay.suppressTransientEventsForPackage(activePkg, 2500L)
-                    }
-                    InstantBlockShieldOverlay.dismiss()
-                    FocusBlockerActivity.finishIfActiveFor()
-                    JSONObject()
-                        .put("success", true)
-                        .put("overlayShowing", InstantBlockShieldOverlay.isShowing())
-                        .put("overlayDismissed", !InstantBlockShieldOverlay.isShowing())
-                        .put("previousPackage", activePkg)
-                        .put("message", "Blocking overlay dismissed cleanly.")
-                }
-            }
-            "emergency_override" -> FocusAndDisciplineController.endFocusSession(
-                ctx,
-                confirmedByUser = true,
-                isEmergencyOverride = true,
-                overrideReason = args.optString("reason", "Owner requested emergency override")
-            )
-            "strike_check" -> FocusAndDisciplineController.evaluateStrikeDiscipline(
-                ctx,
-                explicitLevel = if (args.has("strike_level")) args.optInt("strike_level") else null
-            )
-            "grant_excuse" -> FocusAndDisciplineController.grantExcuse(
-                ctx,
-                reason = args.optString("reason", "Personal emergency / rest"),
-                hours = args.optInt("hours", 12)
-            )
-            "configure_distractions" -> {
-                val arr = args.optJSONArray("packages")
-                if (arr != null && arr.length() > 0) {
-                    val set = LinkedHashSet<String>()
-                    for (i in 0 until arr.length()) {
-                        val pkg = arr.optString(i).trim()
-                        if (pkg.isNotEmpty()) set += pkg
-                    }
-                    if (set.isNotEmpty()) LifeMonitorPreferences.setDistractionPackages(ctx, set)
-                }
-                if (args.has("daily_limit_minutes")) {
-                    LifeMonitorPreferences.setDailyDistractionLimitMinutes(ctx, args.optInt("daily_limit_minutes", 90))
-                }
-                if (args.has("normal_screentime_minutes")) {
-                    LifeMonitorPreferences.setNormalDailyScreenTimeMinutes(
-                        ctx,
-                        args.optInt("normal_screentime_minutes", LifeMonitorPreferences.DEFAULT_NORMAL_SCREENTIME_MINUTES)
-                    )
-                }
-                JSONObject()
-                    .put("success", true)
-                    .put("distractionPackages", JSONArray(LifeMonitorPreferences.getDistractionPackages(ctx).toList()))
-                    .put("dailyLimitMinutes", LifeMonitorPreferences.getDailyDistractionLimitMinutes(ctx))
-                    .put("normalBaselineMinutes", LifeMonitorPreferences.getNormalDailyScreenTimeMinutes(ctx))
-                    .put("message", "Distraction guard packages, daily limit & 5h normal screentime baseline updated.")
-            }
-            else -> JSONObject().put("success", false).put("message", "Unsupported action: $action")
-        }
-    }
-
     private fun decl(
         name: String,
         desc: String,
@@ -485,29 +291,6 @@ object LifeMonitorTools {
                     )
                     .put("required", JSONArray(listOf("word", "bengali_meaning")))
             )
-        ),
-        decl(
-            "focus_discipline_mode",
-            "System guardian & enforcement tool: Targeted single-app lock/unlock (block_app/unblock_app — locks ONLY the requested app(s) like YouTube without touching other apps!), overlay inspection/dismissal (overlay_status/dismiss_overlay), Class Mode, Office Mode, Temporary High-Focus Panic Mode (start_panic_focus/end_panic_focus), Strike telemetry/level, excuse exemptions, and distraction package guard.",
-            listOf(
-                Triple("action", "STRING", "status, overlay_status, dismiss_overlay, block_app, block_apps, unblock_app, unblock_apps, start_class, end_class, start_office, end_office, start_panic_focus, end_panic_focus, stop_focus, emergency_override, strike_check, grant_excuse, configure_distractions"),
-                Triple("app_name", "STRING", "Target app name for block_app / unblock_app (e.g. 'YouTube', 'TikTok', 'Instagram')"),
-                Triple("package", "STRING", "Optional exact Android package name for block_app / unblock_app"),
-                Triple("packages", "ARRAY", "Optional list of app names or package names for block_apps / unblock_apps / configure_distractions"),
-                Triple("all", "BOOLEAN", "True to unblock all manual locks when using unblock_apps"),
-                Triple("unblock_current", "BOOLEAN", "True with dismiss_overlay to also unblock the currently shielded app"),
-                Triple("title", "STRING", "Session title"),
-                Triple("duration_minutes", "INTEGER", "Duration in minutes (0 or omitted for block_app means until unblocked)"),
-                Triple("task_id", "INTEGER", "Optional routine task ID"),
-                Triple("confirmed", "BOOLEAN", "Explicit owner confirmation for end_class"),
-                Triple("strike_level", "INTEGER", "Optional explicit level 0-4 decided by AI"),
-                Triple("reason", "STRING", "Reason for block_app, unblock_app, emergency_override, or grant_excuse"),
-                Triple("hours", "INTEGER", "Excuse duration in hours"),
-                Triple("daily_limit_minutes", "INTEGER", "Daily distraction limit in minutes"),
-                Triple("normal_screentime_minutes", "INTEGER", "User normal daily screen time baseline in minutes (default 300 = 5h)")
-            ),
-            listOf("action"),
-            arrayItems = mapOf("packages" to JSONObject().put("type", "STRING"))
         )
     )
 }

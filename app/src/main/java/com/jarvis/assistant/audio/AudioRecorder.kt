@@ -34,11 +34,17 @@ class AudioRecorder(
     private var automaticGainControl: AutomaticGainControl? = null
     private var recordingJob: Job? = null
     private val isRecording = AtomicBoolean(false)
+    private val softwareNoiseSuppressor = AdaptiveNoiseSuppressor(SAMPLE_RATE)
     val isMuted = AtomicBoolean(false)
+
+    fun setNoiseCancellationEnabled(enabled: Boolean) {
+        softwareNoiseSuppressor.enabled = enabled
+    }
 
     @SuppressLint("MissingPermission")
     fun start(scope: CoroutineScope): Boolean {
         if (isRecording.get()) return true
+        softwareNoiseSuppressor.reset()
 
         val minBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
         if (minBufferSize == AudioRecord.ERROR || minBufferSize == AudioRecord.ERROR_BAD_VALUE) {
@@ -118,11 +124,12 @@ class AudioRecorder(
             if (AutomaticGainControl.isAvailable()) {
                 try {
                     automaticGainControl = AutomaticGainControl.create(sessionId)?.apply {
-                        enabled = true
+                        // Disable hardware AGC when software noise cancellation is active so it doesn't pump room noise in pauses
+                        enabled = !softwareNoiseSuppressor.enabled
                     }
-                    Log.i(TAG, "Hardware AutomaticGainControl enabled on session $sessionId")
+                    Log.i(TAG, "Hardware AutomaticGainControl configured (enabled=${!softwareNoiseSuppressor.enabled}) on session $sessionId")
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed to enable AutomaticGainControl: ${e.message}")
+                    Log.w(TAG, "Failed to configure AutomaticGainControl: ${e.message}")
                 }
             }
 
@@ -143,10 +150,9 @@ class AudioRecorder(
                             val readBytes = currentRecord.read(buffer, 0, buffer.size)
                             if (readBytes > 0) {
                                 consecutiveErrors = 0
-                                val freq = AudioUtils.analyzeFrequency(buffer, readBytes, SAMPLE_RATE)
                                 if (!isMuted.get()) {
-                                    val chunkCopy = buffer.copyOf(readBytes)
-                                    onAudioChunk(chunkCopy, freq.amplitude, freq)
+                                    val processed = softwareNoiseSuppressor.process(buffer, readBytes)
+                                    onAudioChunk(processed.pcm, processed.frequencyData.amplitude, processed.frequencyData)
                                 } else {
                                     onAudioChunk(ByteArray(0), 0f, AudioFrequencyData())
                                 }
@@ -248,6 +254,7 @@ class AudioRecorder(
         } finally {
             audioRecord = null
         }
+        softwareNoiseSuppressor.reset()
     }
 
     fun setMuted(muted: Boolean) {

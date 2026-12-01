@@ -465,7 +465,7 @@ class JarvisConversationService : Service() {
                 val history = try {
                     app?.chatRepository?.turns?.value
                         ?.filter { it.id != resolvedTurnId }
-                        ?.takeLast(6)
+                        ?.takeLast(4)
                         ?.flatMap { turn ->
                             buildList {
                                 if (turn.userTranscript.isNotBlank() &&
@@ -637,25 +637,9 @@ class JarvisConversationService : Service() {
             _liveAssistantResponse.value = ""
             _conversationState.value = ConversationState.THINKING
 
-            val canStartLiveService = PermissionHelper.hasRecordAudioPermission(appCtx) &&
-                PermissionHelper.hasNotificationPermission(appCtx)
-            if (canStartLiveService) {
-                enqueuePendingTextEntry(PendingTextEntry(clean, payload, seq, turnId))
-                val startIntent = Intent(appCtx, JarvisConversationService::class.java).setAction(ACTION_START_CONVERSATION)
-                try {
-                    androidx.core.content.ContextCompat.startForegroundService(appCtx, startIntent)
-                } catch (e: Exception) {
-                    Log.w("JarvisService", "startForegroundService failed for typed turn: ${e.message}")
-                    try {
-                        appCtx.startService(startIntent)
-                    } catch (e2: Exception) {
-                        Log.w("JarvisService", "startService failed for typed turn: ${e2.message}")
-                    }
-                }
-                scheduleTypedRestFallback(appCtx, apiKey, clean, payload, seq, turnId = turnId, delayMs = 4_500L)
-            } else {
-                scheduleTypedRestFallback(appCtx, apiKey, clean, payload, seq, turnId = turnId, delayMs = 0L)
-            }
+            // Answer typed/SMS messages immediately via fast REST when no active Live session is already connected,
+            // instead of blocking 4.5s to cold-boot the voice/microphone pipeline.
+            scheduleTypedRestFallback(appCtx, apiKey, clean, payload, seq, turnId = turnId, delayMs = 0L)
         }
 
         fun cancelActiveTaskFromOverlay() {
@@ -842,11 +826,14 @@ class JarvisConversationService : Service() {
     private var lastVerifiedFlowPrompt = ""
     private var autonomousLoopJob: Job? = null
     private val MAX_AUTONOMOUS_STEPS = 25
-    // Mic voice-activity tuning. Raised so room noise no longer flips LISTENING/THINKING when nobody speaks.
-    private val VAD_MIN_THRESHOLD = 0.05f
-    private val VAD_NOISE_MULTIPLIER = 2.0f
-    private val VAD_START_FRAMES = 5
+    // Mic voice-activity tuning. With software noise cancellation active, require solid speech onset
+    // and tolerate natural mid-sentence pauses (~1.15s) so background noise doesn't cut speech short.
+    private val VAD_MIN_THRESHOLD = 0.055f
+    private val VAD_NOISE_MULTIPLIER = 1.95f
+    private val VAD_START_FRAMES = 6
     private val VAD_MIN_UTTERANCE_FRAMES = 10
+    private val VAD_SILENCE_END_MS = 1150L
+    private val VAD_INTERWORD_BUFFER_MS = 900L
     // Loop guard: once tripped, ALL automation tools are refused until the user speaks again.
     @Volatile
     private var autonomousHardStop = false
@@ -2407,16 +2394,16 @@ class JarvisConversationService : Service() {
                         bargeRing.addLast(chunk.copyOf())
                     }
                     run {
-                        // With hardware AcousticEchoCanceler enabled on VOICE_COMMUNICATION:
-                        // - Headset barge-in is ultra-responsive (~60ms).
-                        // - Loudspeaker barge-in triggers reliably above measured AEC residual echo (~80ms).
+                        // With hardware AEC + software AdaptiveNoiseSuppressor:
+                        // Require real vocal mid-band energy so background clatter/fans never cut ARKITAK off mid-speech.
                         val bargeThreshold = if (hasHeadset) {
-                            0.15f
+                            0.16f
                         } else {
-                            maxOf(0.20f, minOf(speakerEchoLevel.coerceAtMost(0.28f) * 1.40f, 0.38f))
+                            maxOf(0.22f, minOf(speakerEchoLevel.coerceAtMost(0.28f) * 1.45f, 0.38f))
                         }
-                        val bargeFrames = if (hasHeadset) 3 else 4
-                        if (amplitude > bargeThreshold) {
+                        val bargeFrames = if (hasHeadset) 4 else 6
+                        val hasSpeechBandBarge = frequencyData.mid >= 0.055f && frequencyData.pitchHz in 75f..1500f
+                        if (amplitude > bargeThreshold && hasSpeechBandBarge) {
                             consecutiveVoicedFrames++
                             if (consecutiveVoicedFrames >= bargeFrames) {
                                 Log.i("JarvisService", "Voice barge-in: owner spoke over assistant (amp=$amplitude, thr=$bargeThreshold, headset=$hasHeadset)")
@@ -2483,13 +2470,14 @@ class JarvisConversationService : Service() {
                     }
                 }
 
-                // Track ambient noise floor adaptively when quiet (capped lower while media is playing)
+                // Track ambient noise floor adaptively ONLY during quiet non-speech gaps,
+                // capped safely so fan/traffic noise never pushes voiceThreshold above normal speaking volume.
                 val mediaMode = isMediaPlaying(now)
-                if (amplitude < 0.10f) {
+                if (!hasSpeechInCurrentUtterance && amplitude < 0.085f) {
                     ambientNoiseFloor = (ambientNoiseFloor * 0.97f + amplitude * 0.03f)
-                        .coerceIn(0.015f, if (mediaMode) 0.035f else 0.10f)
+                        .coerceIn(0.012f, if (mediaMode) 0.030f else 0.055f)
                 }
-                if (mediaMode && ambientNoiseFloor > 0.035f) ambientNoiseFloor = 0.035f
+                if (mediaMode && ambientNoiseFloor > 0.030f) ambientNoiseFloor = 0.030f
 
                 // Maintain pre-speech buffer of recent chunks (for smooth onset capture)
                 synchronized(preSpeechRingBuffer) {
@@ -2499,11 +2487,12 @@ class JarvisConversationService : Service() {
                     preSpeechRingBuffer.addLast(chunk.copyOf())
                 }
 
-                // Dynamic voice threshold: responsive to normal conversational volume (0.035f)
+                // Dynamic voice threshold + speech-formant filter (prevents low rumble / hiss from triggering VAD)
                 var voiceThreshold = maxOf(VAD_MIN_THRESHOLD, ambientNoiseFloor * VAD_NOISE_MULTIPLIER)
                 if (mediaMode) voiceThreshold = minOf(voiceThreshold, 0.075f)
+                val isVocalSpectrum = frequencyData.mid >= 0.020f || amplitude > voiceThreshold * 1.45f
 
-                if (amplitude > voiceThreshold) {
+                if (amplitude > voiceThreshold && isVocalSpectrum) {
                     consecutiveVoicedFrames++
                     lastUserSpeechDetectedTime = now
                     _audioLevel.value = amplitude
@@ -2582,7 +2571,7 @@ class JarvisConversationService : Service() {
                     if (consecutiveVoicedFrames > 0) consecutiveVoicedFrames--
                     val silentDuration = now - lastUserSpeechDetectedTime
 
-                    if (hasSpeechInCurrentUtterance && silentDuration < 450) {
+                    if (hasSpeechInCurrentUtterance && silentDuration < VAD_INTERWORD_BUFFER_MS) {
                         // Keep buffering inter-word pauses so Vosk receives natural continuous audio
                         synchronized(currentUtteranceAudioStream) {
                             if (currentUtteranceAudioStream.size() < 480000) {
@@ -2595,8 +2584,8 @@ class JarvisConversationService : Service() {
                         _audioLevel.value = amplitude
                         _audioFrequency.value = frequencyData
 
-                        // Conversational pause reached (~450ms — safe for natural Hinglish speech with inter-word pauses)
-                        if (silentDuration > 450) {
+                        // Conversational pause reached (~1150ms — tolerates natural breaths/pauses in noisy rooms)
+                        if (silentDuration > VAD_SILENCE_END_MS) {
                             val trainingMode = com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingActive(applicationContext)
                             if (trainingMode) {
                                 val audioSize = synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.size() }
@@ -2798,6 +2787,7 @@ class JarvisConversationService : Service() {
                 }
             }
         }.apply {
+            setNoiseCancellationEnabled(preferences.isNoiseCancellationEnabled)
             setMuted(preferences.isMicMuted)
             if (start(serviceScope)) {
                 micWatchdogJob?.cancel()
@@ -5318,13 +5308,8 @@ class JarvisConversationService : Service() {
         }
 
         if (!_isSessionOn.value) {
-            enqueuePendingTextEntry(PendingTextEntry(clean, effectivePayload, seq, turnId))
-            if (PermissionHelper.hasAllRequiredPermissions(this)) {
-                beginActiveConversation()
-                scheduleTypedRestFallback(applicationContext, apiKey, clean, effectivePayload, seq, turnId = turnId, delayMs = 4_500L)
-            } else {
-                scheduleTypedRestFallback(applicationContext, apiKey, clean, effectivePayload, seq, turnId = turnId, delayMs = 0L)
-            }
+            // Answer typed/SMS turns immediately via REST instead of sleeping 4.5s to cold-boot voice/mic.
+            scheduleTypedRestFallback(applicationContext, apiKey, clean, effectivePayload, seq, turnId = turnId, delayMs = 0L)
             return
         }
 
@@ -5338,15 +5323,11 @@ class JarvisConversationService : Service() {
                 effectivePayload,
                 seq,
                 turnId = turnId,
-                delayMs = if (sent) 9_000L else 1_500L
+                delayMs = if (sent) 4_000L else 0L
             )
         } else {
-            if (ws != null) {
-                ws.enqueueOrSendClientContent(effectivePayload)
-            } else {
-                enqueuePendingTextEntry(PendingTextEntry(clean, effectivePayload, seq, turnId))
-            }
-            scheduleTypedRestFallback(applicationContext, apiKey, clean, effectivePayload, seq, turnId = turnId, delayMs = 4_500L)
+            // WebSocket still reconnecting/warming up: answer right away via REST instead of waiting 4.5s.
+            scheduleTypedRestFallback(applicationContext, apiKey, clean, effectivePayload, seq, turnId = turnId, delayMs = 0L)
         }
     }
 

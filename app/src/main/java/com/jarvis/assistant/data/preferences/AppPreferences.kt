@@ -87,6 +87,7 @@ class AppPreferences(context: Context) {
         private const val KEY_ORB_SCALE = "key_orb_scale"
         private const val KEY_ORB_HUE = "key_orb_hue"
         private const val KEY_CUSTOM_ENDPOINT = "key_custom_endpoint"
+        private const val KEY_NOISE_CANCELLATION_ENABLED = "key_noise_cancellation_enabled"
     }
 
     var isOwnerVoiceEnabled: Boolean
@@ -373,6 +374,10 @@ class AppPreferences(context: Context) {
     var isMicMuted: Boolean
         get() = prefs.getBoolean(KEY_MIC_MUTED, false)
         set(value) = prefs.edit().putBoolean(KEY_MIC_MUTED, value).apply()
+
+    var isNoiseCancellationEnabled: Boolean
+        get() = prefs.getBoolean(KEY_NOISE_CANCELLATION_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_NOISE_CANCELLATION_ENABLED, value).apply()
 
     var isSilentExecutionMode: Boolean
         get() = prefs.getBoolean(KEY_SILENT_EXECUTION_MODE, false)

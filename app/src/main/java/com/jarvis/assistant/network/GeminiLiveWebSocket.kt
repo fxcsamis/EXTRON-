@@ -141,10 +141,10 @@ class GeminiLiveWebSocket(
                 if (profile == SetupProfile.FULL) {
                     put("realtime_input_config", JSONObject().apply {
                         put("automatic_activity_detection", JSONObject().apply {
-                            put("start_of_speech_sensitivity", "START_SENSITIVITY_HIGH")
+                            put("start_of_speech_sensitivity", "START_SENSITIVITY_LOW")
                             put("end_of_speech_sensitivity", "END_SENSITIVITY_LOW")
-                            put("prefix_padding_ms", 120)
-                            put("silence_duration_ms", 750)
+                            put("prefix_padding_ms", 220)
+                            put("silence_duration_ms", 1200)
                         })
                     })
                 }

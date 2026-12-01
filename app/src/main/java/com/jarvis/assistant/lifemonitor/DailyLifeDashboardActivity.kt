@@ -94,14 +94,13 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
         binding.btnStartClassFocus.setOnClickListener {
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    FocusAndDisciplineController.startFocusSession(
-                        this@DailyLifeDashboardActivity,
-                        FocusAndDisciplineController.MODE_CLASS,
-                        "Class Session",
-                        60
+                    com.arkotak.guardian.focus.FocusEngine.startFocus(
+                        context = this@DailyLifeDashboardActivity,
+                        profile = com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_CLASS,
+                        durationMinutes = 60
                     )
                 }
-                HudPopup.toast(this@DailyLifeDashboardActivity, res.optString("message"))
+                HudPopup.toast(this@DailyLifeDashboardActivity, res.message)
                 refreshDashboard()
             }
         }
@@ -109,14 +108,13 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
         binding.btnStartOfficeFocus.setOnClickListener {
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    FocusAndDisciplineController.startFocusSession(
-                        this@DailyLifeDashboardActivity,
-                        FocusAndDisciplineController.MODE_OFFICE,
-                        "Office Focus Block",
-                        120
+                    com.arkotak.guardian.focus.FocusEngine.startFocus(
+                        context = this@DailyLifeDashboardActivity,
+                        profile = com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_OFFICE,
+                        durationMinutes = 120
                     )
                 }
-                HudPopup.toast(this@DailyLifeDashboardActivity, res.optString("message"))
+                HudPopup.toast(this@DailyLifeDashboardActivity, res.message)
                 refreshDashboard()
             }
         }
@@ -124,14 +122,13 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
         binding.btnStartPanicFocus.setOnClickListener {
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    FocusAndDisciplineController.startFocusSession(
-                        this@DailyLifeDashboardActivity,
-                        FocusAndDisciplineController.MODE_PANIC_FOCUS,
-                        "Temporary High-Focus Panic Mode",
-                        45
+                    com.arkotak.guardian.focus.FocusEngine.startFocus(
+                        context = this@DailyLifeDashboardActivity,
+                        profile = com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_DEEP_WORK_50,
+                        durationMinutes = 45
                     )
                 }
-                HudPopup.toast(this@DailyLifeDashboardActivity, res.optString("message"))
+                HudPopup.toast(this@DailyLifeDashboardActivity, res.message)
                 refreshDashboard()
             }
         }
@@ -139,24 +136,31 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
         binding.btnEmergencyOverride.setOnClickListener {
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    FocusAndDisciplineController.endFocusSession(
-                        this@DailyLifeDashboardActivity,
-                        confirmedByUser = true,
-                        isEmergencyOverride = true,
-                        overrideReason = "Dashboard Emergency Override"
+                    com.arkotak.guardian.focus.FocusEngine.endFocus(
+                        context = this@DailyLifeDashboardActivity,
+                        confirmed = true,
+                        reason = "Dashboard Override"
                     )
                 }
-                HudPopup.toast(this@DailyLifeDashboardActivity, res.optString("message"))
+                withContext(Dispatchers.IO) {
+                    com.arkotak.guardian.strike.StrikeModeEngine.grantEmergencyException(
+                        context = this@DailyLifeDashboardActivity,
+                        durationMinutes = 60,
+                        reason = "Dashboard Emergency Override"
+                    )
+                }
+                HudPopup.toast(this@DailyLifeDashboardActivity, res.message)
                 refreshDashboard()
             }
         }
 
         binding.btnCheckStrike.setOnClickListener {
             lifecycleScope.launch {
-                val res = withContext(Dispatchers.IO) {
-                    FocusAndDisciplineController.evaluateStrikeDiscipline(this@DailyLifeDashboardActivity)
+                val st = withContext(Dispatchers.IO) {
+                    com.arkotak.guardian.strike.StrikeModeEngine.evaluateStrike(this@DailyLifeDashboardActivity)
                 }
-                showTextDialog("Strike & Discipline Status", res.optString("message"))
+                val body = "Stage: ${st.stage.label}\nUsage: ${st.todayScreenTimeMinutes}m / ${st.dailyLimitMinutes}m (${st.usagePercent}%)\nShield Score: ${st.shieldScore}/100"
+                showTextDialog("Arkotak Guardian Strike Status", body)
                 refreshDashboard()
             }
         }
@@ -203,13 +207,14 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
             else -> "Active • Local Room + Screen/Unlock Tracking ON"
         }
 
-        val focus = LifeMonitorPreferences.getActiveFocusState(this)
-        val strike = LifeMonitorPreferences.getStrikeLevel(this)
-        val excuse = LifeMonitorPreferences.getActiveExcuse(this)
+        val focus = com.arkotak.guardian.focus.FocusEngine.getStatus(this)
+        val snap = com.arkotak.guardian.data.GuardianRepository.getInstance(this).dataStore.getHotSnapshot()
         binding.tvFocusStrikeStatus.text = buildString {
-            append(if (focus.isActive) "Active Focus: ${focus.mode} (${focus.title})" else "Focus: Idle")
-            append("\nStrike Level: $strike / 4")
-            if (!excuse.isNullOrBlank()) append(" • Excused ($excuse)")
+            append(if (focus.isActive) "Active Focus: ${focus.profileName} (${focus.remainingMinutes()}m left)" else "Focus: Idle")
+            append("\nGuardian Strike: ${if (snap.strikeModeEnabled) "${snap.strikeDailyLimitMinutes}m/day cap" else "Disabled"}")
+            if (snap.strikeExceptionUntilMs > System.currentTimeMillis() && snap.strikeExceptionReason.isNotBlank()) {
+                append(" • Excused (${snap.strikeExceptionReason})")
+            }
         }
 
         lifecycleScope.launch {

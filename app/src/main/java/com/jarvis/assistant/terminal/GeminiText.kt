@@ -47,15 +47,19 @@ object GeminiText {
     private val FALLBACK_MODELS = listOf("gemini-flash-latest", "gemini-2.5-flash")
     private const val PREFS = "terminal"
     private const val K_MODEL = "agent_model"
+    private const val K_CACHED_AUTO_MODEL = "cached_auto_model"
+    private const val K_CACHED_AUTO_KEY_HASH = "cached_auto_key_hash"
+    private const val K_CACHED_AUTO_AT = "cached_auto_at"
+    private const val AUTO_MODEL_TTL_MS = 24 * 3_600_000L
 
     @Volatile
     internal var postOverrideForTest: (suspend (url: String, apiKey: String, payload: JSONObject) -> HttpPostResponse)? = null
 
     private val http by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .callTimeout(75, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .callTimeout(60, TimeUnit.SECONDS)
             .build()
     }
 
@@ -69,6 +73,16 @@ object GeminiText {
             if (name.isNullOrBlank()) remove(K_MODEL) else putString(K_MODEL, name.trim())
         }.apply()
         cachedModel = null
+    }
+
+    private fun clearCachedAutoModel(ctx: Context) {
+        cachedModel = null
+        try {
+            ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .remove(K_CACHED_AUTO_MODEL)
+                .remove(K_CACHED_AUTO_AT)
+                .apply()
+        } catch (_: Exception) {}
     }
 
     private fun compareVersions(a: List<Int>, b: List<Int>): Int {
@@ -97,6 +111,17 @@ object GeminiText {
         modelOverride(ctx)?.let { return it }
         cachedModel?.let { return it }
         if (postOverrideForTest != null) return FALLBACK_MODELS.last()
+
+        val keyHash = apiKey.hashCode()
+        val sp = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val persisted = sp.getString(K_CACHED_AUTO_MODEL, null)?.takeIf { it.isNotBlank() }
+        val persistedKey = sp.getInt(K_CACHED_AUTO_KEY_HASH, 0)
+        val persistedAt = sp.getLong(K_CACHED_AUTO_AT, 0L)
+        if (persisted != null && persistedKey == keyHash && (System.currentTimeMillis() - persistedAt) < AUTO_MODEL_TTL_MS) {
+            cachedModel = persisted
+            return persisted
+        }
+
         onProgress("looking up the newest Gemini model for this key")
         val picked = withContext(Dispatchers.IO) {
             try {
@@ -125,6 +150,13 @@ object GeminiText {
         }
         val chosen = picked ?: FALLBACK_MODEL
         cachedModel = chosen
+        if (picked != null) {
+            sp.edit()
+                .putString(K_CACHED_AUTO_MODEL, chosen)
+                .putInt(K_CACHED_AUTO_KEY_HASH, keyHash)
+                .putLong(K_CACHED_AUTO_AT, System.currentTimeMillis())
+                .apply()
+        }
         return chosen
     }
 
@@ -141,7 +173,12 @@ object GeminiText {
         }
     }
 
-    private fun buildBody(system: String, turns: List<Pair<String, String>>, json: Boolean): JSONObject {
+    private fun buildBody(
+        system: String,
+        turns: List<Pair<String, String>>,
+        json: Boolean,
+        disableThinking: Boolean = true
+    ): JSONObject {
         val contents = JSONArray()
         for ((role, text) in turns) {
             contents.put(
@@ -151,6 +188,9 @@ object GeminiText {
             )
         }
         val gen = JSONObject().put("temperature", 0.45)
+        if (disableThinking) {
+            gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+        }
         if (json) gen.put("responseMimeType", "application/json")
         return JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
@@ -162,9 +202,13 @@ object GeminiText {
         system: String,
         contents: JSONArray,
         tools: JSONArray,
-        temperature: Float
+        temperature: Float,
+        disableThinking: Boolean = true
     ): JSONObject {
         val gen = JSONObject().put("temperature", temperature.toDouble())
+        if (disableThinking) {
+            gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+        }
         val root = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("contents", contents)
@@ -239,13 +283,14 @@ object GeminiText {
             val list = models.toList()
             var mi = 0
             var useJson = json
+            var disableThinking = true
             var attempt = 0
             var lastError = "no answer"
             while (attempt < 7 && mi < list.size) {
                 attempt++
                 val m = list[mi]
                 onProgress("asking $m (try $attempt)")
-                val payload = buildBody(system, turns, useJson)
+                val payload = buildBody(system, turns, useJson, disableThinking)
                 try {
                     val resp = executePost("$BASE/models/$m:generateContent", apiKey, payload)
                     val text = resp.body
@@ -257,10 +302,14 @@ object GeminiText {
                             lastError = "$m returned no text"
                             onProgress("$m returned an empty answer; retrying")
                             useJson = false
-                            delay(1_000L)
+                            delay(400L)
                         }
                         resp.code == 401 || resp.code == 403 || (resp.code == 400 && msg.contains("API key", ignoreCase = true)) ->
                             return@withContext Reply(null, "The Gemini API key was rejected (HTTP ${resp.code}): $msg")
+                        resp.code == 400 && disableThinking && msg.contains("thinking", ignoreCase = true) -> {
+                            lastError = "HTTP 400: $msg"
+                            disableThinking = false
+                        }
                         resp.code == 400 && useJson -> {
                             lastError = "HTTP 400: $msg"
                             onProgress("HTTP 400 ($msg); retrying without JSON mode")
@@ -268,7 +317,7 @@ object GeminiText {
                         }
                         resp.code == 404 -> {
                             lastError = "model $m not found"
-                            cachedModel = null
+                            clearCachedAutoModel(ctx)
                             onProgress("model $m not found; trying the next one")
                             mi++
                         }
@@ -331,11 +380,12 @@ object GeminiText {
         var mi = 0
         var round = 0
         var retriesThisRound = 0
+        var disableThinking = true
         var lastError = "no answer"
 
         while (round < maxToolRounds && mi < modelList.size) {
             val activeModel = modelList[mi]
-            val payload = buildToolsBody(system, contents, tools, temperature)
+            val payload = buildToolsBody(system, contents, tools, temperature, disableThinking)
             try {
                 val resp = executePost("$BASE/models/$activeModel:generateContent", apiKey, payload)
                 val body = resp.body
@@ -347,7 +397,7 @@ object GeminiText {
                             lastError = "$activeModel returned empty candidate"
                             retriesThisRound++
                             if (retriesThisRound >= 2) break
-                            delay(800L)
+                            delay(500L)
                             continue
                         }
                         val calls = extractFunctionCalls(parts)
@@ -359,7 +409,7 @@ object GeminiText {
                             lastError = "$activeModel returned no text"
                             retriesThisRound++
                             if (retriesThisRound >= 2) break
-                            delay(800L)
+                            delay(500L)
                             continue
                         }
 
@@ -392,6 +442,10 @@ object GeminiText {
                     }
                     resp.code == 401 || resp.code == 403 || (resp.code == 400 && msg.contains("API key", ignoreCase = true)) ->
                         return@withContext ToolChatReply(null, "The Gemini API key was rejected (HTTP ${resp.code}): $msg", executedRecords)
+                    resp.code == 400 && disableThinking && msg.contains("thinking", ignoreCase = true) -> {
+                        lastError = "HTTP 400: $msg"
+                        disableThinking = false
+                    }
                     resp.code == 400 && (msg.contains("tools", ignoreCase = true) || msg.contains("function", ignoreCase = true)) -> {
                         Log.w(TAG, "Endpoint rejected tools declaration ($msg); falling back to plain chat")
                         val fallback = chat(ctx, apiKey, system, turns, json = false)
@@ -399,7 +453,7 @@ object GeminiText {
                     }
                     resp.code == 404 -> {
                         lastError = "model $activeModel not found"
-                        cachedModel = null
+                        clearCachedAutoModel(ctx)
                         mi++
                         retriesThisRound = 0
                     }
@@ -437,7 +491,7 @@ object GeminiText {
                 executePost(
                     "$BASE/models/$activeModel:generateContent",
                     apiKey,
-                    buildToolsBody(system, summaryPrompt, JSONArray(), temperature)
+                    buildToolsBody(system, summaryPrompt, JSONArray(), temperature, disableThinking)
                 )
             }.getOrNull()
             val finalText = finalResp?.takeIf { it.code in 200..299 }?.let { runCatching { extractText(it.body) }.getOrNull() }

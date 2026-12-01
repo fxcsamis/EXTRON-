@@ -294,6 +294,7 @@ class BootReceiver : BroadcastReceiver() {
                     com.jarvis.assistant.lifemonitor.SmartRoutineScheduler.rescheduleAllAlarms(context.applicationContext)
                     com.jarvis.assistant.automation.scheduler.ScheduledTaskManager.rescheduleActiveOnBoot(context.applicationContext)
                     com.jarvis.assistant.gaming.GamingModeEngine.getInstance(context.applicationContext).recoverAfterRebootIfNeeded()
+                    com.arkotak.guardian.scheduler.GuardianScheduler.rescheduleAll(context.applicationContext)
                 }
             } catch (_: Throwable) {}
         }.start()
