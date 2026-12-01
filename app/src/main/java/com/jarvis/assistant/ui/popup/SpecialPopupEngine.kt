@@ -85,6 +85,16 @@ object SpecialPopupEngine {
     private var visibleOnScreen: Boolean = false
 
     @Volatile
+    internal var overlayPresenter: (Context) -> Boolean = { c ->
+        SpecialPopupOverlay.showOrUpdate(c)
+    }
+
+    @Volatile
+    internal var overlayDismisser: () -> Unit = {
+        SpecialPopupOverlay.dismiss()
+    }
+
+    @Volatile
     internal var popupLauncher: (Context, Intent) -> Boolean = { c, i ->
         ActivityLauncherHelper.startActivitySafely(c, i)
     }
@@ -95,6 +105,8 @@ object SpecialPopupEngine {
     }
 
     internal fun resetForTest() {
+        overlayPresenter = { c -> SpecialPopupOverlay.showOrUpdate(c) }
+        overlayDismisser = { SpecialPopupOverlay.dismiss() }
         popupLauncher = { c, i -> ActivityLauncherHelper.startActivitySafely(c, i) }
         followUpExecutor = { c, text ->
             com.jarvis.assistant.background.JarvisConversationService.sendTextMessage(c, text)
@@ -109,7 +121,7 @@ object SpecialPopupEngine {
         visibleOnScreen = visible
     }
 
-    fun isPopupActiveOrOpen(): Boolean = visibleOnScreen || _state.value.isOpen
+    fun isPopupActiveOrOpen(): Boolean = visibleOnScreen || _state.value.isOpen || SpecialPopupOverlay.isShowing()
 
     fun setUpdating(updating: Boolean, status: String = "") {
         _state.update { cur ->
@@ -169,6 +181,7 @@ object SpecialPopupEngine {
     fun closePopup() {
         visibleOnScreen = false
         _state.update { it.copy(isOpen = false, isUpdating = false, updatingStatus = "") }
+        runCatching { overlayDismisser() }
     }
 
     /** Handles `special_popup` tool invocations from Live Voice, Typed Chat, or REST turns. */
@@ -540,6 +553,21 @@ object SpecialPopupEngine {
     }
 
     private fun launchPopupActivity(ctx: Context): Boolean {
+        val canDrawOverlay = try {
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M ||
+                android.provider.Settings.canDrawOverlays(ctx)
+        } catch (_: Throwable) {
+            false
+        }
+        if (canDrawOverlay) {
+            val shownAsOverlay = try {
+                overlayPresenter(ctx)
+            } catch (e: Exception) {
+                Log.w(TAG, "overlayPresenter failed: ${e.message}")
+                false
+            }
+            if (shownAsOverlay) return true
+        }
         val intent = SpecialPopupActivity.createIntent(ctx)
         return try {
             popupLauncher(ctx, intent)
@@ -552,7 +580,7 @@ object SpecialPopupEngine {
     /**
      * Produces a self-contained, CSP-protected HTML5 document ready for [android.webkit.WebView],
      * injecting the two-way `window.Arkitak` bridge, `window.ARKITAK_STATE`, live DOM patcher,
-     * and clean atmospheric defaults while giving ARKITAK's CSS/HTML complete creative freedom.
+     * and Cyber-Glass HUD defaults while giving ARKITAK's CSS/HTML complete creative freedom.
      */
     fun composeDocument(s: SpecialPopupState): String {
         val cspMeta = """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: android.resource:; font-src 'self' data:;">"""
@@ -561,11 +589,12 @@ object SpecialPopupEngine {
             <style id="arkitak-base-style">
               :root {
                 --ark-accent: ${s.accentColorHex};
-                --ark-bg: #071326;
-                --ark-card: rgba(13, 30, 58, 0.78);
-                --ark-border: rgba(56, 189, 248, 0.24);
+                --ark-bg: #050C1B;
+                --ark-card: rgba(14, 30, 62, 0.50);
+                --ark-glass: rgba(18, 40, 82, 0.44);
+                --ark-border: rgba(125, 211, 252, 0.24);
                 --ark-text: #F1F7FF;
-                --ark-muted: #94B3D8;
+                --ark-muted: #93B5DC;
               }
               * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
               html, body {
@@ -576,28 +605,75 @@ object SpecialPopupEngine {
                 line-height: 1.45;
                 overflow-x: hidden;
               }
-              body { padding: 14px 14px 20px 14px; }
+              body {
+                padding: 14px 14px 20px 14px;
+                background-image:
+                  radial-gradient(circle at 12% 4%, rgba(56, 189, 248, 0.16), transparent 44%),
+                  radial-gradient(circle at 92% 85%, rgba(129, 140, 248, 0.14), transparent 46%),
+                  linear-gradient(rgba(125, 211, 252, 0.03) 1px, transparent 1px),
+                  linear-gradient(90deg, rgba(125, 211, 252, 0.03) 1px, transparent 1px);
+                background-size: auto, auto, 24px 24px, 24px 24px;
+              }
               button, [role="button"], .ark-btn {
                 cursor: pointer;
                 min-height: 44px;
                 font-family: inherit;
-                transition: transform 0.14s ease, opacity 0.14s ease;
+                transition: transform 0.14s ease, opacity 0.14s ease, box-shadow 0.18s ease;
               }
               button:active, [role="button"]:active, .ark-btn:active { transform: scale(0.97); opacity: 0.88; }
-              .ark-card {
-                background: var(--ark-card);
+              .ark-card, .ark-glass, .ark-hero, .ark-tile {
+                background: linear-gradient(145deg, rgba(18, 40, 80, 0.52), rgba(7, 16, 36, 0.68));
+                backdrop-filter: blur(18px);
+                -webkit-backdrop-filter: blur(18px);
                 border: 1px solid var(--ark-border);
-                border-radius: 16px;
+                box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+                border-radius: 18px;
                 padding: 14px;
                 margin-bottom: 12px;
+                position: relative;
+                overflow: hidden;
               }
-              .ark-chip {
+              .ark-grid {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 10px;
+                margin-bottom: 12px;
+              }
+              .ark-grid > .ark-card, .ark-grid > .ark-tile { margin-bottom: 0; }
+              .ark-kpi {
+                font-size: 30px;
+                font-weight: 800;
+                letter-spacing: -0.02em;
+                background: linear-gradient(120deg, #FFFFFF 15%, var(--ark-accent) 95%);
+                -webkit-background-clip: text;
+                -webkit-text-fill-color: transparent;
+              }
+              .ark-label {
+                font-size: 10.5px;
+                text-transform: uppercase;
+                letter-spacing: 0.12em;
+                color: var(--ark-muted);
+                font-weight: 700;
+              }
+              .ark-chip, .ark-badge {
                 display: inline-flex; align-items: center; gap: 6px;
                 padding: 6px 12px; border-radius: 999px;
                 background: rgba(56, 189, 248, 0.14);
-                border: 1px solid rgba(56, 189, 248, 0.35);
+                border: 1px solid rgba(125, 211, 252, 0.36);
+                box-shadow: 0 0 14px rgba(56, 189, 248, 0.14);
                 color: var(--ark-text); font-size: 12px; font-weight: 600;
               }
+              .ark-btn {
+                display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+                padding: 10px 14px; border-radius: 14px;
+                background: linear-gradient(135deg, rgba(56, 189, 248, 0.24), rgba(99, 102, 241, 0.22));
+                border: 1px solid rgba(125, 211, 252, 0.42);
+                color: #F8FAFC; font-weight: 700; font-size: 12.5px;
+              }
+              @keyframes arkPulse { 0%, 100% { opacity: 0.72; } 50% { opacity: 1; } }
+              @keyframes arkFloat { 0%, 100% { transform: translateY(0px); } 50% { transform: translateY(-3px); } }
+              .ark-pulse { animation: arkPulse 2.6s ease-in-out infinite; }
+              .ark-float { animation: arkFloat 3.4s ease-in-out infinite; }
             </style>
         """.trimIndent()
         val customCssBlock = if (s.rawCss.isNotBlank()) "<style id=\"arkitak-custom-style\">\n${s.rawCss}\n</style>" else ""

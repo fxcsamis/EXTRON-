@@ -377,19 +377,14 @@ class InstantBlockerAndProcessTextTest {
         assertTrue(rootContent.onTouchEvent(touchEvent))
         touchEvent.recycle()
 
-        assertNotNull(decor.findViewWithTag<View>("dragon_guardian_stage"))
-        val headline = decor.findViewWithTag<TextView>("blocker_headline")
-        assertNotNull(headline)
-        assertEquals("App Blocked", headline.text.toString())
-        assertNotNull(decor.findViewWithTag<EditText>("blocker_chat_input"))
-
-        // Tapping Emergency Override reveals in-view frosted confirmation card
-        val btnOverride = decor.findViewWithTag<View>("btn_emergency_override")
-        val confirmCard = decor.findViewWithTag<View>("override_confirm_card")
-        assertEquals(View.GONE, confirmCard.visibility)
-        btnOverride.performClick()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(View.VISIBLE, confirmCard.visibility)
+        val bg = rootContent.background as? android.graphics.drawable.ColorDrawable
+        assertEquals(android.graphics.Color.BLACK, bg?.color)
+        assertNotNull(decor.findViewWithTag<View>("blocker_arkitak_artwork"))
+        assertNotNull(decor.findViewWithTag<View>("blocker_effects_layer"))
+        assertEquals(null, decor.findViewWithTag<View>("dragon_guardian_stage"))
+        assertEquals(null, decor.findViewWithTag<View>("blocker_headline"))
+        assertEquals(null, decor.findViewWithTag<EditText>("blocker_chat_input"))
+        assertEquals(null, decor.findViewWithTag<View>("btn_emergency_override"))
     }
 
     @Test

@@ -914,7 +914,7 @@ internal object CoreToolDeclarations {
 
         JSONObject().apply {
             put("name", "special_popup")
-            put("description", "ARKITAK's own unlimited, self-designed interactive Special Popup canvas. NO fixed layout: design bespoke HTML5 + CSS3 + SVG/Canvas + JS UIs dynamically for Weather, Tools, System Health, Quizzes, Comparisons, Briefings, Calculators, or ANY rich visual response instead of plain text walls, AND evolve/update/modify/add features to open or saved popups in real time. Use inline CSS/SVG/JS (never external CDN URLs) and wire interactive follow-up buttons to window.Arkitak.ask('...'). Always fetch real facts first (e.g. public_api / builtin_chrome_search / tool_registry) before rendering metrics.")
+            put("description", "ARKITAK's floating Cyber-Glass overlay canvas (displays over any app just like the floating avatar). NO fixed layout: craft premium glassy/cyber-HUD HTML5 + CSS3 + SVG/Canvas + JS UIs dynamically for Weather, Tools, System Health, Quizzes, Comparisons, Briefings, or ANY rich visual response instead of plain text walls, AND evolve/modify/add features in real time. Use frosted glass cards (backdrop-filter blur, neon hairline borders, .ark-grid bento tiles, .ark-kpi glowing typography), inline CSS/SVG/JS (zero external CDNs), and wire buttons to window.Arkitak.ask('...'). ALWAYS fetch real facts first (public_api / get_current_location / builtin_chrome_search / tool_registry) and NEVER show '--°C' or placeholder dashes.")
             put("parameters", JSONObject().apply {
                 put("type", "OBJECT")
                 put("properties", JSONObject().apply {

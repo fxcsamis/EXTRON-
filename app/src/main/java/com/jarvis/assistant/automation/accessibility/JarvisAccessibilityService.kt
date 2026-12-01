@@ -250,9 +250,14 @@ class JarvisAccessibilityService : AccessibilityService() {
                     topAppWin = w
                 }
             } else if (wType == AccessibilityWindowInfo.TYPE_SYSTEM) {
+                if (wPkg == packageName) continue
+                val isRealSystemCover = wPkg == "com.android.systemui" ||
+                    wPkg in launchers ||
+                    wPkg.contains("launcher", ignoreCase = true)
+                if (!isRealSystemCover) continue
                 val bounds = Rect()
                 runCatching { w.getBoundsInScreen(bounds) }
-                val isFullOrShade = bounds.height() > (displayHeight * 0.35f)
+                val isFullOrShade = bounds.height() > (displayHeight * 0.48f)
                 if (isFullOrShade && layer >= topSystemCoverLayer) {
                     topSystemCoverLayer = layer
                     topSystemCoverPkg = wPkg
@@ -359,8 +364,15 @@ class JarvisAccessibilityService : AccessibilityService() {
             val snap = inspectTopForegroundSnapshot()
             val isContentOrScrollTrigger = eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
                 eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+            val eventIsBlockedAppOpening = eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                pkg.isNotBlank() &&
+                pkg != packageName &&
+                !pkg.contains("systemui", ignoreCase = true) &&
+                !pkg.contains("inputmethod", ignoreCase = true) &&
+                !pkg.contains("keyboard", ignoreCase = true) &&
+                com.jarvis.assistant.lifemonitor.FocusAndDisciplineController.isPackageBlockedNow(this, pkg)
 
-            if (snap.isScreenLockedOrOff || snap.isHomeOrLauncher || snap.isSystemUiOrRecents) {
+            if ((snap.isScreenLockedOrOff || snap.isHomeOrLauncher || snap.isSystemUiOrRecents) && !eventIsBlockedAppOpening) {
                 if (com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.isShowing()) {
                     com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.dismiss()
                 }
@@ -370,11 +382,15 @@ class JarvisAccessibilityService : AccessibilityService() {
             } else {
                 val activeRootPkg = snap.activeRootPackage
                 val topAppPkg = snap.topAppPackage
+                // Events emitted by ARKITAK's own focusable AccessibilityOverlay / floating overlay while a third-party app is top
+                // MUST NOT be treated as leaving the blocked app (otherwise the shield dismisses itself in a blinking loop!).
+                val eventFromOwnOverlay = pkg == packageName && topAppPkg.isNotBlank() && topAppPkg != packageName
                 val eventIsSystemUiOrIme = pkg.contains("systemui", ignoreCase = true) ||
                     pkg.contains("inputmethod", ignoreCase = true) ||
                     pkg.contains("keyboard", ignoreCase = true)
 
                 val candidatePkg = when {
+                    eventFromOwnOverlay -> topAppPkg
                     !isContentOrScrollTrigger && !eventIsSystemUiOrIme && pkg.isNotBlank() -> pkg
                     topAppPkg.isNotBlank() -> topAppPkg
                     else -> activeRootPkg
@@ -407,7 +423,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                 }
 
                 val activeShieldPkg = com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay.currentBlockedPackage()
-                if (activeShieldPkg.isNotBlank() && !shieldedNow) {
+                if (activeShieldPkg.isNotBlank() && !shieldedNow && !eventFromOwnOverlay) {
                     val leftBlockedApp = com.jarvis.assistant.lifemonitor.InstantBlockShieldOverlay
                         .shouldDismissForForegroundSnapshot(this, activeShieldPkg, snap) ||
                         !com.jarvis.assistant.lifemonitor.FocusAndDisciplineController.isPackageBlockedNow(this, activeShieldPkg) ||

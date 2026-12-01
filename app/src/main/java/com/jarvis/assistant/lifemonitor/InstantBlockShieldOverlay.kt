@@ -264,26 +264,26 @@ object InstantBlockShieldOverlay {
             else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
         }
 
-        @Suppress("DEPRECATION")
         val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_DIM_BEHIND or
-            WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             windowType,
             flags,
-            PixelFormat.TRANSLUCENT
+            PixelFormat.OPAQUE
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            dimAmount = 0.70f
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            gravity = Gravity.FILL
+            x = 0
+            y = 0
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0
+                isFitInsetsIgnoringVisibility = true
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                blurBehindRadius = 96
             }
         }
 
@@ -302,14 +302,6 @@ object InstantBlockShieldOverlay {
                 } else {
                     false
                 }
-            }
-            ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-                val safe = insets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-                )
-                val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-                applySafeInsets(safe.top, safe.bottom, ime.bottom)
-                insets
             }
         }
 
@@ -337,6 +329,9 @@ object InstantBlockShieldOverlay {
         mainHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
     }
 
+    @Volatile
+    private var activeAudioFocusRequest: android.media.AudioFocusRequest? = null
+
     private fun pauseBackgroundMediaIfPlaying(ctx: Context) {
         mediaPauseHookForTest?.let { hook ->
             runCatching { hook(ctx) }
@@ -344,11 +339,45 @@ object InstantBlockShieldOverlay {
         }
         runCatching {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            if (!am.isMusicActive) return
-            val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE)
-            val up = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE)
-            am.dispatchMediaKeyEvent(down)
-            am.dispatchMediaKeyEvent(up)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (activeAudioFocusRequest == null) {
+                    val attrs = android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setAudioAttributes(attrs)
+                        .setOnAudioFocusChangeListener { }
+                        .build()
+                    if (am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                        activeAudioFocusRequest = req
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            }
+            if (am.isMusicActive) {
+                val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE)
+                val up = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE)
+                am.dispatchMediaKeyEvent(down)
+                am.dispatchMediaKeyEvent(up)
+            }
+        }
+    }
+
+    private fun releaseAudioFocus(ctx: Context?) {
+        val req = activeAudioFocusRequest
+        activeAudioFocusRequest = null
+        val c = ctx ?: return
+        runCatching {
+            val am = c.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
+                am.abandonAudioFocusRequest(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
         }
     }
 
@@ -390,10 +419,12 @@ object InstantBlockShieldOverlay {
         mainHandler.removeCallbacks(watchdogRunnable)
         val primaryView = attachedView
         val wm = attachedWindowManager
+        val ctx = attachedAppContext
         attachedView = null
         attachedWindowManager = null
         attachedAppContext = null
         activeBlockedPackage = ""
+        releaseAudioFocus(ctx)
 
         val toRemove = LinkedHashSet<GuardianBlockerView>()
         synchronized(trackedViews) {

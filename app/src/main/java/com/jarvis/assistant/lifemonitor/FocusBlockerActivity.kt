@@ -102,25 +102,24 @@ class FocusBlockerActivity : AppCompatActivity() {
 
     private fun configureBlurredGlassWindow() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
         window.addFlags(
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_DIM_BEHIND or
-                WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         )
         window.attributes = window.attributes.apply {
-            dimAmount = 0.70f
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0
+                isFitInsetsIgnoringVisibility = true
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                blurBehindRadius = 96
             }
         }
         @Suppress("DEPRECATION")
-        window.statusBarColor = Color.TRANSPARENT
+        window.statusBarColor = Color.BLACK
         @Suppress("DEPRECATION")
-        window.navigationBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.BLACK
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
@@ -132,6 +131,7 @@ class FocusBlockerActivity : AppCompatActivity() {
             val ctrl = WindowInsetsControllerCompat(window, window.decorView)
             ctrl.isAppearanceLightStatusBars = false
             ctrl.isAppearanceLightNavigationBars = false
+            ctrl.hide(WindowInsetsCompat.Type.systemBars())
             ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         } catch (_: Throwable) {
         }

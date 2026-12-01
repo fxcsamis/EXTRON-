@@ -5569,6 +5569,7 @@ class JarvisConversationService : Service() {
     private var wakeHealthJob: Job? = null
     private var lastWakeRestartAt = 0L
     private var recordingCallback: AudioManager.AudioRecordingCallback? = null
+    private var voskModelWaitJob: Job? = null
 
     private fun wakeLog(message: String) {
         Log.i("JarvisService", message)
@@ -5622,6 +5623,8 @@ class JarvisConversationService : Service() {
 
     private fun exitStandbyListening() {
         _isStandby.value = false
+        voskModelWaitJob?.cancel()
+        voskModelWaitJob = null
         try {
             voskSpeechService?.stop()
         } catch (e: Exception) {
@@ -5638,10 +5641,16 @@ class JarvisConversationService : Service() {
         if (model == null) {
             Log.i("JarvisService", "Vosk model still loading; triggering init and will start once ready")
             VoskModelManager.init(applicationContext, serviceScope)
-            serviceScope.launch {
-                VoskModelManager.isModelReady.collect { ready ->
-                    if (ready && _isStandby.value && voskSpeechService == null) {
-                        startWakeListening()
+            if (voskModelWaitJob?.isActive != true) {
+                voskModelWaitJob = serviceScope.launch {
+                    VoskModelManager.isModelReady.collect { ready ->
+                        if (ready) {
+                            if (_isStandby.value && voskSpeechService == null) {
+                                startWakeListening()
+                            }
+                            voskModelWaitJob?.cancel()
+                            voskModelWaitJob = null
+                        }
                     }
                 }
             }

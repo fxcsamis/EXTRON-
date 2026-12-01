@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -221,32 +222,16 @@ class FocusBlockerAndBaselineTest {
         val activity = controller.get()
         val decor = activity.window.decorView
 
-        val answerCard = decor.findViewWithTag<View>("blocker_answer_card")
-        val answerBody = decor.findViewWithTag<TextView>("blocker_answer_body")
-        val qAnalyzed = decor.findViewWithTag<View>("btn_question_analyzed")
-        val qReason = decor.findViewWithTag<View>("btn_question_reason")
-        val qDuration = decor.findViewWithTag<View>("btn_question_duration")
+        val root = decor.findViewWithTag<View>("guardian_blocker_root")
+        val artwork = decor.findViewWithTag<View>("blocker_arkitak_artwork")
+        val effects = decor.findViewWithTag<View>("blocker_effects_layer")
 
-        // Initial screen keeps artwork clean without giant dump of text
-        assertEquals(View.GONE, answerCard.visibility)
-
-        // Tap each question pill -> expands real telemetry card
-        qAnalyzed.performClick()
-        Robolectric.flushForegroundThreadScheduler()
-        assertEquals(View.VISIBLE, answerCard.visibility)
-        assertTrue(answerBody.text.toString().contains("ARKITAK Monitoring Analysis"))
-
-        qReason.performClick()
-        Robolectric.flushForegroundThreadScheduler()
-        assertTrue(answerBody.text.toString().contains("Why Instagram Was Blocked"))
-
-        qDuration.performClick()
-        Robolectric.flushForegroundThreadScheduler()
-        assertTrue(answerBody.text.toString().contains("Block Duration & Unlock Condition"))
-
-        // Tapping the same active chip collapses back to clean notice
-        qDuration.performClick()
-        Robolectric.flushForegroundThreadScheduler()
-        assertFalse(answerCard.visibility == View.VISIBLE)
+        assertNotNull(root)
+        assertNotNull(artwork)
+        assertNotNull(effects)
+        assertEquals(View.VISIBLE, artwork.visibility)
+        assertEquals(View.VISIBLE, effects.visibility)
+        assertEquals(null, decor.findViewWithTag<View>("blocker_chat_input"))
+        assertEquals(null, decor.findViewWithTag<View>("btn_question_reason"))
     }
 }

@@ -35,13 +35,19 @@ class SpecialPopupEngineAndActivityTest {
     @Before
     fun setUp() {
         ctx = ApplicationProvider.getApplicationContext()
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
         SpecialPopupEngine.resetForTest()
+        SpecialPopupOverlay.dismiss()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         File(ctx.filesDir, "arkitak_special_popups").deleteRecursively()
     }
 
     @After
     fun tearDown() {
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
         SpecialPopupEngine.resetForTest()
+        SpecialPopupOverlay.dismiss()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         File(ctx.filesDir, "arkitak_special_popups").deleteRecursively()
     }
 
@@ -215,5 +221,42 @@ class SpecialPopupEngineAndActivityTest {
         val hint = SpecialPopupEngine.activePromptHint()
         assertNotNull(hint)
         assertTrue(hint!!.contains("tools_custom"))
+    }
+
+    @Test
+    fun specialPopup_prefersFloatingOverlayWhenOverlayPermissionGranted_andRendersCyberGlassCss() {
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        var activityLaunchCount = 0
+        SpecialPopupEngine.popupLauncher = { _, _ ->
+            activityLaunchCount++
+            true
+        }
+
+        val res = SpecialPopupEngine.handleToolCommand(
+            ctx,
+            JSONObject()
+                .put("action", "create")
+                .put("design_id", "weather_cyber")
+                .put("title", "Dhaka Weather")
+                .put("subtitle", "Live Cyber HUD")
+                .put("html", "<div class='ark-card'><div class='ark-kpi'>29°C</div></div>")
+        )
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertTrue(res.optBoolean("success"))
+        assertTrue(res.optBoolean("popupShown"))
+        assertEquals("Should display as floating WindowManager overlay instead of launching an Activity", 0, activityLaunchCount)
+        assertTrue(SpecialPopupOverlay.isShowing())
+        assertTrue(SpecialPopupEngine.isPopupActiveOrOpen())
+
+        val doc = SpecialPopupEngine.composeDocument(SpecialPopupEngine.state.value)
+        assertTrue(doc.contains("backdrop-filter: blur(18px)"))
+        assertTrue(doc.contains(".ark-grid"))
+        assertTrue(doc.contains(".ark-kpi"))
+
+        SpecialPopupEngine.handleToolCommand(ctx, JSONObject().put("action", "close"))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertFalse(SpecialPopupOverlay.isShowing())
+        assertFalse(SpecialPopupEngine.state.value.isOpen)
     }
 }
