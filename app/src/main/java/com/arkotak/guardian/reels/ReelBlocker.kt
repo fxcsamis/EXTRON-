@@ -145,6 +145,24 @@ object ReelBlocker : BaseBlocker(defaultCooldownMs = 850L) {
             val list = runCatching { root.findAccessibilityNodeInfosByViewId(id) }.getOrNull()
             if (!list.isNullOrEmpty()) return true
         }
+        val targetSet = ids.toSet()
+        return hasAnyViewIdRecursive(root, targetSet, depth = 0, maxDepth = 8)
+    }
+
+    private fun hasAnyViewIdRecursive(
+        node: AccessibilityNodeInfo,
+        targetIds: Set<String>,
+        depth: Int,
+        maxDepth: Int
+    ): Boolean {
+        if (depth > maxDepth) return false
+        val id = node.viewIdResourceName
+        if (!id.isNullOrBlank() && id in targetIds) return true
+        val count = node.childCount.coerceAtMost(24)
+        for (i in 0 until count) {
+            val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
+            if (hasAnyViewIdRecursive(child, targetIds, depth + 1, maxDepth)) return true
+        }
         return false
     }
 }

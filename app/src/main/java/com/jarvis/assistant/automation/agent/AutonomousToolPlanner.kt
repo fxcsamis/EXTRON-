@@ -119,15 +119,15 @@ object AutonomousToolPlanner {
         Regex("(?i)(dns|ssl|domain|whois|ip\\s*check|reputation|phish|scam|osint|verify\\s*link|যাচাই)") to
             listOf("builtin_chrome_search", "public_api", "shizuku_storage_network"),
         Regex("(?i)(screen\\s*time|usage|habit|distract|অভ্যাস|স্ক্রিন\\s*টাইম)") to
-            listOf("app_usage", "device_status", "life_activity_monitor"),
+            listOf("guardian_get_daily_screen_time", "guardian_get_app_usage", "guardian_get_dashboard", "life_activity_monitor"),
         Regex("(?i)(sleep|ঘুম|wake\\s*up|morning\\s*greeting|সকাল|daily\\s*report|weekly\\s*report|activity\\s*monitor|রাতের\\s*ব্যবহার)") to
-            listOf("life_activity_monitor"),
+            listOf("life_activity_monitor", "guardian_get_usage_report"),
         Regex("(?i)(routine|schedule|রুটিন|সিডিউল|reschedule|missed\\s*task|পড়াশোনা|study\\s*plan)") to
-            listOf("routine_scheduler"),
+            listOf("routine_scheduler", "guardian_open_screen"),
         Regex("(?i)(english|ইংরেজি|vocab|word\\s*practice|english\\s*tutor|quiz|revision)") to
             listOf("english_tutor"),
-        Regex("(?i)(strike\\s*mode|panic\\s*mode|focus\\s*mode|class\\s*mode|office\\s*mode|excuse|অসুস্থ|স্ট্রাইক|প্যানিক|ফোকাস)") to
-            listOf("focus_discipline_mode", "panic_mode", "power_settings"),
+        Regex("(?i)(strike\\s*mode|focus\\s*mode|class\\s*mode|office\\s*mode|block\\s*app|unblock\\s*app|reels|shorts|website\\s*block|shield\\s*score|guardian|অসুস্থ|স্ট্রাইক|ফোকাস|রিলস|ব্লক)") to
+            listOf("guardian_get_dashboard", "guardian_block_app", "guardian_unblock_app", "guardian_start_focus", "guardian_end_focus", "guardian_activate_strike_mode", "guardian_get_strike_mode_status", "guardian_add_website_rule", "guardian_get_reels_blocker_status", "panic_mode"),
         Regex("(?i)(cron|schedule\\s+task|scheduled\\s+task|every\\s+\\d+\\s+(?:min|hour)|daily\\s+at|pause\\s+task|resume\\s+task|cancel\\s+task|রুটিন\\s*টাস্ক|সিডিউল\\s*করো)") to
             listOf("schedule_task", "list_scheduled_tasks", "pause_scheduled_task", "resume_scheduled_task", "cancel_scheduled_task"),
         Regex("(?i)(past\\s+conversation|previous\\s+chat|search\\s+chat|search\\s+history|what\\s+did\\s+we\\s+discuss|আগে\\s+কি\\s+বলেছিলাম|পুরনো\\s+কথা)") to
@@ -526,7 +526,8 @@ object AutonomousToolPlanner {
             "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
             "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media", "shizuku_automation",
             "app_usage", "device_status", "life_activity_monitor", "routine_scheduler", "english_tutor",
-            "panic_mode", "power_settings", "focus_discipline_mode",
+            "panic_mode", "power_settings",
+            "guardian_block_app", "guardian_unblock_app", "guardian_start_focus", "guardian_end_focus", "guardian_activate_strike_mode",
             "terminal_run", "run_remote_command"
         )
         val priorityIndex = orderPriority.withIndex().associate { it.value to it.index }

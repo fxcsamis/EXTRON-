@@ -6,6 +6,8 @@
  */
 package com.arkotak.guardian.core
 
+import com.arkotak.guardian.data.ScheduleRecurrence
+import com.arkotak.guardian.data.ScheduleRuleEntity
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -105,4 +107,39 @@ object ScheduleUtils {
 
     fun formatDaysCsv(days: Set<Int>): String =
         days.filter { it in Calendar.SUNDAY..Calendar.SATURDAY }.sorted().joinToString(",")
+
+    fun isWithinWindow(
+        startMinute: Int,
+        endMinute: Int,
+        selectedDays: Set<Int> = emptySet(),
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Boolean = if (selectedDays.isEmpty()) {
+        isDailyWindowActive(startMinute, endMinute, nowMs, timeZone)
+    } else {
+        isWeeklyWindowActive(startMinute, endMinute, selectedDays, nowMs, timeZone)
+    }
+
+    fun isRuleActiveNow(
+        rule: ScheduleRuleEntity,
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Boolean {
+        if (!rule.isEnabled) return false
+        if (rule.activeUntilMs in 1..nowMs) return false
+        return when (rule.recurrence.trim().uppercase()) {
+            ScheduleRecurrence.ALWAYS.name -> true
+            ScheduleRecurrence.WEEKLY.name -> {
+                val days = parseDaysCsv(rule.selectedDaysCsv)
+                isWeeklyWindowActive(rule.startMinute, rule.endMinute, days, nowMs, timeZone)
+            }
+            ScheduleRecurrence.HOURLY.name -> {
+                val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
+                val minuteInHour = cal.get(Calendar.MINUTE)
+                val endMin = (rule.durationMinutes.coerceIn(1, 59))
+                minuteInHour < endMin
+            }
+            else -> isDailyWindowActive(rule.startMinute, rule.endMinute, nowMs, timeZone)
+        }
+    }
 }

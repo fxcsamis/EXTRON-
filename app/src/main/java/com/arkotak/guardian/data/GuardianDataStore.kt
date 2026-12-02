@@ -135,6 +135,12 @@ class GuardianDataStore(private val context: Context) {
         syncHotCache(fromPrefs(updated))
     }
 
+    suspend fun clearAllForTest() {
+        runCatching { appCtx.guardianPrefsDataStore.edit { it.clear() } }
+        hotSp.edit().clear().commit()
+        syncHotCache(GuardianSettingsSnapshot())
+    }
+
     /**
      * Synchronous snapshot for AccessibilityService hot path (never blocks on DataStore coroutine I/O).
      */

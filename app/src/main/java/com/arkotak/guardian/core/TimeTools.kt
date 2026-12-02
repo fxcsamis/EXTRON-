@@ -84,4 +84,31 @@ object TimeTools {
         }
         return String.format(Locale.US, "%d:%02d %s", h12, m, amPm)
     }
+
+    fun getStartOfDayMs(
+        nowMs: Long = System.currentTimeMillis(),
+        offsetDaysAgo: Int = 0,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Long = getStartOfDayMillis(offsetDays = offsetDaysAgo, nowMs = nowMs, timeZone = timeZone)
+
+    fun getEndOfDayMs(
+        nowMs: Long = System.currentTimeMillis(),
+        offsetDaysAgo: Int = 0,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Long = getEndOfDayMillis(offsetDays = offsetDaysAgo, nowMs = nowMs, timeZone = timeZone)
+
+    fun formatDayOfWeek(nowMs: Long, timeZone: TimeZone = TimeZone.getDefault()): String {
+        val sdf = SimpleDateFormat("EEE", Locale.US)
+        sdf.timeZone = timeZone
+        return sdf.format(Date(nowMs))
+    }
+
+    fun formatTimestamp(timestampMs: Long, timeZone: TimeZone = TimeZone.getDefault()): String {
+        if (timestampMs <= 0L) return "Unknown"
+        val sdf = SimpleDateFormat("MMM d, h:mm a", Locale.US)
+        sdf.timeZone = timeZone
+        return sdf.format(Date(timestampMs))
+    }
+
+    fun formatMinutesHuman(minutes: Int): String = formatMinutes(minutes)
 }

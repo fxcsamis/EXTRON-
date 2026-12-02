@@ -72,7 +72,23 @@ object LockStateTaskPolicy {
         "life_activity_monitor",
         "routine_scheduler",
         "english_tutor",
-        "focus_discipline_mode",
+        "guardian_get_dashboard",
+        "guardian_get_daily_screen_time",
+        "guardian_get_app_usage",
+        "guardian_get_blocked_apps",
+        "guardian_block_app",
+        "guardian_unblock_app",
+        "guardian_get_focus_status",
+        "guardian_start_focus",
+        "guardian_end_focus",
+        "guardian_activate_strike_mode",
+        "guardian_get_strike_mode_status",
+        "guardian_get_website_rules",
+        "guardian_add_website_rule",
+        "guardian_remove_website_rule",
+        "guardian_get_reels_blocker_status",
+        "guardian_get_usage_report",
+        "guardian_get_security_status",
         "schedule_task",
         "list_scheduled_tasks",
         "pause_scheduled_task",
@@ -120,7 +136,8 @@ object LockStateTaskPolicy {
         "device_action",
         "agent_screenshot",
         "gaming_mode_control",
-        "gaming_overlay_config"
+        "gaming_overlay_config",
+        "guardian_open_screen"
     )
 
     @Volatile

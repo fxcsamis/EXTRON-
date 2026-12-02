@@ -2,6 +2,10 @@ package com.jarvis.assistant.lifemonitor
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.arkotak.guardian.agent.GuardianToolRegistry
+import com.arkotak.guardian.data.GuardianRepository
+import com.arkotak.guardian.focus.FocusEngine
+import com.arkotak.guardian.strike.StrikeModeEngine
 import com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy
 import com.jarvis.assistant.automation.agent.AutonomousToolPlanner
 import com.jarvis.assistant.automation.tools.ArkitakToolCatalog
@@ -33,6 +37,8 @@ class LifeMonitorSystemTest {
         ActivityMonitoringEngine.resetForTest()
         PersistentToolRegistry.resetForTest()
         LifeMonitorDatabase.wipeAllLocalData(context)
+        StrikeModeEngine.todayMinutesOverrideForTest = null
+        GuardianRepository.resetAllForTest(context)
     }
 
     @After
@@ -40,6 +46,8 @@ class LifeMonitorSystemTest {
         ActivityMonitoringEngine.resetForTest()
         PersistentToolRegistry.resetForTest()
         LifeMonitorDatabase.wipeAllLocalData(context)
+        StrikeModeEngine.todayMinutesOverrideForTest = null
+        GuardianRepository.resetAllForTest(context)
     }
 
     private fun calMs(year: Int, monthZeroBased: Int, day: Int, hour: Int, min: Int): Long =
@@ -284,66 +292,55 @@ class LifeMonitorSystemTest {
     }
 
     @Test
-    fun focusClassConfirmationPanicEmergencyOverrideStrikeAndNotificationsWorkSafely() = runBlocking {
-        // Class mode requires explicit user confirmation before ending
-        val startClass = LifeMonitorTools.handle(
-            "focus_discipline_mode",
+    fun focusClassConfirmationEmergencyOverrideStrikeAndNotificationsWorkSafely() = runBlocking {
+        // Focus Class mode requires explicit user confirmation before ending early
+        val startClass = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_START_FOCUS,
             context,
-            JSONObject().put("action", "start_class").put("title", "Data Structures Lecture").put("duration_minutes", 50)
+            JSONObject().put("profile", "CLASS").put("duration_minutes", 50)
         )
         assertTrue(startClass.optBoolean("success"))
 
-        val unconfirmedEnd = LifeMonitorTools.handle(
-            "focus_discipline_mode",
+        val unconfirmedEnd = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_END_FOCUS,
             context,
-            JSONObject().put("action", "end_class").put("confirmed", false)
+            JSONObject().put("confirmed", false)
         )
         assertFalse(unconfirmedEnd.optBoolean("success"))
-        assertTrue(unconfirmedEnd.optBoolean("awaiting_confirmation"))
-        assertTrue(LifeMonitorPreferences.getActiveFocusState(context).isActive)
+        assertTrue(unconfirmedEnd.optBoolean("requires_confirmation"))
+        assertTrue(FocusEngine.getStatus(context).isActive)
 
         // Distraction notification suppressed during Focus while Dialer preserved
-        assertTrue(FocusAndDisciplineController.shouldSuppressNotification(context, "com.instagram.android"))
-        assertFalse(FocusAndDisciplineController.shouldSuppressNotification(context, "com.google.android.dialer"))
+        assertTrue(FocusEngine.isPackageBlockedByFocusHot(context, "com.instagram.android"))
+        assertFalse(FocusEngine.isPackageBlockedByFocusHot(context, "com.google.android.dialer"))
 
-        val confirmedEnd = LifeMonitorTools.handle(
-            "focus_discipline_mode",
+        val confirmedEnd = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_END_FOCUS,
             context,
-            JSONObject().put("action", "end_class").put("confirmed", true)
+            JSONObject().put("confirmed", true)
         )
         assertTrue(confirmedEnd.optBoolean("success"))
-        assertFalse(LifeMonitorPreferences.getActiveFocusState(context).isActive)
+        assertFalse(FocusEngine.getStatus(context).isActive)
 
-        // Temporary High-Focus Panic Mode ALWAYS allows Emergency Override
-        val startPanic = LifeMonitorTools.handle(
-            "focus_discipline_mode",
-            context,
-            JSONObject().put("action", "start_panic_focus").put("title", "Exam Sprint").put("duration_minutes", 45)
-        )
-        assertTrue(startPanic.optBoolean("success"))
-        assertTrue(startPanic.optBoolean("emergencyOverrideSupported"))
+        // Strike Mode enforces at >=100% of 5h (300m) budget and respects emergency exemption
+        StrikeModeEngine.todayMinutesOverrideForTest = 330
+        val strikeOn = StrikeModeEngine.evaluateStrike(context)
+        assertTrue(strikeOn.enforcedNow)
+        assertTrue(StrikeModeEngine.isPackageBlockedByStrikeHot(context, "com.instagram.android"))
+        assertFalse(StrikeModeEngine.isPackageBlockedByStrikeHot(context, "com.google.android.dialer"))
 
-        val overrideRes = LifeMonitorTools.handle(
-            "focus_discipline_mode",
+        val overrideRes = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_ACTIVATE_STRIKE_MODE,
             context,
-            JSONObject().put("action", "emergency_override").put("reason", "Urgent family call")
+            JSONObject()
+                .put("grant_emergency_exception", true)
+                .put("exception_minutes", 60)
+                .put("reason", "Urgent family call")
         )
         assertTrue(overrideRes.optBoolean("success"))
-        assertFalse(LifeMonitorPreferences.getActiveFocusState(context).isActive)
-
-        // Granting excuse prevents unnecessary strike escalation
-        val t = SmartRoutineScheduler.addOrUpdateTask(context, "Math", "STUDY", 20, 0, 60)
-        val tId = t.getLong("taskId")
-        val dao = LifeMonitorDatabase.getInstance(context).routineTaskDao()
-        dao.upsert(dao.getById(tId)!!.copy(missCount = 4))
-
-        val strikeBlockedByExcuse = FocusAndDisciplineController.evaluateStrikeDiscipline(context)
-        assertTrue(strikeBlockedByExcuse.optBoolean("excused"))
-
-        LifeMonitorPreferences.clearExcuse(context)
-        val strikeEscalated = FocusAndDisciplineController.evaluateStrikeDiscipline(context)
-        assertFalse(strikeEscalated.optBoolean("excused"))
-        assertTrue(strikeEscalated.getInt("strikeLevel") >= 3)
+        assertTrue(overrideRes.optBoolean("emergencyExceptionActive"))
+        assertFalse(overrideRes.optBoolean("enforcedNow"))
+        assertFalse(StrikeModeEngine.isPackageBlockedByStrikeHot(context, "com.instagram.android"))
     }
 
     @Test

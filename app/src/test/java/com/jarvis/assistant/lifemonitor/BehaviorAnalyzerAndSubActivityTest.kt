@@ -1,10 +1,15 @@
 package com.jarvis.assistant.lifemonitor
 
 import android.content.Context
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.arkotak.guardian.blocker.AppBlocker
+import com.arkotak.guardian.data.GuardianRepository
+import com.arkotak.guardian.reels.ReelActionHandler
+import com.arkotak.guardian.reels.ReelBlocker
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -14,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -29,71 +35,75 @@ class BehaviorAnalyzerAndSubActivityTest {
         context = ApplicationProvider.getApplicationContext()
         LifeMonitorPreferences.clearAllPreferences(context)
         LifeMonitorDatabase.wipeAllLocalData(context)
-        FocusAndDisciplineController.refreshActiveInterventionsCache(emptyList())
+        GuardianRepository.resetAllForTest(context)
+        ReelBlocker.clearAllCooldowns()
+        AppBlocker.clearAllCooldowns()
     }
 
     @After
     fun tearDown() = runBlocking {
         LifeMonitorDatabase.wipeAllLocalData(context)
-        FocusAndDisciplineController.refreshActiveInterventionsCache(emptyList())
         LifeMonitorPreferences.clearAllPreferences(context)
+        GuardianRepository.resetAllForTest(context)
+        ReelBlocker.clearAllCooldowns()
+        AppBlocker.clearAllCooldowns()
+    }
+
+    private fun buildRootWithChildId(pkg: String, viewId: String, text: String = ""): AccessibilityNodeInfo {
+        val root = AccessibilityNodeInfo.obtain().apply {
+            packageName = pkg
+        }
+        val child = AccessibilityNodeInfo.obtain().apply {
+            packageName = pkg
+            viewIdResourceName = viewId
+            this.text = text
+        }
+        shadowOf(root).addChild(child)
+        return root
     }
 
     @Test
-    fun inAppClassifierDistinguishesReelsStoriesFeedDmsAndYouTubeShortsVsStudy() {
-        val igReels = InAppActivityClassifier.classify(
-            InAppActivityClassifier.UiSignalSnapshot(
-                packageName = "com.instagram.android",
-                viewIds = listOf("com.instagram.android:id/clips_viewer_video_container"),
-                textsAndDescs = listOf("Reels", "Original Audio", "Follow")
-            )
+    fun reelBlockerDistinguishesReelsShortsTikTokAndPreservesInstagramDirectInbox() {
+        val igReelsRoot = buildRootWithChildId(
+            "com.instagram.android",
+            "com.instagram.android:id/clips_video_container",
+            "Reels"
         )
-        assertEquals(InAppActivityClassifier.SUB_REELS, igReels)
+        val igReels = ReelBlocker.detectShortVideoSurface(
+            context, "com.instagram.android", "com.instagram.mainactivity.InstagramMainActivity", igReelsRoot
+        )
+        assertTrue(igReels.detected)
+        assertEquals("Instagram", igReels.platform)
 
-        val igFeed = InAppActivityClassifier.classify(
-            InAppActivityClassifier.UiSignalSnapshot(
-                packageName = "com.instagram.android",
-                viewIds = listOf("com.instagram.android:id/row_feed_photo_profile_header", "com.instagram.android:id/like_button"),
-                textsAndDescs = listOf("Home Feed")
-            )
+        val igDmRoot = buildRootWithChildId(
+            "com.instagram.android",
+            "com.instagram.android:id/direct_thread_composer",
+            "Message..."
         )
-        assertEquals(InAppActivityClassifier.SUB_FEED, igFeed)
+        val igDm = ReelBlocker.detectShortVideoSurface(
+            context, "com.instagram.android", "com.instagram.mainactivity.InstagramMainActivity", igDmRoot
+        )
+        assertFalse("Instagram Direct Messaging inbox must stay open", igDm.detected)
 
-        val igDm = InAppActivityClassifier.classify(
-            InAppActivityClassifier.UiSignalSnapshot(
-                packageName = "com.instagram.android",
-                viewIds = listOf("com.instagram.android:id/direct_thread_composer"),
-                textsAndDescs = listOf("Write a message")
-            )
+        val ytShortsRoot = buildRootWithChildId(
+            "com.google.android.youtube",
+            "com.google.android.youtube:id/reel_watch_player",
+            "Shorts"
         )
-        assertEquals(InAppActivityClassifier.SUB_MESSAGING, igDm)
+        val ytShorts = ReelBlocker.detectShortVideoSurface(
+            context, "com.google.android.youtube", "com.google.android.apps.youtube.app.watchwhile.WatchWhileActivity", ytShortsRoot
+        )
+        assertTrue(ytShorts.detected)
+        assertEquals("YouTube", ytShorts.platform)
 
-        val igStories = InAppActivityClassifier.classify(
-            InAppActivityClassifier.UiSignalSnapshot(
-                packageName = "com.instagram.android",
-                viewIds = listOf("com.instagram.android:id/reel_viewer_image_view"),
-                textsAndDescs = listOf("Send message")
-            )
+        val tiktok = ReelBlocker.detectShortVideoSurface(
+            context, "com.zhiliaoapp.musically", "com.ss.android.ugc.aweme.main.MainActivity", null
         )
-        assertEquals(InAppActivityClassifier.SUB_STORIES, igStories)
+        assertTrue(tiktok.detected)
+        assertEquals("TikTok", tiktok.platform)
 
-        val ytShorts = InAppActivityClassifier.classify(
-            InAppActivityClassifier.UiSignalSnapshot(
-                packageName = "com.google.android.youtube",
-                viewIds = listOf("com.google.android.youtube:id/reel_watch_fragment_root"),
-                textsAndDescs = listOf("Shorts", "Remix", "Subscribe")
-            )
-        )
-        assertEquals(InAppActivityClassifier.SUB_SHORTS, ytShorts)
-
-        val ytStudy = InAppActivityClassifier.classify(
-            InAppActivityClassifier.UiSignalSnapshot(
-                packageName = "com.google.android.youtube",
-                viewIds = listOf("com.google.android.youtube:id/watch_player"),
-                textsAndDescs = listOf("Kotlin Coroutines Lecture Tutorial")
-            )
-        )
-        assertEquals(InAppActivityClassifier.SUB_STUDY, ytStudy)
+        assertTrue(ReelBlocker.isShortVideoUrl("https://www.youtube.com/shorts/abc123"))
+        assertFalse(ReelBlocker.isShortVideoUrl("https://www.youtube.com/watch?v=abc123"))
     }
 
     @Test
@@ -114,12 +124,11 @@ class BehaviorAnalyzerAndSubActivityTest {
     }
 
     @Test
-    fun multiDayReelsAddictionBlocksOnlyReelsViaBackAndKeepsParentAppOpen() = runBlocking {
+    fun multiDayReelsTrendRelaxesAfterUsageDropAndReelHandlerRedirectsWithoutBlockingWholeApp() = runBlocking {
         val dayMs = 86_400_000L
         val baseMs = 1_760_000_000_000L
         val dao = LifeMonitorDatabase.getInstance(context).inAppActivityDailyDao()
 
-        // Days 0..5: climbing Reels habit (20, 25, 30, 55, 70, 85 min/day)
         val mins = listOf(20L, 25L, 30L, 55L, 70L, 85L)
         mins.forEachIndexed { idx, m ->
             val t = baseMs + idx * dayMs
@@ -130,7 +139,7 @@ class BehaviorAnalyzerAndSubActivityTest {
                     dateKey = dKey,
                     packageName = "com.instagram.android",
                     appLabel = "Instagram",
-                    subActivity = InAppActivityClassifier.SUB_REELS,
+                    subActivity = "REELS",
                     durationMs = m * 60_000L,
                     nightDurationMs = 15L * 60_000L,
                     sessionCount = 8,
@@ -142,42 +151,30 @@ class BehaviorAnalyzerAndSubActivityTest {
         val evalNow = baseMs + 5 * dayMs + 3_600_000L
         val report = LongTermBehaviorAnalyzer.runAnalysisAndUpdateInterventions(context, nowMs = evalNow)
         val reelsRule = report.activeInterventions.firstOrNull {
-            it.targetPackage == "com.instagram.android" && it.subActivity == InAppActivityClassifier.SUB_REELS
+            it.targetPackage == "com.instagram.android" && it.subActivity == "REELS"
         }
         assertTrue("Expected ACTIVITY_BACK_BLOCK for multi-day rising Reels", reelsRule != null && reelsRule.interventionType == "ACTIVITY_BACK_BLOCK")
 
-        // Live screen check: Reels calls Back; Feed and Messaging stay ALLOW
+        // ReelActionHandler redirects away from Reels while AppBlocker keeps Instagram overall allowed
+        val igReelsRoot = buildRootWithChildId("com.instagram.android", "com.instagram.android:id/clips_video_container")
+        val detection = ReelBlocker.detectShortVideoSurface(context, "com.instagram.android", "MainActivity", igReelsRoot, evalNow)
+        assertTrue(detection.detected)
+
         val backCalls = AtomicInteger(0)
-        val dReels = FocusAndDisciplineController.evaluateLiveScreen(
-            ctx = context,
-            pkg = "com.instagram.android",
-            subActivity = InAppActivityClassifier.SUB_REELS,
-            backPerformer = { backCalls.incrementAndGet(); true },
+        val handled = ReelActionHandler.handleDetection(
+            context = context,
+            packageName = "com.instagram.android",
+            rootNode = igReelsRoot,
+            detection = detection,
+            performBack = { backCalls.incrementAndGet() },
+            performHome = {},
             nowMs = evalNow + 2_000L
         )
-        assertEquals(FocusAndDisciplineController.LiveScreenDecision.EXIT_SUB_ACTIVITY, dReels)
-        assertEquals(1, backCalls.get())
+        assertTrue(handled)
+        assertTrue(backCalls.get() >= 1)
+        assertFalse(AppBlocker.evaluateApp(context, "com.instagram.android", evalNow).blocked)
 
-        val dFeed = FocusAndDisciplineController.evaluateLiveScreen(
-            ctx = context,
-            pkg = "com.instagram.android",
-            subActivity = InAppActivityClassifier.SUB_FEED,
-            backPerformer = { backCalls.incrementAndGet(); true },
-            nowMs = evalNow + 5_000L
-        )
-        assertEquals(FocusAndDisciplineController.LiveScreenDecision.ALLOW, dFeed)
-
-        val dDm = FocusAndDisciplineController.evaluateLiveScreen(
-            ctx = context,
-            pkg = "com.instagram.android",
-            subActivity = InAppActivityClassifier.SUB_MESSAGING,
-            backPerformer = { backCalls.incrementAndGet(); true },
-            nowMs = evalNow + 8_000L
-        )
-        assertEquals(FocusAndDisciplineController.LiveScreenDecision.ALLOW, dDm)
-        assertEquals(1, backCalls.get())
-
-        // Now verify sustained post-intervention drop across days 6 & 7 automatically RELAXES the intervention
+        // Sustained drop across days 6 & 7 automatically relaxes the trend
         listOf(10L, 8L).forEachIndexed { offset, m ->
             val t = baseMs + (6 + offset) * dayMs
             val dKey = LifeMonitorPreferences.dateKey(t)
@@ -187,7 +184,7 @@ class BehaviorAnalyzerAndSubActivityTest {
                     dateKey = dKey,
                     packageName = "com.instagram.android",
                     appLabel = "Instagram",
-                    subActivity = InAppActivityClassifier.SUB_REELS,
+                    subActivity = "REELS",
                     durationMs = m * 60_000L,
                     nightDurationMs = 0L,
                     sessionCount = 2,
@@ -199,11 +196,11 @@ class BehaviorAnalyzerAndSubActivityTest {
         val laterNow = baseMs + 7 * dayMs + 5 * 3_600_000L
         val reportAfter = LongTermBehaviorAnalyzer.runAnalysisAndUpdateInterventions(context, nowMs = laterNow)
         assertEquals(1, reportAfter.relaxedCount)
-        assertFalse(reportAfter.activeInterventions.any { it.targetPackage == "com.instagram.android" && it.subActivity == InAppActivityClassifier.SUB_REELS })
+        assertFalse(reportAfter.activeInterventions.any { it.targetPackage == "com.instagram.android" && it.subActivity == "REELS" })
     }
 
     @Test
-    fun wholeAppMessengerOveruseAppliesFullAppRestrict() = runBlocking {
+    fun wholeAppMessengerOveruseAndGuardianBlockEnforcesAppRestrict() = runBlocking {
         val dayMs = 86_400_000L
         val baseMs = 1_760_000_000_000L
         val sessionDao = LifeMonitorDatabase.getInstance(context).activitySessionDao()
@@ -227,17 +224,17 @@ class BehaviorAnalyzerAndSubActivityTest {
         sessionDao.insertAll(sessions)
 
         val report = LongTermBehaviorAnalyzer.runAnalysisAndUpdateInterventions(context, nowMs = baseMs + 4 * dayMs + 3_600_000L)
-        val rule = report.activeInterventions.firstOrNull { it.targetPackage == "com.facebook.orca" && it.subActivity == InAppActivityClassifier.SUB_ALL }
+        val rule = report.activeInterventions.firstOrNull { it.targetPackage == "com.facebook.orca" && it.subActivity == "ALL" }
         assertTrue("Expected FULL_APP_RESTRICT for sustained Messenger overuse", rule != null && rule.interventionType == "FULL_APP_RESTRICT")
 
-        val decision = FocusAndDisciplineController.evaluateLiveScreen(
-            ctx = context,
-            pkg = "com.facebook.orca",
-            subActivity = InAppActivityClassifier.SUB_MESSAGING,
-            backPerformer = { false },
-            nowMs = baseMs + 4 * dayMs + 4_000_000L
+        GuardianRepository.getInstance(context).blockApp(
+            packageName = "com.facebook.orca",
+            appLabel = "Messenger",
+            reason = rule!!.reason
         )
-        assertEquals(FocusAndDisciplineController.LiveScreenDecision.BLOCK_FULL_APP, decision)
+        val decision = AppBlocker.evaluateApp(context, "com.facebook.orca", nowMs = baseMs + 4 * dayMs + 4_000_000L)
+        assertTrue(decision.blocked)
+        assertEquals("MANUAL_RULE", decision.source)
     }
 
     @Test

@@ -389,5 +389,29 @@ class GuardianRepository private constructor(private val context: Context) {
                     it.warmCachesAsync()
                 }
             }
+
+        internal suspend fun resetAllForTest(context: Context) {
+            val existing = instance ?: getInstance(context)
+            runCatching { existing.db.appRuleDao().clearAll() }
+            runCatching { existing.db.allowlistDao().clearAll() }
+            runCatching { existing.db.websiteRuleDao().clearAll() }
+            runCatching { existing.db.keywordRuleDao().clearAll() }
+            runCatching { existing.db.scheduleDao().clearAll() }
+            runCatching { existing.db.focusSessionDao().clearAll() }
+            runCatching { existing.db.strikeEventDao().clearAll() }
+            runCatching { existing.db.auditDao().clearAll() }
+            runCatching { existing.dataStore.clearAllForTest() }
+            existing.appRulesCache.clear()
+            existing.allowlistCache.clear()
+            existing.blockedWebDomainsCache.clear()
+            existing.allowlistWebDomainsCache.clear()
+            existing.blockedKeywordsCache.clear()
+            existing.scheduleRulesCache.clear()
+            existing.cachesWarm = false
+            synchronized(this) {
+                instance = null
+            }
+            GuardianDatabase.closeAndResetForTest()
+        }
     }
 }

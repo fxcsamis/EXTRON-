@@ -39,6 +39,16 @@ object GuardianAuditLogger {
         }
     }
 
+    fun logBlockingAsync(
+        context: Context,
+        domainType: String,
+        target: String,
+        action: String,
+        source: String,
+        details: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ) = logAsync(context, domainType, target, action, source, details, nowMs)
+
     suspend fun logBlocking(
         context: Context,
         domainType: String,

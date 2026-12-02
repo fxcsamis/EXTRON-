@@ -65,6 +65,7 @@ object ArkitakToolCatalog {
         add(PanicController.declaration())
         add(ScreenMonitorTool.declaration())
         addAll(com.jarvis.assistant.lifemonitor.LifeMonitorTools.declarations())
+        addAll(com.arkotak.guardian.agent.GuardianToolRegistry.declarations())
         addAll(com.jarvis.assistant.gaming.GamingTools.declarations())
         addAll(CronJobTools.declarations())
         addAll(CoreToolDeclarations.trailingDeclarations())
@@ -198,7 +199,8 @@ object ArkitakToolCatalog {
             n in setOf("search_and_play_youtube", "search_youtube", "youtube_accessibility_action", "media_playback_control", "play_music", "set_music_app", "nickname_finder") -> "media"
             n in setOf("memory_save", "memory_recall", "search_past_conversations", "memory_forget", "memory_update", "project_update", "person_note", "profile_get", "memory_stats", "memory_export", "memory_approve", "open_memory_dashboard", "remember_fact", "forget_fact", "save_learned_task", "forget_learned_task", "start_learning_mode", "stop_learning_mode", "memory_storage", "feedback_note", "self_review", "improvement_lessons", "self_improve_settings") -> "memory_knowledge"
             n in setOf("file_manager", "send_file_to_telegram") -> "storage_files"
-            n in setOf("life_activity_monitor", "routine_scheduler", "english_tutor", "focus_discipline_mode") || n in CronJobTools.TOOL_NAMES -> "daily_life_automation"
+            n in com.arkotak.guardian.agent.GuardianToolRegistry.TOOL_NAMES || n.startsWith("guardian_") -> "digital_wellness_guardian"
+            n in setOf("life_activity_monitor", "routine_scheduler", "english_tutor") || n in CronJobTools.TOOL_NAMES -> "daily_life_automation"
             n in com.jarvis.assistant.gaming.GamingTools.TOOL_NAMES || n.startsWith("gaming_") -> "gaming_performance"
             n in setOf("tool_registry", "plan_autonomous_task", "plan_and_execute", "execute_tool_batch", "autonomous_intelligence", "run_feature_check", "read_error_log", "companion_preferences", "special_popup") -> "autonomous_core"
             n == "analyze_image" || d.contains("camera") || n.startsWith("camera_") -> "hardware_camera"
@@ -251,7 +253,8 @@ object ArkitakToolCatalog {
             n in setOf("contact_lookup", "add_contact", "send_whatsapp_message", "whatsapp_call") -> perms += "READ_CONTACTS"
             n in setOf("file_manager", "memory_storage", "send_file_to_telegram") -> perms += "MANAGE_EXTERNAL_STORAGE"
             n == "read_unread_messages" || n == "notifications_list" -> perms += "BIND_NOTIFICATION_LISTENER_SERVICE"
-            n == "life_activity_monitor" -> perms += "PACKAGE_USAGE_STATS"
+            n == "life_activity_monitor" || n in setOf("guardian_get_dashboard", "guardian_get_daily_screen_time", "guardian_get_app_usage", "guardian_get_usage_report", "guardian_get_strike_mode_status") -> perms += "PACKAGE_USAGE_STATS"
+            n in setOf("guardian_block_app", "guardian_start_focus", "guardian_activate_strike_mode", "guardian_add_website_rule") -> perms += "BIND_ACCESSIBILITY_SERVICE"
             n == "voice_auth_status" -> perms += "RECORD_AUDIO"
             n in setOf("gaming_monitor_control", "gaming_overlay_config", "gaming_gesture_lock") -> perms += "SYSTEM_ALERT_WINDOW"
             d.contains("overlay") || n == "open_chat_window" -> perms += "SYSTEM_ALERT_WINDOW"
@@ -267,7 +270,8 @@ object ArkitakToolCatalog {
         val needsA11y = n in setOf(
             "click_ui_element", "type_text", "scroll_screen", "press_key", "inspect_screen",
             "browse_and_extract", "open_facebook_story", "check_messenger_unread",
-            "youtube_accessibility_action", "unlock_phone", "unlock_app"
+            "youtube_accessibility_action", "unlock_phone", "unlock_app",
+            "guardian_block_app", "guardian_start_focus", "guardian_activate_strike_mode"
         )
         val needsNetwork = n in setOf(
             "open_website", "search_in_chrome", "builtin_chrome_search", "browse_and_extract",
@@ -310,9 +314,9 @@ object ArkitakToolCatalog {
         val d = description.lowercase(Locale.ROOT)
         val hasConfirmParam = params.any { it.name == "confirmed" || it.name == "confirm" }
         return when {
-            hasConfirmParam || n in setOf("panic_mode", "send_sms", "terminal_run", "terminal_task", "run_remote_command", "gaming_app_freeze", "gaming_command_center", "shizuku", "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit") ||
+            hasConfirmParam || n in setOf("panic_mode", "send_sms", "terminal_run", "terminal_task", "run_remote_command", "gaming_app_freeze", "gaming_command_center", "shizuku", "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit", "guardian_unblock_app", "guardian_end_focus", "guardian_remove_website_rule") ||
                 d.contains("confirmed=true") || d.contains("irreversible") -> ToolRiskLevel.HIGH_CONFIRMATION
-            n in setOf("unlock_phone", "unlock_app", "grant_shizuku_access", "deny_shizuku_access", "call_contact", "whatsapp_call", "control_device_setting", "power_settings", "gaming_mode_control") -> ToolRiskLevel.MEDIUM
+            n in setOf("unlock_phone", "unlock_app", "grant_shizuku_access", "deny_shizuku_access", "call_contact", "whatsapp_call", "control_device_setting", "power_settings", "gaming_mode_control", "guardian_block_app", "guardian_start_focus", "guardian_activate_strike_mode", "guardian_add_website_rule") -> ToolRiskLevel.MEDIUM
             else -> ToolRiskLevel.LOW
         }
     }

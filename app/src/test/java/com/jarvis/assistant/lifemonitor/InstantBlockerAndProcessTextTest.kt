@@ -3,12 +3,13 @@ package com.jarvis.assistant.lifemonitor
 import android.app.Activity
 import android.content.Intent
 import android.os.Looper
-import android.provider.Settings
-import android.view.MotionEvent
 import android.view.View
-import android.widget.EditText
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
+import com.arkotak.guardian.agent.GuardianToolRegistry
+import com.arkotak.guardian.blocker.AppBlocker
+import com.arkotak.guardian.blocker.GuardianBlockActivity
+import com.arkotak.guardian.data.GuardianRepository
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.terminal.GeminiText
 import com.jarvis.assistant.ui.processtext.ProcessTextAskActivity
@@ -27,10 +28,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowSettings
-import java.time.Duration
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -43,348 +40,98 @@ class InstantBlockerAndProcessTextTest {
         app = ApplicationProvider.getApplicationContext()
         app.ensureInit()
         ProcessTextAskActivity.llmOverrideForTest = null
-        InstantBlockShieldOverlay.foregroundSnapshotProvider = null
-        InstantBlockShieldOverlay.mediaPauseHookForTest = null
         LifeMonitorPreferences.clearAllPreferences(app)
         LifeMonitorDatabase.wipeAllLocalData(app)
-        FocusAndDisciplineController.refreshActiveInterventionsCache(emptyList())
-        InstantBlockShieldOverlay.dismiss()
+        GuardianRepository.resetAllForTest(app)
+        AppBlocker.clearAllCooldowns()
         shadowOf(Looper.getMainLooper()).idle()
-        FocusBlockerActivity.finishIfActiveFor()
     }
 
     @After
     fun tearDown() = runBlocking {
         ProcessTextAskActivity.llmOverrideForTest = null
-        InstantBlockShieldOverlay.foregroundSnapshotProvider = null
-        InstantBlockShieldOverlay.mediaPauseHookForTest = null
-        InstantBlockShieldOverlay.dismiss()
         shadowOf(Looper.getMainLooper()).idle()
-        FocusBlockerActivity.finishIfActiveFor()
         LifeMonitorDatabase.wipeAllLocalData(app)
-        FocusAndDisciplineController.refreshActiveInterventionsCache(emptyList())
         LifeMonitorPreferences.clearAllPreferences(app)
+        GuardianRepository.resetAllForTest(app)
+        AppBlocker.clearAllCooldowns()
     }
 
     @Test
     fun targetedBlockAppOnlyBlocksRequestedAppAndLeavesOtherAppsUnlocked() = runBlocking {
-        // Asking to block ONLY YouTube must NOT block TikTok or Instagram!
-        val res = LifeMonitorTools.handle(
-            "focus_discipline_mode",
+        val res = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_BLOCK_APP,
             app,
-            JSONObject().put("action", "block_app").put("app_name", "YouTube").put("duration_minutes", 30)
+            JSONObject().put("app_name", "YouTube").put("duration_minutes", 30)
         )
         assertTrue(res.optBoolean("success"))
 
-        val ytDecision = FocusAndDisciplineController.evaluateLiveScreen(
-            ctx = app,
-            pkg = "com.google.android.youtube",
-            subActivity = InAppActivityClassifier.SUB_ALL,
-            backPerformer = { false }
-        )
-        val tiktokDecision = FocusAndDisciplineController.evaluateLiveScreen(
-            ctx = app,
-            pkg = "com.zhiliaoapp.musically",
-            subActivity = InAppActivityClassifier.SUB_ALL,
-            backPerformer = { false }
-        )
-        val instaDecision = FocusAndDisciplineController.evaluateLiveScreen(
-            ctx = app,
-            pkg = "com.instagram.android",
-            subActivity = InAppActivityClassifier.SUB_ALL,
-            backPerformer = { false }
-        )
+        val ytDecision = AppBlocker.evaluateApp(app, "com.google.android.youtube")
+        val tiktokDecision = AppBlocker.evaluateApp(app, "com.zhiliaoapp.musically")
+        val instaDecision = AppBlocker.evaluateApp(app, "com.instagram.android")
 
-        assertEquals(FocusAndDisciplineController.LiveScreenDecision.BLOCK_FULL_APP, ytDecision)
-        assertEquals(FocusAndDisciplineController.LiveScreenDecision.ALLOW, tiktokDecision)
-        assertEquals(FocusAndDisciplineController.LiveScreenDecision.ALLOW, instaDecision)
+        assertTrue(ytDecision.blocked)
+        assertEquals("MANUAL_RULE", ytDecision.source)
+        assertFalse(tiktokDecision.blocked)
+        assertFalse(instaDecision.blocked)
 
-        // Unblock YouTube restores access immediately
-        val unblockRes = LifeMonitorTools.handle(
-            "focus_discipline_mode",
+        val unblockRes = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_UNBLOCK_APP,
             app,
-            JSONObject().put("action", "unblock_app").put("app_name", "YouTube")
+            JSONObject().put("app_name", "YouTube").put("confirmed", true)
         )
         assertTrue(unblockRes.optBoolean("success"))
-        val ytAfter = FocusAndDisciplineController.evaluateLiveScreen(
-            ctx = app,
-            pkg = "com.google.android.youtube",
-            subActivity = InAppActivityClassifier.SUB_ALL,
-            backPerformer = { false }
-        )
-        assertEquals(FocusAndDisciplineController.LiveScreenDecision.ALLOW, ytAfter)
+        assertFalse(AppBlocker.evaluateApp(app, "com.google.android.youtube").blocked)
     }
 
     @Test
-    fun unblockAppAndEndPanicFocusUnlockSpecificallyEvenDuringFocusMode() = runBlocking {
-        LifeMonitorTools.handle(
-            "focus_discipline_mode",
+    fun focusModeBlocksNonEssentialAppsAndEndingFocusUnlocksImmediately() = runBlocking {
+        val start = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_START_FOCUS,
             app,
-            JSONObject().put("action", "start_panic_focus").put("duration_minutes", 45)
+            JSONObject()
+                .put("profile", "DEEP_WORK_50")
+                .put("duration_minutes", 45)
+                .put("allowed_apps", "com.zhiliaoapp.musically")
         )
-        // TikTok is in default distraction set -> blocked under Panic Focus
-        assertEquals(
-            FocusAndDisciplineController.LiveScreenDecision.BLOCK_FULL_APP,
-            FocusAndDisciplineController.evaluateLiveScreen(app, "com.zhiliaoapp.musically", InAppActivityClassifier.SUB_ALL, { false })
-        )
+        assertTrue(start.optBoolean("success"))
 
-        // Exempting TikTok via unblock_app opens TikTok while YouTube remains blocked
-        LifeMonitorTools.handle(
-            "focus_discipline_mode",
-            app,
-            JSONObject().put("action", "unblock_app").put("app_name", "TikTok")
-        )
-        assertEquals(
-            FocusAndDisciplineController.LiveScreenDecision.ALLOW,
-            FocusAndDisciplineController.evaluateLiveScreen(app, "com.zhiliaoapp.musically", InAppActivityClassifier.SUB_ALL, { false })
-        )
-        assertEquals(
-            FocusAndDisciplineController.LiveScreenDecision.BLOCK_FULL_APP,
-            FocusAndDisciplineController.evaluateLiveScreen(app, "com.google.android.youtube", InAppActivityClassifier.SUB_ALL, { false })
-        )
+        assertFalse("Explicitly allowed app remains accessible", AppBlocker.evaluateApp(app, "com.zhiliaoapp.musically").blocked)
+        assertTrue("Other distracting apps blocked during focus", AppBlocker.evaluateApp(app, "com.google.android.youtube").blocked)
 
-        // Ending focus unlocks YouTube too
-        val endRes = LifeMonitorTools.handle(
-            "focus_discipline_mode",
+        val endRes = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_END_FOCUS,
             app,
-            JSONObject().put("action", "end_panic_focus")
+            JSONObject().put("confirmed", true)
         )
         assertTrue(endRes.optBoolean("success"))
-        assertEquals(
-            FocusAndDisciplineController.LiveScreenDecision.ALLOW,
-            FocusAndDisciplineController.evaluateLiveScreen(app, "com.google.android.youtube", InAppActivityClassifier.SUB_ALL, { false })
-        )
+        assertFalse(AppBlocker.evaluateApp(app, "com.google.android.youtube").blocked)
     }
 
     @Test
-    fun blockingOverlayIsStrictlyScopedInsideBlockedAppAndAutoDismissesOnExitOrLock() = runBlocking {
-        ShadowSettings.setCanDrawOverlays(true)
-        var mediaPausedCount = 0
-        InstantBlockShieldOverlay.mediaPauseHookForTest = { mediaPausedCount++ }
-
-        var simulatedSnap = InstantBlockShieldOverlay.ForegroundSnapshot(
-            topAppPackage = "com.zhiliaoapp.musically",
-            activeRootPackage = "com.zhiliaoapp.musically",
-            isScreenLockedOrOff = false,
-            isHomeOrLauncher = false,
-            isSystemUiOrRecents = false
-        )
-        InstantBlockShieldOverlay.foregroundSnapshotProvider = { simulatedSnap }
-
-        val blockRes = LifeMonitorTools.handle(
-            "focus_discipline_mode",
+    fun guardianBlockActivityLaunchesCleanlyWhenAppIntercepted() = runBlocking {
+        GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_BLOCK_APP,
             app,
-            JSONObject().put("action", "block_app").put("app_name", "TikTok")
-        )
-        assertTrue(blockRes.optBoolean("success"))
-        val blockedPkgs = blockRes.getJSONArray("blockedPackages").toString()
-        assertTrue(blockedPkgs.contains("com.zhiliaoapp.musically"))
-        assertTrue(blockedPkgs.contains("com.zhiliaoapp.musically.go"))
-
-        val attached = InstantBlockShieldOverlay.showOrUpdateSynchronously(
-            ctx = app,
-            pkg = "com.zhiliaoapp.musically",
-            appLabel = "TikTok",
-            mode = "APP_LOCK",
-            title = "TikTok • Locked by ARKITAK",
-            reason = "Testing",
-            endMs = 0L,
-            interventionId = "",
-            subActivity = InAppActivityClassifier.SUB_ALL
-        )
-        assertTrue(attached)
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(InstantBlockShieldOverlay.isShowing("com.zhiliaoapp.musically"))
-        assertEquals(1, mediaPausedCount)
-
-        // Leaving TikTok to Xiaomi MIUI Home (does not contain "launcher") must auto-dismiss via watchdog
-        simulatedSnap = InstantBlockShieldOverlay.ForegroundSnapshot(
-            topAppPackage = "com.miui.home",
-            activeRootPackage = "com.miui.home",
-            isScreenLockedOrOff = false,
-            isHomeOrLauncher = true,
-            isSystemUiOrRecents = false
-        )
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
-        assertFalse(InstantBlockShieldOverlay.isShowing())
-
-        // Re-opening TikTok raises shield again cleanly; switching to ARKITAK dismisses it
-        simulatedSnap = InstantBlockShieldOverlay.ForegroundSnapshot(
-            topAppPackage = "com.zhiliaoapp.musically",
-            activeRootPackage = "com.zhiliaoapp.musically"
-        )
-        assertTrue(
-            InstantBlockShieldOverlay.showOrUpdateSynchronously(
-                ctx = app,
-                pkg = "com.zhiliaoapp.musically",
-                appLabel = "TikTok",
-                mode = "APP_LOCK",
-                title = "TikTok • Locked by ARKITAK",
-                reason = "Testing",
-                endMs = 0L,
-                interventionId = "",
-                subActivity = InAppActivityClassifier.SUB_ALL
-            )
-        )
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(InstantBlockShieldOverlay.isShowing("com.zhiliaoapp.musically"))
-
-        simulatedSnap = InstantBlockShieldOverlay.ForegroundSnapshot(
-            topAppPackage = app.packageName,
-            activeRootPackage = app.packageName
-        )
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
-        assertFalse(InstantBlockShieldOverlay.isShowing())
-
-        // Re-opening TikTok raises shield; locking screen dismisses it
-        simulatedSnap = InstantBlockShieldOverlay.ForegroundSnapshot(
-            topAppPackage = "com.zhiliaoapp.musically",
-            activeRootPackage = "com.zhiliaoapp.musically"
-        )
-        InstantBlockShieldOverlay.showOrUpdateSynchronously(
-            ctx = app,
-            pkg = "com.zhiliaoapp.musically",
-            appLabel = "TikTok",
-            mode = "APP_LOCK",
-            title = "TikTok • Locked by ARKITAK",
-            reason = "Testing",
-            endMs = 0L,
-            interventionId = "",
-            subActivity = InAppActivityClassifier.SUB_ALL
-        )
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(InstantBlockShieldOverlay.isShowing())
-
-        simulatedSnap = InstantBlockShieldOverlay.ForegroundSnapshot(
-            topAppPackage = "com.zhiliaoapp.musically",
-            activeRootPackage = "com.android.systemui",
-            isScreenLockedOrOff = true
-        )
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
-        assertFalse(InstantBlockShieldOverlay.isShowing())
-    }
-
-    @Test
-    fun queuedBackgroundOverlayAttachIsCancelledIfDismissedBeforeMainRuns() = runBlocking {
-        ShadowSettings.setCanDrawOverlays(true)
-        LifeMonitorTools.handle(
-            "focus_discipline_mode",
-            app,
-            JSONObject().put("action", "block_app").put("app_name", "TikTok")
+            JSONObject().put("app_name", "YouTube")
         )
 
-        val posted = CountDownLatch(1)
-        Thread {
-            InstantBlockShieldOverlay.showOrUpdateSynchronously(
-                ctx = app,
-                pkg = "com.zhiliaoapp.musically",
-                appLabel = "TikTok",
-                mode = "APP_LOCK",
-                title = "TikTok • Locked",
-                reason = "Test",
-                endMs = 0L,
-                interventionId = "",
-                subActivity = InAppActivityClassifier.SUB_ALL
-            )
-            posted.countDown()
-        }.start()
-        assertTrue(posted.await(2, TimeUnit.SECONDS))
-
-        // Dismiss before main looper drains the queued attach runnable
-        InstantBlockShieldOverlay.dismiss()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(InstantBlockShieldOverlay.isShowing())
-
-        // Also ensure transient background video content-change ticks are ignored while launches are NOT ignored
-        InstantBlockShieldOverlay.suppressTransientEventsForPackage("com.zhiliaoapp.musically", 1800L)
-        assertTrue(InstantBlockShieldOverlay.shouldIgnoreTransientEvent("com.zhiliaoapp.musically", isContentOrScroll = true))
-        assertFalse(InstantBlockShieldOverlay.shouldIgnoreTransientEvent("com.zhiliaoapp.musically", isContentOrScroll = false))
-    }
-
-    @Test
-    fun focusDisciplineToolReportsOverlayStateAndForceDismissesOnUnblockOrDismissOverlay() = runBlocking {
-        ShadowSettings.setCanDrawOverlays(true)
-        LifeMonitorTools.handle(
-            "focus_discipline_mode",
-            app,
-            JSONObject().put("action", "block_app").put("app_name", "TikTok")
+        var homeCalled = false
+        val intercepted = AppBlocker.interceptIfBlocked(
+            context = app,
+            packageName = "com.google.android.youtube",
+            performHome = { homeCalled = true }
         )
-        InstantBlockShieldOverlay.showOrUpdateSynchronously(
-            ctx = app,
-            pkg = "com.zhiliaoapp.musically",
-            appLabel = "TikTok",
-            mode = "APP_LOCK",
-            title = "TikTok • Locked",
-            reason = "Test",
-            endMs = 0L,
-            interventionId = "",
-            subActivity = InAppActivityClassifier.SUB_ALL
-        )
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(InstantBlockShieldOverlay.isShowing("com.zhiliaoapp.musically"))
+        assertTrue(intercepted)
+        assertTrue(homeCalled)
 
-        val status = LifeMonitorTools.handle(
-            "focus_discipline_mode",
-            app,
-            JSONObject().put("action", "overlay_status")
-        )
-        assertTrue(status.optBoolean("overlayShowing"))
-        assertEquals("com.zhiliaoapp.musically", status.optString("overlayPackage"))
+        val startedIntent = shadowOf(app).nextStartedActivity
+        assertNotNull(startedIntent)
+        assertEquals(GuardianBlockActivity::class.java.name, startedIntent.component?.className)
+        assertEquals("com.google.android.youtube", startedIntent.getStringExtra(GuardianBlockActivity.EXTRA_PACKAGE_NAME))
 
-        // Calling stop_focus when only targeted manual lock exists returns honest hint rather than failing silently
-        val stopFocus = LifeMonitorTools.handle(
-            "focus_discipline_mode",
-            app,
-            JSONObject().put("action", "stop_focus")
-        )
-        assertFalse(stopFocus.optBoolean("success"))
-        assertTrue(stopFocus.optString("message").contains("TikTok"))
-
-        // Unblocking by generic "overlay" target or app name dismisses the overlay and unlocks TikTok
-        val unblock = LifeMonitorTools.handle(
-            "focus_discipline_mode",
-            app,
-            JSONObject().put("action", "unblock_app").put("app_name", "overlay")
-        )
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(unblock.optBoolean("success"))
-        assertTrue(unblock.optBoolean("overlayDismissed"))
-        assertFalse(InstantBlockShieldOverlay.isShowing())
-        assertFalse(FocusAndDisciplineController.isPackageBlockedNow(app, "com.zhiliaoapp.musically"))
-    }
-
-    @Test
-    fun redesignedGuardianBlockerActivityRendersDragonStageChatAndOverrideFlow() = runBlocking {
-        LifeMonitorTools.handle(
-            "focus_discipline_mode",
-            app,
-            JSONObject().put("action", "block_app").put("app_name", "YouTube")
-        )
-
-        val intent = Intent(app, FocusBlockerActivity::class.java).apply {
-            putExtra(FocusBlockerActivity.EXTRA_BLOCKED_PKG, "com.google.android.youtube")
-            putExtra(FocusBlockerActivity.EXTRA_BLOCKED_APP_LABEL, "YouTube")
-            putExtra(FocusBlockerActivity.EXTRA_FOCUS_MODE, "APP_LOCK")
-            putExtra(FocusBlockerActivity.EXTRA_FOCUS_TITLE, "YouTube • Locked by ARKITAK")
-            putExtra(FocusBlockerActivity.EXTRA_BLOCK_REASON, "Targeted app lock requested by owner.")
-        }
-        val controller = Robolectric.buildActivity(FocusBlockerActivity::class.java, intent).setup()
-        val activity = controller.get()
-        val decor = activity.window.decorView
-
-        val rootContent = decor.findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0) as GuardianBlockerView
-        val touchEvent = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 10f, 0)
-        assertTrue(rootContent.onTouchEvent(touchEvent))
-        touchEvent.recycle()
-
-        val bg = rootContent.background as? android.graphics.drawable.ColorDrawable
-        assertEquals(android.graphics.Color.BLACK, bg?.color)
-        assertNotNull(decor.findViewWithTag<View>("blocker_arkitak_artwork"))
-        assertNotNull(decor.findViewWithTag<View>("blocker_effects_layer"))
-        assertEquals(null, decor.findViewWithTag<View>("dragon_guardian_stage"))
-        assertEquals(null, decor.findViewWithTag<View>("blocker_headline"))
-        assertEquals(null, decor.findViewWithTag<EditText>("blocker_chat_input"))
-        assertEquals(null, decor.findViewWithTag<View>("btn_emergency_override"))
+        val controller = Robolectric.buildActivity(GuardianBlockActivity::class.java, startedIntent).setup()
+        assertFalse(controller.get().isFinishing)
     }
 
     @Test
@@ -428,10 +175,11 @@ class InstantBlockerAndProcessTextTest {
     }
 
     @Test
-    fun promptGeneratorExplicitlyAllowsMainLlmDirectChatAndMusicWithoutChatLlmRefusal() {
+    fun promptGeneratorExplicitlyAllowsMainLlmDirectChatAndGuardianToolsWithoutChatLlmRefusal() {
         val prompt = PromptGenerator.generateSystemPrompt(personality = "ARKITAK", userName = "")
         assertTrue(prompt.contains("play_music"))
-        assertTrue(prompt.contains("focus_discipline_mode"))
+        assertTrue(prompt.contains("guardian_block_app"))
+        assertTrue(prompt.contains("guardian_get_dashboard"))
         assertTrue(prompt.contains("NEVER say \"Chat LLM is not configured\" for any direct conversation"))
         assertTrue(prompt.contains("তুমি"))
     }

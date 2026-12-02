@@ -32,6 +32,7 @@ import com.jarvis.assistant.chat.ChatLlm
 import com.jarvis.assistant.data.memory.SdCardMemory
 import com.jarvis.assistant.data.model.GeminiConstants
 import com.jarvis.assistant.data.preferences.AppPreferences
+import com.arkotak.guardian.agent.GuardianToolRegistry
 import com.jarvis.assistant.gaming.GamingTools
 import com.jarvis.assistant.lifemonitor.LifeMonitorTools
 import com.jarvis.assistant.longmem.ChatProxy
@@ -132,7 +133,8 @@ object ArkitakToolDispatcher {
         "vault_list", "open_vault", "shizuku", "grant_shizuku_access", "deny_shizuku_access",
         "shizuku_system_control", "shizuku_app_intelligence", "shizuku_permissions_audit",
         "shizuku_hardware_battery", "shizuku_storage_network", "shizuku_diagnostics_ui_media",
-        "shizuku_automation", "run_remote_command", "gaming_app_freeze", "gaming_command_center"
+        "shizuku_automation", "run_remote_command", "gaming_app_freeze", "gaming_command_center",
+        "guardian_unblock_app", "guardian_end_focus", "guardian_remove_website_rule"
     )
     private val TRAINING_ALLOWED_TOOLS = setOf("voice_auth_status", "read_error_log", "tool_registry")
 
@@ -1150,6 +1152,7 @@ object ArkitakToolDispatcher {
             )
             "plan_autonomous_task" -> copyJsonInto(AutonomousToolPlanner.handleToolCommand(appCtx, args), result)
             in LifeMonitorTools.TOOL_NAMES -> copyJsonInto(LifeMonitorTools.handle(name, appCtx, args), result)
+            in GuardianToolRegistry.TOOL_NAMES -> copyJsonInto(GuardianToolRegistry.handle(name, appCtx, args), result)
             in GamingTools.TOOL_NAMES -> copyJsonInto(GamingTools.handle(name, appCtx, args), result)
             in CronJobTools.TOOL_NAMES -> copyJsonInto(CronJobTools.handle(name, appCtx, args), result)
             "autonomous_intelligence" -> copyJsonInto(AutonomousIntelligenceEngine.handleToolCommand(appCtx, args), result)

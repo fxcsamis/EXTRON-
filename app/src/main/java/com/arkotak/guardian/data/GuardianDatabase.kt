@@ -309,7 +309,14 @@ abstract class GuardianDatabase : RoomDatabase() {
                     context.applicationContext,
                     GuardianDatabase::class.java,
                     DB_NAME
-                ).build().also { instance = it }
+                ).allowMainThreadQueries().build().also { instance = it }
+            }
+        }
+
+        internal fun closeAndResetForTest() {
+            synchronized(this) {
+                runCatching { instance?.close() }
+                instance = null
             }
         }
     }

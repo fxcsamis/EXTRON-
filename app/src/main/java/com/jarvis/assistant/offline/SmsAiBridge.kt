@@ -5,6 +5,7 @@ import com.jarvis.assistant.automation.agent.AutonomousIntelligenceEngine
 import com.jarvis.assistant.automation.agent.AutonomousToolPlanner
 import com.jarvis.assistant.automation.agent.SubTaskPlanOrchestrator
 import com.jarvis.assistant.chat.ChatLlm
+import com.arkotak.guardian.agent.GuardianToolRegistry
 import com.jarvis.assistant.gaming.GamingTools
 import com.jarvis.assistant.lifemonitor.LifeMonitorTools
 import com.jarvis.assistant.longmem.LongMemory
@@ -242,6 +243,7 @@ object SmsAiBridge {
         return when {
             norm == "autonomous_intelligence" -> AutonomousIntelligenceEngine.handleToolCommand(app, args)
             norm in LifeMonitorTools.TOOL_NAMES -> LifeMonitorTools.handle(norm, app, args)
+            norm in GuardianToolRegistry.TOOL_NAMES -> GuardianToolRegistry.handle(norm, app, args)
             norm in GamingTools.TOOL_NAMES -> GamingTools.handle(norm, app, args)
             norm == "shizuku" -> ShizukuTool.handle(app, args)
             ShizukuSkillTools.isSkillTool(norm) -> ShizukuSkillTools.handle(norm, app, args)

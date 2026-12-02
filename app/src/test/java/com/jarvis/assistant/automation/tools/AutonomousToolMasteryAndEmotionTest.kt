@@ -4,13 +4,15 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.background.JarvisConversationService
+import com.arkotak.guardian.agent.GuardianToolRegistry
+import com.jarvis.assistant.automation.tools.ArkitakToolCatalog
 import com.jarvis.assistant.data.model.ChatTurn
 import com.jarvis.assistant.data.preferences.CommanderProfile
 import com.jarvis.assistant.data.preferences.CommanderProfile.EmotionState
-import com.jarvis.assistant.lifemonitor.FocusBlockerDetailsProvider
 import com.jarvis.assistant.lifemonitor.LifeMonitorPreferences
 import com.jarvis.assistant.network.GeminiLiveWebSocket
 import com.jarvis.assistant.terminal.GeminiText
+import com.jarvis.assistant.util.ArchitectIntelligenceCore
 import com.jarvis.assistant.util.PromptGenerator
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -75,7 +77,9 @@ class AutonomousToolMasteryAndEmotionTest {
             "profile_get" to JSONObject(),
             "life_activity_monitor" to JSONObject().put("action", "status"),
             "routine_scheduler" to JSONObject().put("action", "list"),
-            "focus_discipline_mode" to JSONObject().put("action", "status"),
+            GuardianToolRegistry.TOOL_GET_DASHBOARD to JSONObject(),
+            GuardianToolRegistry.TOOL_GET_FOCUS_STATUS to JSONObject(),
+            GuardianToolRegistry.TOOL_GET_STRIKE_MODE_STATUS to JSONObject(),
             "english_tutor" to JSONObject().put("action", "get_session_context"),
             "app_usage" to JSONObject().put("days", 1),
             "list_installed_apps" to JSONObject().put("query", "settings"),
@@ -320,11 +324,10 @@ class AutonomousToolMasteryAndEmotionTest {
         val (_, payload) = CommanderProfile.enrichTurnPayload(app, "mon kharap hoye ache")
         assertTrue(payload.contains("EMOTIONAL ATTUNEMENT"))
 
-        // Blocker prompt + Live setup + System prompt reflect autonomy & subtle emotion
-        val snap = runBlocking { FocusBlockerDetailsProvider.loadSnapshot(app, null, nowMs = 60_000L) }
-        val blockerPrompt = FocusBlockerDetailsProvider.buildLlmSystemPrompt(snap, app)
-        assertTrue(blockerPrompt.contains("focus_discipline_mode"))
-        assertTrue(blockerPrompt.contains("তুমি"))
+        // Integrated architecture + System prompt reflect Guardian autonomy & subtle emotion
+        val archPrompt = ArchitectIntelligenceCore.integratedArchitectureSection("Boss")
+        assertTrue(archPrompt.contains("guardian_block_app"))
+        assertTrue(archPrompt.contains("guardian_activate_strike_mode"))
 
         val sysPrompt = PromptGenerator.generateSystemPrompt(
             personality = "Balanced",
@@ -332,6 +335,7 @@ class AutonomousToolMasteryAndEmotionTest {
             commanderSection = CommanderProfile.promptBlock(app, "Boss")
         )
         assertTrue(sysPrompt.contains("EMOTIONAL PRESENCE") || sysPrompt.contains("AUTONOMOUS TOOL MASTERY"))
+        assertTrue(sysPrompt.contains("তুমি"))
 
         val setupJson = GeminiLiveWebSocket.buildSetupPayloadJson(
             modelName = "models/gemini-2.5-flash-native-audio-preview-12-2025",

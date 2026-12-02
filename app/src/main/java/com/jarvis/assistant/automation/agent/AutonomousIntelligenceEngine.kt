@@ -1,6 +1,7 @@
 package com.jarvis.assistant.automation.agent
 
 import android.content.Context
+import com.arkotak.guardian.strike.StrikeModeEngine
 import com.jarvis.assistant.automation.tools.ArkitakToolCatalog
 import com.jarvis.assistant.automation.tools.ArkitakToolDispatcher
 import com.jarvis.assistant.data.preferences.AppPreferences
@@ -9,7 +10,6 @@ import com.jarvis.assistant.gaming.data.GamingRunMode
 import com.jarvis.assistant.gaming.thermal.SmartCoolingEngine
 import com.jarvis.assistant.lifemonitor.ActivityMonitoringEngine
 import com.jarvis.assistant.lifemonitor.DisciplineEventEntity
-import com.jarvis.assistant.lifemonitor.FocusAndDisciplineController
 import com.jarvis.assistant.lifemonitor.LifeMonitorDatabase
 import com.jarvis.assistant.lifemonitor.LifeMonitorPreferences
 import com.jarvis.assistant.lifemonitor.LongTermBehaviorAnalyzer
@@ -81,9 +81,8 @@ object AutonomousIntelligenceEngine {
             minDaysForDecision = LongTermBehaviorAnalyzer.DEFAULT_MIN_DAYS_FOR_DECISION,
             nowMs = nowMs
         )
-        FocusAndDisciplineController.refreshActiveInterventionsCache(behaviorReport.activeInterventions)
-
-        val strikeJson = FocusAndDisciplineController.evaluateStrikeDiscipline(app, nowMs = nowMs)
+        val strikeStatus = StrikeModeEngine.evaluateStrike(app, nowMs = nowMs)
+        val strikeLevel = strikeStatus.stage.level
 
         val thermalSnap = ThermalMonitor.snapshot(app)
         val thermalLevel = ThermalMonitor.levelOf(thermalSnap)
@@ -108,7 +107,7 @@ object AutonomousIntelligenceEngine {
             append(", activeInterventions=${behaviorReport.activeInterventions.size}")
             append(", relaxed=${behaviorReport.relaxedCount}")
             append(", escalated=${behaviorReport.escalatedCount}")
-            append(", strike=${strikeJson.optInt("strikeLevel", 0)}/4")
+            append(", strike=$strikeLevel/3(${strikeStatus.usagePercent}%)")
             append(", thermal=${thermalLevel.name}(${String.format(Locale.US, "%.1f", thermalSnap.tempC)}C)")
             if (activeRunMode != GamingRunMode.BALANCED) append(", gameMode=${activeRunMode.name}")
             if (coolingTriggered) append(", cooling=RUN")
@@ -129,7 +128,8 @@ object AutonomousIntelligenceEngine {
             .put("activeInterventions", behaviorReport.activeInterventions.size)
             .put("relaxedCount", behaviorReport.relaxedCount)
             .put("escalatedCount", behaviorReport.escalatedCount)
-            .put("strikeLevel", strikeJson.optInt("strikeLevel", 0))
+            .put("strikeLevel", strikeLevel)
+            .put("strikeStage", strikeStatus.stage.name)
             .put("thermalLevel", thermalLevel.name)
             .put("batteryTempC", thermalSnap.tempC.toDouble())
             .put("coolingTriggered", coolingTriggered)
@@ -149,7 +149,6 @@ object AutonomousIntelligenceEngine {
             )
         }
         // Optional bounded AI reflection when elevated risk/heat/post-5h triggers and API key is configured
-        val strikeLevel = strikeJson.optInt("strikeLevel", 0)
         val shouldReflect = (behaviorReport.postBaselineDeepAnalysisActive ||
             strikeLevel >= 2 ||
             behaviorReport.escalatedCount > 0 ||
