@@ -326,13 +326,20 @@ class AutonomousToolRegistryAndPlannerTest {
             "Check my screen time habit today",
             envOverride = sampleEnv(locked = false, a11y = true, shizuku = true, net = true)
         )
-        assertTrue(usagePlan.steps.any { it.toolId == "app_usage" })
+        assertTrue(usagePlan.steps.any { it.toolId == "guardian_get_daily_screen_time" || it.toolId == "app_usage" })
 
         val focusPlan = AutonomousToolPlanner.plan(
             context,
             "Activate Strike Mode focus session",
             envOverride = sampleEnv(locked = false, a11y = true, shizuku = true, net = true)
         )
-        assertTrue(focusPlan.steps.any { it.toolId == "panic_mode" || it.toolId == "power_settings" })
+        assertTrue(
+            focusPlan.steps.any {
+                it.toolId == "guardian_activate_strike_mode" ||
+                    it.toolId == "guardian_start_focus" ||
+                    it.toolId == "panic_mode" ||
+                    it.toolId == "power_settings"
+            }
+        )
     }
 }

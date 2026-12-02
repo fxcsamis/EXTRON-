@@ -335,8 +335,8 @@ class SettingsFragment : Fragment() {
             startActivity(Intent(requireContext(), MemoryActivity::class.java))
         }
 
-        binding.rowArkotakGuardian.setOnClickListener {
-            startActivity(Intent(requireContext(), com.arkotak.guardian.ui.GuardianActivity::class.java))
+        binding.rowArkitakGuardian.setOnClickListener {
+            startActivity(Intent(requireContext(), com.arkitak.guardian.ui.GuardianActivity::class.java))
         }
 
         binding.rowDailyLife.setOnClickListener {

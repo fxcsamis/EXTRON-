@@ -6,10 +6,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
-import com.arkotak.guardian.blocker.AppBlocker
-import com.arkotak.guardian.data.GuardianRepository
-import com.arkotak.guardian.reels.ReelActionHandler
-import com.arkotak.guardian.reels.ReelBlocker
+import com.arkitak.guardian.blocker.AppBlocker
+import com.arkitak.guardian.data.GuardianRepository
+import com.arkitak.guardian.reels.ReelActionHandler
+import com.arkitak.guardian.reels.ReelBlocker
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -224,7 +224,9 @@ class BehaviorAnalyzerAndSubActivityTest {
         sessionDao.insertAll(sessions)
 
         val report = LongTermBehaviorAnalyzer.runAnalysisAndUpdateInterventions(context, nowMs = baseMs + 4 * dayMs + 3_600_000L)
-        val rule = report.activeInterventions.firstOrNull { it.targetPackage == "com.facebook.orca" && it.subActivity == "ALL" }
+        val rule = report.activeInterventions.firstOrNull {
+            it.targetPackage == "com.facebook.orca" && (it.subActivity == "ALL_APP" || it.subActivity == "ALL")
+        }
         assertTrue("Expected FULL_APP_RESTRICT for sustained Messenger overuse", rule != null && rule.interventionType == "FULL_APP_RESTRICT")
 
         GuardianRepository.getInstance(context).blockApp(

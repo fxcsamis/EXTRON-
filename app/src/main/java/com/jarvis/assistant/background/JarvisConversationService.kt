@@ -4472,8 +4472,8 @@ class JarvisConversationService : Service() {
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
 
-                    in com.arkotak.guardian.agent.GuardianToolRegistry.TOOL_NAMES -> {
-                        val r = com.arkotak.guardian.agent.GuardianToolRegistry.handle(name, applicationContext, args)
+                    in com.arkitak.guardian.agent.GuardianToolRegistry.TOOL_NAMES -> {
+                        val r = com.arkitak.guardian.agent.GuardianToolRegistry.handle(name, applicationContext, args)
                         r.keys().forEach { k -> result.put(k, r.get(k)) }
                     }
 

@@ -4,7 +4,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.background.JarvisConversationService
-import com.arkotak.guardian.agent.GuardianToolRegistry
+import com.arkitak.guardian.agent.GuardianToolRegistry
 import com.jarvis.assistant.automation.tools.ArkitakToolCatalog
 import com.jarvis.assistant.data.model.ChatTurn
 import com.jarvis.assistant.data.preferences.CommanderProfile

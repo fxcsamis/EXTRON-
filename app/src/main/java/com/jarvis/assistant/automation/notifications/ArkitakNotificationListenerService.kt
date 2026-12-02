@@ -87,7 +87,7 @@ class ArkitakNotificationListenerService : NotificationListenerService() {
             } catch (_: Throwable) {}
             return
         }
-        if (com.arkotak.guardian.focus.FocusEngine.isPackageBlockedByFocusHot(applicationContext, sbn.packageName)) {
+        if (com.arkitak.guardian.focus.FocusEngine.isPackageBlockedByFocusHot(applicationContext, sbn.packageName)) {
             try {
                 cancelNotification(sbn.key)
             } catch (_: Throwable) {}

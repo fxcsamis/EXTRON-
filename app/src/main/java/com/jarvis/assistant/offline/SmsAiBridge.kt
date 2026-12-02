@@ -5,7 +5,7 @@ import com.jarvis.assistant.automation.agent.AutonomousIntelligenceEngine
 import com.jarvis.assistant.automation.agent.AutonomousToolPlanner
 import com.jarvis.assistant.automation.agent.SubTaskPlanOrchestrator
 import com.jarvis.assistant.chat.ChatLlm
-import com.arkotak.guardian.agent.GuardianToolRegistry
+import com.arkitak.guardian.agent.GuardianToolRegistry
 import com.jarvis.assistant.gaming.GamingTools
 import com.jarvis.assistant.lifemonitor.LifeMonitorTools
 import com.jarvis.assistant.longmem.LongMemory

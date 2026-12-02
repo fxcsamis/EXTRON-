@@ -1,7 +1,7 @@
 package com.jarvis.assistant.automation.agent
 
 import android.content.Context
-import com.arkotak.guardian.strike.StrikeModeEngine
+import com.arkitak.guardian.strike.StrikeModeEngine
 import com.jarvis.assistant.automation.tools.ArkitakToolCatalog
 import com.jarvis.assistant.automation.tools.ArkitakToolDispatcher
 import com.jarvis.assistant.data.preferences.AppPreferences

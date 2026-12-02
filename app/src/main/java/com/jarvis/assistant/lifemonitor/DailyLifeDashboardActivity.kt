@@ -94,9 +94,9 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
         binding.btnStartClassFocus.setOnClickListener {
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    com.arkotak.guardian.focus.FocusEngine.startFocus(
+                    com.arkitak.guardian.focus.FocusEngine.startFocus(
                         context = this@DailyLifeDashboardActivity,
-                        profile = com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_CLASS,
+                        profile = com.arkitak.guardian.core.GuardianConstants.FOCUS_PROFILE_CLASS,
                         durationMinutes = 60
                     )
                 }
@@ -108,9 +108,9 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
         binding.btnStartOfficeFocus.setOnClickListener {
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    com.arkotak.guardian.focus.FocusEngine.startFocus(
+                    com.arkitak.guardian.focus.FocusEngine.startFocus(
                         context = this@DailyLifeDashboardActivity,
-                        profile = com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_OFFICE,
+                        profile = com.arkitak.guardian.core.GuardianConstants.FOCUS_PROFILE_OFFICE,
                         durationMinutes = 120
                     )
                 }
@@ -122,9 +122,9 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
         binding.btnStartPanicFocus.setOnClickListener {
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    com.arkotak.guardian.focus.FocusEngine.startFocus(
+                    com.arkitak.guardian.focus.FocusEngine.startFocus(
                         context = this@DailyLifeDashboardActivity,
-                        profile = com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_DEEP_WORK_50,
+                        profile = com.arkitak.guardian.core.GuardianConstants.FOCUS_PROFILE_DEEP_WORK_50,
                         durationMinutes = 45
                     )
                 }
@@ -136,14 +136,14 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
         binding.btnEmergencyOverride.setOnClickListener {
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    com.arkotak.guardian.focus.FocusEngine.endFocus(
+                    com.arkitak.guardian.focus.FocusEngine.endFocus(
                         context = this@DailyLifeDashboardActivity,
                         confirmed = true,
                         reason = "Dashboard Override"
                     )
                 }
                 withContext(Dispatchers.IO) {
-                    com.arkotak.guardian.strike.StrikeModeEngine.grantEmergencyException(
+                    com.arkitak.guardian.strike.StrikeModeEngine.grantEmergencyException(
                         context = this@DailyLifeDashboardActivity,
                         durationMinutes = 60,
                         reason = "Dashboard Emergency Override"
@@ -157,10 +157,10 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
         binding.btnCheckStrike.setOnClickListener {
             lifecycleScope.launch {
                 val st = withContext(Dispatchers.IO) {
-                    com.arkotak.guardian.strike.StrikeModeEngine.evaluateStrike(this@DailyLifeDashboardActivity)
+                    com.arkitak.guardian.strike.StrikeModeEngine.evaluateStrike(this@DailyLifeDashboardActivity)
                 }
                 val body = "Stage: ${st.stage.label}\nUsage: ${st.todayScreenTimeMinutes}m / ${st.dailyLimitMinutes}m (${st.usagePercent}%)\nShield Score: ${st.shieldScore}/100"
-                showTextDialog("Arkotak Guardian Strike Status", body)
+                showTextDialog("Arkitak Guardian Strike Status", body)
                 refreshDashboard()
             }
         }
@@ -207,8 +207,8 @@ class DailyLifeDashboardActivity : AppCompatActivity() {
             else -> "Active • Local Room + Screen/Unlock Tracking ON"
         }
 
-        val focus = com.arkotak.guardian.focus.FocusEngine.getStatus(this)
-        val snap = com.arkotak.guardian.data.GuardianRepository.getInstance(this).dataStore.getHotSnapshot()
+        val focus = com.arkitak.guardian.focus.FocusEngine.getStatus(this)
+        val snap = com.arkitak.guardian.data.GuardianRepository.getInstance(this).dataStore.getHotSnapshot()
         binding.tvFocusStrikeStatus.text = buildString {
             append(if (focus.isActive) "Active Focus: ${focus.profileName} (${focus.remainingMinutes()}m left)" else "Focus: Idle")
             append("\nGuardian Strike: ${if (snap.strikeModeEnabled) "${snap.strikeDailyLimitMinutes}m/day cap" else "Disabled"}")

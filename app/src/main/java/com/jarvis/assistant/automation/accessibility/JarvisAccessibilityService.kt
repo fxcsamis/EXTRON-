@@ -381,7 +381,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                     snap.isSystemUiOrRecents ||
                     (isContentOrScrollTrigger && snap.topAppPackage.isNotBlank() && pkg.isNotBlank() && pkg != snap.topAppPackage && pkg != packageName)
 
-                com.arkotak.guardian.blocker.GuardianAccessibilityPipeline.onAccessibilityEvent(
+                com.arkitak.guardian.blocker.GuardianAccessibilityPipeline.onAccessibilityEvent(
                     context = this,
                     packageName = candidatePkg,
                     className = cls,

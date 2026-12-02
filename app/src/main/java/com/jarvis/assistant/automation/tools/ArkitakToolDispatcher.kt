@@ -32,7 +32,7 @@ import com.jarvis.assistant.chat.ChatLlm
 import com.jarvis.assistant.data.memory.SdCardMemory
 import com.jarvis.assistant.data.model.GeminiConstants
 import com.jarvis.assistant.data.preferences.AppPreferences
-import com.arkotak.guardian.agent.GuardianToolRegistry
+import com.arkitak.guardian.agent.GuardianToolRegistry
 import com.jarvis.assistant.gaming.GamingTools
 import com.jarvis.assistant.lifemonitor.LifeMonitorTools
 import com.jarvis.assistant.longmem.ChatProxy
@@ -92,7 +92,7 @@ import java.util.Locale
  * Ensures EVERY declared tool in [ArkitakToolCatalog] is genuinely usable across:
  * - Gemini Live voice/session (`JarvisConversationService`)
  * - REST text chat fallback (`GeminiText.chatWithTools`)
- * - Fullscreen App Blocker chat (`GuardianBlockerView`)
+ * - Fullscreen App Blocker / Guardian Pause (`GuardianBlockActivity`)
  * - Android Text Selection "Ask ARKITAK" (`ProcessTextAskActivity`)
  * - Autonomous planners, batch execution, and background agents
  */

@@ -97,7 +97,7 @@ object LifeMonitorTools {
             }
             "active_interventions" -> {
                 val active = LifeMonitorDatabase.getInstance(ctx).behavioralInterventionDao().getActive()
-                com.arkotak.guardian.data.GuardianRepository.getInstance(ctx).warmCaches()
+                com.arkitak.guardian.data.GuardianRepository.getInstance(ctx).warmCaches()
                 val arr = JSONArray().apply { active.forEach { put(LongTermBehaviorAnalyzer.interventionToJson(it)) } }
                 JSONObject()
                     .put("success", true)

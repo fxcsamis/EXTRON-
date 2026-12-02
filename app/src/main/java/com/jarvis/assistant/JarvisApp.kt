@@ -176,8 +176,8 @@ class JarvisApp : Application() {
                 try { com.jarvis.assistant.automation.scheduler.ScheduledTaskManager.rescheduleActiveOnBoot(this@JarvisApp) } catch (_: Throwable) {}
                 try { com.jarvis.assistant.automation.agent.AutonomousIntelligenceWorker.schedulePeriodic(this@JarvisApp) } catch (_: Throwable) {}
                 try {
-                    com.arkotak.guardian.data.GuardianRepository.getInstance(this@JarvisApp).warmCaches()
-                    com.arkotak.guardian.scheduler.GuardianScheduler.rescheduleAll(this@JarvisApp)
+                    com.arkitak.guardian.data.GuardianRepository.getInstance(this@JarvisApp).warmCaches()
+                    com.arkitak.guardian.scheduler.GuardianScheduler.rescheduleAll(this@JarvisApp)
                 } catch (_: Throwable) {}
             }
         } catch (_: Throwable) {}
@@ -266,8 +266,8 @@ class JarvisApp : Application() {
 
         internal fun shouldApplyGlobalActivityChrome(activity: android.app.Activity): Boolean =
             activity !is com.jarvis.assistant.panic.PanicLockActivity &&
-                activity !is com.arkotak.guardian.blocker.GuardianBlockActivity &&
-                activity !is com.arkotak.guardian.ui.GuardianActivity
+                activity !is com.arkitak.guardian.blocker.GuardianBlockActivity &&
+                activity !is com.arkitak.guardian.ui.GuardianActivity
     }
 }
 

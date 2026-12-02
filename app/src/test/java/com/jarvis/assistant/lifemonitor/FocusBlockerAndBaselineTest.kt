@@ -3,11 +3,11 @@ package com.jarvis.assistant.lifemonitor
 import android.content.Context
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
-import com.arkotak.guardian.blocker.AppBlocker
-import com.arkotak.guardian.blocker.GuardianBlockActivity
-import com.arkotak.guardian.data.GuardianRepository
-import com.arkotak.guardian.data.StrikeStage
-import com.arkotak.guardian.strike.StrikeModeEngine
+import com.arkitak.guardian.blocker.AppBlocker
+import com.arkitak.guardian.blocker.GuardianBlockActivity
+import com.arkitak.guardian.data.GuardianRepository
+import com.arkitak.guardian.data.StrikeStage
+import com.arkitak.guardian.strike.StrikeModeEngine
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals

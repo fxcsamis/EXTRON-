@@ -285,7 +285,7 @@ object LongTermBehaviorAnalyzer {
         }
 
         val activeList = interventionDao.getActive()
-        com.arkotak.guardian.data.GuardianRepository.getInstance(app).warmCaches()
+        com.arkitak.guardian.data.GuardianRepository.getInstance(app).warmCaches()
 
         val summary = buildSummaryMessage(
             distinctDays = allDates.size,
@@ -621,7 +621,7 @@ object LongTermBehaviorAnalyzer {
                 )
             )
         }
-        com.arkotak.guardian.data.GuardianRepository.getInstance(app).warmCaches()
+        com.arkitak.guardian.data.GuardianRepository.getInstance(app).warmCaches()
         return JSONObject()
             .put("success", true)
             .put("updatedCount", targets.size)

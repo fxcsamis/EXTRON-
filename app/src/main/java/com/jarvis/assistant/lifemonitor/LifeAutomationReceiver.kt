@@ -97,12 +97,12 @@ class LifeAutomationReceiver : BroadcastReceiver() {
 
                     ACTION_TASK_START -> {
                         val mode = when (category.uppercase()) {
-                            "CLASS" -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_CLASS
-                            "OFFICE" -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_OFFICE
-                            "STUDY" -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_STUDY
-                            else -> com.arkotak.guardian.core.GuardianConstants.FOCUS_PROFILE_CUSTOM
+                            "CLASS" -> com.arkitak.guardian.core.GuardianConstants.FOCUS_PROFILE_CLASS
+                            "OFFICE" -> com.arkitak.guardian.core.GuardianConstants.FOCUS_PROFILE_OFFICE
+                            "STUDY" -> com.arkitak.guardian.core.GuardianConstants.FOCUS_PROFILE_STUDY
+                            else -> com.arkitak.guardian.core.GuardianConstants.FOCUS_PROFILE_CUSTOM
                         }
-                        com.arkotak.guardian.focus.FocusEngine.startFocus(
+                        com.arkitak.guardian.focus.FocusEngine.startFocus(
                             context = ctx,
                             profile = mode,
                             durationMinutes = durationMin,
@@ -113,13 +113,13 @@ class LifeAutomationReceiver : BroadcastReceiver() {
                             notifId = 5103 + (taskId.toInt() and 0xFF),
                             title = "$mode Focus Active",
                             body = "$title ($durationMin min) Guardian focus active.",
-                            proactivePromptIfLive = "[SYSTEM FOCUS START TRIGGER]: Routine '$title' ($mode, ${durationMin}m) just started and Arkotak Guardian focus is active. Inform the owner concisely."
+                            proactivePromptIfLive = "[SYSTEM FOCUS START TRIGGER]: Routine '$title' ($mode, ${durationMin}m) just started and Arkitak Guardian focus is active. Inform the owner concisely."
                         )
                     }
 
                     ACTION_TASK_END -> {
                         val isClass = category.uppercase() == "CLASS"
-                        val endRes = com.arkotak.guardian.focus.FocusEngine.endFocus(
+                        val endRes = com.arkitak.guardian.focus.FocusEngine.endFocus(
                             context = ctx,
                             confirmed = !isClass,
                             completedNormally = !isClass,

@@ -65,7 +65,7 @@ object ArkitakToolCatalog {
         add(PanicController.declaration())
         add(ScreenMonitorTool.declaration())
         addAll(com.jarvis.assistant.lifemonitor.LifeMonitorTools.declarations())
-        addAll(com.arkotak.guardian.agent.GuardianToolRegistry.declarations())
+        addAll(com.arkitak.guardian.agent.GuardianToolRegistry.declarations())
         addAll(com.jarvis.assistant.gaming.GamingTools.declarations())
         addAll(CronJobTools.declarations())
         addAll(CoreToolDeclarations.trailingDeclarations())
@@ -199,7 +199,7 @@ object ArkitakToolCatalog {
             n in setOf("search_and_play_youtube", "search_youtube", "youtube_accessibility_action", "media_playback_control", "play_music", "set_music_app", "nickname_finder") -> "media"
             n in setOf("memory_save", "memory_recall", "search_past_conversations", "memory_forget", "memory_update", "project_update", "person_note", "profile_get", "memory_stats", "memory_export", "memory_approve", "open_memory_dashboard", "remember_fact", "forget_fact", "save_learned_task", "forget_learned_task", "start_learning_mode", "stop_learning_mode", "memory_storage", "feedback_note", "self_review", "improvement_lessons", "self_improve_settings") -> "memory_knowledge"
             n in setOf("file_manager", "send_file_to_telegram") -> "storage_files"
-            n in com.arkotak.guardian.agent.GuardianToolRegistry.TOOL_NAMES || n.startsWith("guardian_") -> "digital_wellness_guardian"
+            n in com.arkitak.guardian.agent.GuardianToolRegistry.TOOL_NAMES || n.startsWith("guardian_") -> "digital_wellness_guardian"
             n in setOf("life_activity_monitor", "routine_scheduler", "english_tutor") || n in CronJobTools.TOOL_NAMES -> "daily_life_automation"
             n in com.jarvis.assistant.gaming.GamingTools.TOOL_NAMES || n.startsWith("gaming_") -> "gaming_performance"
             n in setOf("tool_registry", "plan_autonomous_task", "plan_and_execute", "execute_tool_batch", "autonomous_intelligence", "run_feature_check", "read_error_log", "companion_preferences", "special_popup") -> "autonomous_core"

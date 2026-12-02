@@ -2,10 +2,10 @@ package com.jarvis.assistant.lifemonitor
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.arkotak.guardian.agent.GuardianToolRegistry
-import com.arkotak.guardian.data.GuardianRepository
-import com.arkotak.guardian.focus.FocusEngine
-import com.arkotak.guardian.strike.StrikeModeEngine
+import com.arkitak.guardian.agent.GuardianToolRegistry
+import com.arkitak.guardian.data.GuardianRepository
+import com.arkitak.guardian.focus.FocusEngine
+import com.arkitak.guardian.strike.StrikeModeEngine
 import com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy
 import com.jarvis.assistant.automation.agent.AutonomousToolPlanner
 import com.jarvis.assistant.automation.tools.ArkitakToolCatalog

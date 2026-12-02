@@ -764,9 +764,9 @@
                     android:layout_height="1dp"
                     android:background="?attr/themeCardBorder" />
 
-                <!-- Row 2a2: Arkotak Guardian (Digital Wellness & Blocker) -->
+                <!-- Row 2a2: Arkitak Guardian (Digital Wellness & Blocker) -->
                 <LinearLayout
-                    android:id="@+id/rowArkotakGuardian"
+                    android:id="@+id/rowArkitakGuardian"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:minHeight="56dp"
@@ -789,7 +789,7 @@
                             android:layout_gravity="center"
                             android:src="@drawable/ic_settings_shield"
                             app:tint="?attr/themeAccent"
-                            android:contentDescription="Arkotak Guardian" />
+                            android:contentDescription="Arkitak Guardian" />
                     </FrameLayout>
 
                     <LinearLayout
@@ -802,7 +802,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Arkotak Guardian"
+                            android:text="Arkitak Guardian"
                             android:textColor="?attr/themeTextPrimary"
                             android:textSize="15sp"
                             android:fontFamily="sans-serif-medium"
@@ -824,7 +824,7 @@
                         android:layout_height="18dp"
                         android:src="@drawable/ic_arrow_right"
                         app:tint="?attr/themeTextMuted"
-                        android:contentDescription="Open Arkotak Guardian" />
+                        android:contentDescription="Open Arkitak Guardian" />
                 </LinearLayout>
 
                 <View

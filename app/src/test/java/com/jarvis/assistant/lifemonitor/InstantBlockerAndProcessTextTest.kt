@@ -6,10 +6,10 @@ import android.os.Looper
 import android.view.View
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
-import com.arkotak.guardian.agent.GuardianToolRegistry
-import com.arkotak.guardian.blocker.AppBlocker
-import com.arkotak.guardian.blocker.GuardianBlockActivity
-import com.arkotak.guardian.data.GuardianRepository
+import com.arkitak.guardian.agent.GuardianToolRegistry
+import com.arkitak.guardian.blocker.AppBlocker
+import com.arkitak.guardian.blocker.GuardianBlockActivity
+import com.arkitak.guardian.data.GuardianRepository
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.terminal.GeminiText
 import com.jarvis.assistant.ui.processtext.ProcessTextAskActivity

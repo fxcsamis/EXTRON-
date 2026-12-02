@@ -211,12 +211,12 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
-            android:name="com.arkotak.guardian.ui.GuardianActivity"
+            android:name="com.arkitak.guardian.ui.GuardianActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
         <activity
-            android:name="com.arkotak.guardian.blocker.GuardianBlockActivity"
+            android:name="com.arkitak.guardian.blocker.GuardianBlockActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTop"
@@ -224,20 +224,20 @@
             android:windowSoftInputMode="adjustResize" />
 
         <service
-            android:name="com.arkotak.guardian.website.GuardianDnsVpnService"
+            android:name="com.arkitak.guardian.website.GuardianDnsVpnService"
             android:exported="false"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Local DNS filtering VPN service for Arkotak Guardian website and SafeSearch protection" />
+                android:value="Local DNS filtering VPN service for Arkitak Guardian website and SafeSearch protection" />
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
         </service>
 
         <receiver
-            android:name="com.arkotak.guardian.scheduler.GuardianAlarmReceiver"
+            android:name="com.arkitak.guardian.scheduler.GuardianAlarmReceiver"
             android:exported="false" />
 
         <activity
