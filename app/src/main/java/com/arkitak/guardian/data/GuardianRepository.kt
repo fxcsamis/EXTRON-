@@ -398,7 +398,9 @@ class GuardianRepository private constructor(private val context: Context) {
             }
 
         internal suspend fun resetAllForTest(context: Context) {
-            val existing = instance ?: getInstance(context)
+            val appCtx = context.applicationContext
+            val existing = instance ?: GuardianRepository(appCtx)
+            existing.repoScope.coroutineContext[kotlinx.coroutines.Job]?.children?.forEach { it.cancel() }
             runCatching { existing.db.appRuleDao().clearAll() }
             runCatching { existing.db.allowlistDao().clearAll() }
             runCatching { existing.db.websiteRuleDao().clearAll() }

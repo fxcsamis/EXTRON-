@@ -139,8 +139,7 @@ class GuardianDataStore(private val context: Context) {
     suspend fun clearAllForTest() {
         runCatching { dataStore.edit { it.clear() } }
         hotSp.edit().clear().commit()
-        syncHotCache(GuardianSettingsSnapshot())
-        removeStoreForTest(appCtx)
+        syncHotCache(GuardianSettingsSnapshot(), commitSync = true)
     }
 
     companion object {
@@ -156,10 +155,6 @@ class GuardianDataStore(private val context: Context) {
                     produceFile = { File(ctx.filesDir, "datastore/arkitak_guardian_datastore.preferences_pb").also { it.parentFile?.mkdirs() } }
                 )
             }
-        }
-
-        internal fun removeStoreForTest(ctx: Context) {
-            storeCache.remove(keyFor(ctx))
         }
     }
 
@@ -304,8 +299,8 @@ class GuardianDataStore(private val context: Context) {
         guardianTheme = p[GuardianKeys.GUARDIAN_THEME] ?: "emerald"
     )
 
-    private fun syncHotCache(s: GuardianSettingsSnapshot) {
-        hotSp.edit()
+    private fun syncHotCache(s: GuardianSettingsSnapshot, commitSync: Boolean = false) {
+        val editor = hotSp.edit()
             .putBoolean("monitoring_enabled", s.monitoringEnabled)
             .putBoolean("app_blocker_enabled", s.appBlockerEnabled)
             .putBoolean("website_blocker_enabled", s.websiteBlockerEnabled)
@@ -344,6 +339,6 @@ class GuardianDataStore(private val context: Context) {
             .putInt("unlock_delay_seconds", s.unlockDelaySeconds)
             .putString("guardian_pin_hash", s.pinHash)
             .putString("guardian_theme", s.guardianTheme)
-            .apply()
+        if (commitSync) editor.commit() else editor.apply()
     }
 }
