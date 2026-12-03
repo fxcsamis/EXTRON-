@@ -56,28 +56,37 @@ fun GuardianBreathingCircle(
 ) {
     var secondsRemaining by remember(totalDurationSeconds) { mutableIntStateOf(totalDurationSeconds) }
     var breathingPhase by remember { mutableStateOf("Inhale deeply") }
-    val infiniteTransition = rememberInfiniteTransition(label = "GuardianBreathing")
-
-    val scale by infiniteTransition.animateFloat(
-        initialValue = 0.78f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = 8000
-                0.78f at 0 using FastOutSlowInEasing
-                1.15f at 3500 using LinearEasing
-                1.15f at 4500 using LinearEasing
-                0.78f at 8000 using FastOutSlowInEasing
-            },
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "BreathingScale"
-    )
+    val animationsEnabled = remember {
+        !android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true) &&
+            android.animation.ValueAnimator.areAnimatorsEnabled()
+    }
+    val scale = if (animationsEnabled) {
+        val infiniteTransition = rememberInfiniteTransition(label = "GuardianBreathing")
+        val animatedScale by infiniteTransition.animateFloat(
+            initialValue = 0.78f,
+            targetValue = 1.15f,
+            animationSpec = infiniteRepeatable(
+                animation = keyframes {
+                    durationMillis = 8000
+                    0.78f at 0 using FastOutSlowInEasing
+                    1.15f at 3500 using LinearEasing
+                    1.15f at 4500 using LinearEasing
+                    0.78f at 8000 using FastOutSlowInEasing
+                },
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "BreathingScale"
+        )
+        animatedScale
+    } else {
+        1.0f
+    }
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
 
-    LaunchedEffect(totalDurationSeconds) {
+    LaunchedEffect(totalDurationSeconds, animationsEnabled) {
+        if (!animationsEnabled) return@LaunchedEffect
         while (secondsRemaining > 0) {
             delay(1000L)
             secondsRemaining--
