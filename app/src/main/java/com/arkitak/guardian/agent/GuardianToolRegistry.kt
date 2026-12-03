@@ -49,6 +49,7 @@ object GuardianToolRegistry {
     const val TOOL_ADD_WEBSITE_RULE = "guardian_add_website_rule"
     const val TOOL_REMOVE_WEBSITE_RULE = "guardian_remove_website_rule"
     const val TOOL_GET_REELS_BLOCKER_STATUS = "guardian_get_reels_blocker_status"
+    const val TOOL_CONFIGURE_REELS_BLOCKER = "guardian_configure_reels_blocker"
     const val TOOL_GET_USAGE_REPORT = "guardian_get_usage_report"
     const val TOOL_GET_SECURITY_STATUS = "guardian_get_security_status"
     const val TOOL_OPEN_SCREEN = "guardian_open_screen"
@@ -69,6 +70,7 @@ object GuardianToolRegistry {
         TOOL_ADD_WEBSITE_RULE,
         TOOL_REMOVE_WEBSITE_RULE,
         TOOL_GET_REELS_BLOCKER_STATUS,
+        TOOL_CONFIGURE_REELS_BLOCKER,
         TOOL_GET_USAGE_REPORT,
         TOOL_GET_SECURITY_STATUS,
         TOOL_OPEN_SCREEN
@@ -90,6 +92,7 @@ object GuardianToolRegistry {
         TOOL_ADD_WEBSITE_RULE to ToolRiskTier.RESTRICTIVE,
         TOOL_REMOVE_WEBSITE_RULE to ToolRiskTier.SECURITY_SENSITIVE,
         TOOL_GET_REELS_BLOCKER_STATUS to ToolRiskTier.READ_ONLY,
+        TOOL_CONFIGURE_REELS_BLOCKER to ToolRiskTier.RESTRICTIVE,
         TOOL_GET_USAGE_REPORT to ToolRiskTier.READ_ONLY,
         TOOL_GET_SECURITY_STATUS to ToolRiskTier.READ_ONLY,
         TOOL_OPEN_SCREEN to ToolRiskTier.REVERSIBLE
@@ -247,8 +250,27 @@ object GuardianToolRegistry {
         ),
         decl(
             TOOL_GET_REELS_BLOCKER_STATUS,
-            "Get Reels & Shorts Blocker status across Instagram, YouTube Shorts, TikTok, Facebook Reels, Snapchat Spotlight, browser shorts, IG DM inbox preservation, and today's interceptions.",
+            "Get Reels & Shorts Blocker status across Instagram, YouTube Shorts, TikTok, Facebook Reels, Snapchat Spotlight, browser shorts, IG DM inbox preservation, today's interceptions, and real Accessibility/Overlay enforcement readiness.",
             emptyMap(),
+            emptyList()
+        ),
+        decl(
+            TOOL_CONFIGURE_REELS_BLOCKER,
+            "Enable or configure Reels & Shorts Blocker (YouTube Shorts, TikTok, Instagram Reels, Facebook Reels, Snapchat Spotlight, browser shorts) and response mode (mindful_pause, hard_block, home_feed, back). Always report Accessibility/Overlay readiness honestly.",
+            mapOf(
+                "enabled" to prop("BOOLEAN", "Enable (true) or disable (false) master Reels & Shorts Blocker."),
+                "response_mode" to prop("STRING", "Response mode: 'mindful_pause' (overlay + block screen), 'hard_block' (home + overlay), 'home_feed', or 'back'."),
+                "youtube_shorts" to prop("BOOLEAN", "Block YouTube Shorts."),
+                "instagram_reels" to prop("BOOLEAN", "Block Instagram Reels."),
+                "tiktok" to prop("BOOLEAN", "Block TikTok short-video feed."),
+                "facebook_reels" to prop("BOOLEAN", "Block Facebook Reels."),
+                "snapchat_spotlight" to prop("BOOLEAN", "Block Snapchat Spotlight."),
+                "browser_shorts" to prop("BOOLEAN", "Block short-video URLs inside mobile browsers."),
+                "allow_instagram_inbox" to prop("BOOLEAN", "Preserve Instagram Direct Messages inbox."),
+                "daily_limit" to prop("INTEGER", "Daily short-video allowance count before blocking (0 = block immediately)."),
+                "confirmed" to prop("BOOLEAN", "Must be true when disabling master Reels Blocker."),
+                "pin" to prop("STRING", "Guardian PIN if Strict Mode is enabled and disabling protection.")
+            ),
             emptyList()
         ),
         decl(
@@ -304,6 +326,7 @@ object GuardianToolRegistry {
                 TOOL_ADD_WEBSITE_RULE -> handleAddWebsiteRule(app, args)
                 TOOL_REMOVE_WEBSITE_RULE -> handleRemoveWebsiteRule(app, args)
                 TOOL_GET_REELS_BLOCKER_STATUS -> handleGetReelsStatus(app)
+                TOOL_CONFIGURE_REELS_BLOCKER -> handleConfigureReelsBlocker(app, args)
                 TOOL_GET_USAGE_REPORT -> handleGetUsageReport(app, args)
                 TOOL_GET_SECURITY_STATUS -> handleGetSecurityStatus(app)
                 TOOL_OPEN_SCREEN -> handleOpenScreen(app, args)
@@ -769,12 +792,25 @@ object GuardianToolRegistry {
     }
 
     private suspend fun handleGetReelsStatus(ctx: Context): JSONObject {
-        val snap = GuardianRepository.getInstance(ctx).dataStore.getSnapshot()
-        val interceptedToday = GuardianRepository.getInstance(ctx).dataStore.getTodayCounter("reels_intercepted")
+        val repo = GuardianRepository.getInstance(ctx)
+        val snap = repo.dataStore.getSnapshot()
+        val interceptedToday = repo.dataStore.getTodayCounter("reels_intercepted")
+        val sec = PermissionHelper.getSecurityStatus(ctx)
+        val readyToEnforce = snap.monitoringEnabled && snap.reelsBlockerEnabled && sec.accessibilityEnabled
+        val missingHint = buildString {
+            if (!snap.monitoringEnabled) append(" Master Guardian monitoring is OFF.")
+            if (!sec.accessibilityEnabled) append(" WARNING: Accessibility Service is OFF so Reels/Shorts cannot be intercepted yet.")
+            if (!sec.overlayGranted) append(" Draw Over Other Apps permission is OFF (recommended so blocking overlay shows over YouTube/TikTok on HyperOS/MIUI).")
+        }
         return JSONObject()
             .put("success", true)
             .put("enabled", snap.reelsBlockerEnabled)
+            .put("monitoringEnabled", snap.monitoringEnabled)
+            .put("accessibilityEnabled", sec.accessibilityEnabled)
+            .put("overlayGranted", sec.overlayGranted)
+            .put("readyToEnforce", readyToEnforce)
             .put("responseMode", snap.reelsResponseMode)
+            .put("responseModeLabel", responseModeLabel(snap.reelsResponseMode))
             .put("instagramEnabled", snap.reelsInstagramEnabled)
             .put("youtubeShortsEnabled", snap.reelsYoutubeEnabled)
             .put("tiktokEnabled", snap.reelsTiktokEnabled)
@@ -786,8 +822,82 @@ object GuardianToolRegistry {
             .put("interceptedToday", interceptedToday)
             .put(
                 "message",
-                "Reels & Shorts Blocker is ${if (snap.reelsBlockerEnabled) "ON" else "OFF"}; intercepted $interceptedToday short-form feed event(s) today; IG DM inbox preservation=${snap.reelsAllowIgInbox}."
+                "Reels & Shorts Blocker is ${if (snap.reelsBlockerEnabled) "ON" else "OFF"} (mode=${responseModeLabel(snap.reelsResponseMode)}, readyToEnforce=$readyToEnforce); intercepted $interceptedToday short-form feed event(s) today; IG DM inbox preservation=${snap.reelsAllowIgInbox}.$missingHint"
             )
+    }
+
+    private suspend fun handleConfigureReelsBlocker(ctx: Context, args: JSONObject): JSONObject {
+        val repo = GuardianRepository.getInstance(ctx)
+        val disablingMaster = args.has("enabled") && !args.optBoolean("enabled", true)
+        val disablingAnyPlatform = (args.has("youtube_shorts") && !args.optBoolean("youtube_shorts", true)) ||
+            (args.has("tiktok") && !args.optBoolean("tiktok", true)) ||
+            (args.has("instagram_reels") && !args.optBoolean("instagram_reels", true)) ||
+            (args.has("facebook_reels") && !args.optBoolean("facebook_reels", true)) ||
+            (args.has("snapchat_spotlight") && !args.optBoolean("snapchat_spotlight", true)) ||
+            (args.has("browser_shorts") && !args.optBoolean("browser_shorts", true))
+
+        if (disablingMaster && !args.optBoolean("confirmed", false)) {
+            return JSONObject()
+                .put("success", false)
+                .put("requires_confirmation", true)
+                .put("message", "Explicit confirmation required (confirmed=true) before disabling Reels & Shorts Blocker.")
+        }
+        if (disablingMaster || disablingAnyPlatform) {
+            val pin = args.optString("pin", "").trim().ifBlank { null }
+            val gate = StrictModeController.checkMutationAllowed(ctx, isStrictRule = disablingMaster, pin = pin)
+            if (!gate.allowed) {
+                return JSONObject()
+                    .put("success", false)
+                    .put("requires_pin", gate.requiresPin)
+                    .put("remainingDelaySeconds", gate.remainingDelaySeconds)
+                    .put("message", gate.message)
+            }
+        }
+
+        val parsedMode: Int? = if (args.has("response_mode")) {
+            val raw = args.opt("response_mode")
+            when (raw) {
+                is Number -> raw.toInt().coerceIn(0, 3)
+                else -> when (raw?.toString()?.trim()?.lowercase(Locale.ROOT)?.replace('-', '_')?.replace(' ', '_')) {
+                    "0", "home", "home_feed", "redirect" -> GuardianConstants.RESPONSE_HOME_FEED_REDIRECT
+                    "1", "back", "navigate_back" -> GuardianConstants.RESPONSE_BACK
+                    "2", "pause", "mindful", "mindful_pause", "overlay" -> GuardianConstants.RESPONSE_PAUSE_MINDFUL
+                    "3", "hard", "hard_block", "block" -> GuardianConstants.RESPONSE_HARD_BLOCK
+                    else -> return errorJson("Invalid response_mode '$raw'. Use mindful_pause, hard_block, home_feed, or back.")
+                }
+            }
+        } else {
+            null
+        }
+
+        repo.dataStore.update { prefs ->
+            // When enabling Reels blocker, also ensure master monitoring is enabled
+            if (args.optBoolean("enabled", false)) {
+                prefs[com.arkitak.guardian.data.GuardianKeys.MONITORING_ENABLED] = true
+                prefs[com.arkitak.guardian.data.GuardianKeys.REELS_BLOCKER_ENABLED] = true
+            } else if (args.has("enabled")) {
+                prefs[com.arkitak.guardian.data.GuardianKeys.REELS_BLOCKER_ENABLED] = args.optBoolean("enabled")
+            }
+            if (parsedMode != null) {
+                prefs[com.arkitak.guardian.data.GuardianKeys.REELS_RESPONSE_MODE] = parsedMode
+            }
+            if (args.has("youtube_shorts")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_YOUTUBE_ENABLED] = args.optBoolean("youtube_shorts")
+            if (args.has("instagram_reels")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_INSTAGRAM_ENABLED] = args.optBoolean("instagram_reels")
+            if (args.has("tiktok")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_TIKTOK_ENABLED] = args.optBoolean("tiktok")
+            if (args.has("facebook_reels")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_FACEBOOK_ENABLED] = args.optBoolean("facebook_reels")
+            if (args.has("snapchat_spotlight")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_SNAPCHAT_ENABLED] = args.optBoolean("snapchat_spotlight")
+            if (args.has("browser_shorts")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_BROWSER_SHORTS_ENABLED] = args.optBoolean("browser_shorts")
+            if (args.has("allow_instagram_inbox")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_ALLOW_IG_INBOX] = args.optBoolean("allow_instagram_inbox")
+            if (args.has("daily_limit")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_DAILY_LIMIT] = args.optInt("daily_limit", 0).coerceIn(0, 500)
+        }
+        return handleGetReelsStatus(ctx)
+    }
+
+    private fun responseModeLabel(mode: Int): String = when (mode) {
+        GuardianConstants.RESPONSE_HOME_FEED_REDIRECT -> "Home Feed Redirect"
+        GuardianConstants.RESPONSE_BACK -> "Navigate Back"
+        GuardianConstants.RESPONSE_PAUSE_MINDFUL -> "Mindful Pause"
+        else -> "Hard Block"
     }
 
     private suspend fun handleGetUsageReport(ctx: Context, args: JSONObject): JSONObject {

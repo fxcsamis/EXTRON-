@@ -66,6 +66,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.arkitak.guardian.blocker.GuardianOverlayManager
 import com.arkitak.guardian.core.GuardianConstants
 import com.arkitak.guardian.data.GuardianKeys
 import com.arkitak.guardian.navigation.GuardianDestination
@@ -138,9 +139,20 @@ class GuardianActivity : ComponentActivity() {
         navRequestNonce.intValue += 1
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.setForegroundActive(true)
+    }
+
     override fun onResume() {
         super.onResume()
+        GuardianOverlayManager.dismiss()
         viewModel.refreshAll()
+    }
+
+    override fun onStop() {
+        viewModel.setForegroundActive(false)
+        super.onStop()
     }
 
     private fun launchVpnConsent() {
@@ -166,15 +178,6 @@ private fun GuardianAppHost(
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val appRules by viewModel.appRules.collectAsStateWithLifecycle()
-    val allowlist by viewModel.allowlist.collectAsStateWithLifecycle()
-    val websiteRules by viewModel.websiteRules.collectAsStateWithLifecycle()
-    val keywordRules by viewModel.keywordRules.collectAsStateWithLifecycle()
-    val schedules by viewModel.schedules.collectAsStateWithLifecycle()
-    val focusHistory by viewModel.focusHistory.collectAsStateWithLifecycle()
-    val strikeEvents by viewModel.strikeEvents.collectAsStateWithLifecycle()
-    val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
-    val dnsVpnRunning by viewModel.dnsVpnRunning.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -326,6 +329,8 @@ private fun GuardianAppHost(
                             )
                         }
                         composable<GuardianDestination.AppBlockerScreen> {
+                            val appRules by viewModel.appRules.collectAsStateWithLifecycle()
+                            val allowlist by viewModel.allowlist.collectAsStateWithLifecycle()
                             AppBlockerScreen(
                                 installedApps = uiState.installedApps,
                                 appRules = appRules,
@@ -340,10 +345,18 @@ private fun GuardianAppHost(
                             ReelsBlockerScreen(
                                 settings = settings,
                                 interceptedToday = uiState.summary?.reelsBlockedToday ?: 0,
-                                onUpdate = viewModel::updateReelsSetting
+                                onUpdate = viewModel::updateReelsSetting,
+                                securityStatus = uiState.securityStatus,
+                                onOpenSecurity = {
+                                    navController.navigate(GuardianDestination.GuardianSecurityScreen) {
+                                        launchSingleTop = true
+                                    }
+                                }
                             )
                         }
                         composable<GuardianDestination.WebsiteProtectionScreen> {
+                            val dnsVpnRunning by viewModel.dnsVpnRunning.collectAsStateWithLifecycle()
+                            val websiteRules by viewModel.websiteRules.collectAsStateWithLifecycle()
                             WebsiteProtectionScreen(
                                 settings = settings,
                                 dnsVpnRunning = dnsVpnRunning,
@@ -358,6 +371,7 @@ private fun GuardianAppHost(
                             )
                         }
                         composable<GuardianDestination.KeywordFilterScreen> {
+                            val keywordRules by viewModel.keywordRules.collectAsStateWithLifecycle()
                             KeywordFilterScreen(
                                 settings = settings,
                                 keywordRules = keywordRules,
@@ -367,6 +381,7 @@ private fun GuardianAppHost(
                             )
                         }
                         composable<GuardianDestination.FocusModeScreen> {
+                            val focusHistory by viewModel.focusHistory.collectAsStateWithLifecycle()
                             FocusModeScreen(
                                 settings = settings,
                                 focusHistory = focusHistory,
@@ -375,6 +390,7 @@ private fun GuardianAppHost(
                             )
                         }
                         composable<GuardianDestination.StrikeModeScreen> {
+                            val strikeEvents by viewModel.strikeEvents.collectAsStateWithLifecycle()
                             StrikeModeScreen(
                                 uiState = uiState,
                                 settings = settings,
@@ -387,6 +403,7 @@ private fun GuardianAppHost(
                             )
                         }
                         composable<GuardianDestination.ScheduleManagerScreen> {
+                            val schedules by viewModel.schedules.collectAsStateWithLifecycle()
                             ScheduleManagerScreen(
                                 schedules = schedules,
                                 onCreateSchedule = viewModel::createSchedule,
@@ -395,6 +412,7 @@ private fun GuardianAppHost(
                             )
                         }
                         composable<GuardianDestination.UsageAnalyticsScreen> {
+                            val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
                             UsageAnalyticsScreen(
                                 uiState = uiState,
                                 auditLogs = auditLogs

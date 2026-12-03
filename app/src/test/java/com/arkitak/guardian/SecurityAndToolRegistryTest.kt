@@ -145,9 +145,9 @@ class SecurityAndToolRegistryTest {
     }
 
     @Test
-    fun allEighteenGuardianAgentToolsValidateExecuteAndAuditProperly() = runBlocking {
-        assertEquals(18, GuardianToolRegistry.TOOL_NAMES.size)
-        assertEquals(18, GuardianToolRegistry.declarations().size)
+    fun allNineteenGuardianAgentToolsValidateExecuteAndAuditProperly() = runBlocking {
+        assertEquals(19, GuardianToolRegistry.TOOL_NAMES.size)
+        assertEquals(19, GuardianToolRegistry.declarations().size)
 
         // 1. guardian_get_dashboard
         val dash = GuardianToolRegistry.handle(GuardianToolRegistry.TOOL_GET_DASHBOARD, context)
@@ -249,10 +249,43 @@ class SecurityAndToolRegistryTest {
         )
         assertTrue(removeSite.optBoolean("success"))
 
-        // 15. guardian_get_reels_blocker_status
+        // 15 & 16. guardian_get_reels_blocker_status & guardian_configure_reels_blocker
         val reels = GuardianToolRegistry.handle(GuardianToolRegistry.TOOL_GET_REELS_BLOCKER_STATUS, context)
         assertTrue(reels.optBoolean("success"))
         assertTrue(reels.has("allowInstagramInbox"))
+        assertTrue(reels.has("accessibilityEnabled"))
+        assertTrue(reels.has("overlayGranted"))
+        assertTrue(reels.has("readyToEnforce"))
+        assertTrue(reels.has("responseModeLabel"))
+
+        val configHard = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_REELS_BLOCKER,
+            context,
+            JSONObject()
+                .put("enabled", true)
+                .put("response_mode", "hard_block")
+                .put("youtube_shorts", true)
+                .put("tiktok", true)
+        )
+        assertTrue(configHard.optBoolean("success"))
+        assertEquals(com.arkitak.guardian.core.GuardianConstants.RESPONSE_HARD_BLOCK, configHard.getInt("responseMode"))
+        assertEquals("Hard Block", configHard.getString("responseModeLabel"))
+
+        val disableUnconfirmed = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_REELS_BLOCKER,
+            context,
+            JSONObject().put("enabled", false)
+        )
+        assertFalse(disableUnconfirmed.optBoolean("success"))
+        assertTrue(disableUnconfirmed.optBoolean("requires_confirmation"))
+
+        val reEnableMindful = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_REELS_BLOCKER,
+            context,
+            JSONObject().put("enabled", true).put("response_mode", "mindful_pause")
+        )
+        assertTrue(reEnableMindful.optBoolean("success"))
+        assertEquals(com.arkitak.guardian.core.GuardianConstants.RESPONSE_PAUSE_MINDFUL, reEnableMindful.getInt("responseMode"))
 
         // 16. guardian_get_usage_report
         val badReport = GuardianToolRegistry.handle(

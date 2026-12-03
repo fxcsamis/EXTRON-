@@ -87,6 +87,7 @@ object LockStateTaskPolicy {
         "guardian_add_website_rule",
         "guardian_remove_website_rule",
         "guardian_get_reels_blocker_status",
+        "guardian_configure_reels_blocker",
         "guardian_get_usage_report",
         "guardian_get_security_status",
         "schedule_task",

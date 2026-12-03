@@ -40,7 +40,46 @@ class JarvisChatAdapter(
         private val binding: ItemNairaChatMessageBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
+        private val thumbUp: TextView?
+        private val thumbDown: TextView?
+        private var boundTurn: ChatTurn? = null
+
+        init {
+            val row = binding.btnAssistantCopy.parent as? ViewGroup
+            val ctx = binding.root.context
+            if (row != null) {
+                thumbUp = (row.findViewWithTag<TextView>("thumb_up")) ?: TextView(ctx).apply {
+                    tag = "thumb_up"; text = "👍"; textSize = 18f; setPadding(18, 6, 18, 6); row.addView(this)
+                }
+                thumbDown = (row.findViewWithTag<TextView>("thumb_down")) ?: TextView(ctx).apply {
+                    tag = "thumb_down"; text = "👎"; textSize = 18f; setPadding(18, 6, 18, 6); row.addView(this)
+                }
+                thumbUp.setOnClickListener {
+                    val turn = boundTurn ?: return@setOnClickListener
+                    com.jarvis.assistant.selfimprove.SelfImprove.rate(ctx, turn, 1)
+                    paintThumbs(ctx, turn.id)
+                    com.jarvis.assistant.ui.popup.HudPopup.toast(ctx, "ধন্যবাদ, ARKITAK এটা থেকে শিখবে")
+                }
+                thumbDown.setOnClickListener {
+                    val turn = boundTurn ?: return@setOnClickListener
+                    com.jarvis.assistant.selfimprove.SelfImprove.rate(ctx, turn, -1)
+                    paintThumbs(ctx, turn.id)
+                    com.jarvis.assistant.ui.popup.HudPopup.toast(ctx, "বুঝেছি, পরের বার আরও ভালো করার চেষ্টা করব")
+                }
+            } else {
+                thumbUp = null
+                thumbDown = null
+            }
+        }
+
+        private fun paintThumbs(context: Context, turnId: String) {
+            val r = com.jarvis.assistant.selfimprove.SelfImprove.ratingFor(context, turnId)
+            thumbUp?.alpha = if (r == 1) 1f else 0.35f
+            thumbDown?.alpha = if (r == -1) 1f else 0.35f
+        }
+
         fun bind(turn: ChatTurn) {
+            boundTurn = turn
             val context = binding.root.context
 
             // User Bubble
@@ -87,38 +126,13 @@ class JarvisChatAdapter(
                     copyToClipboard(context, "ARKITAK response", turn.jarvisResponse)
                 }
 
-                addThumbs(context, turn)
+                paintThumbs(context, turn.id)
 
                 binding.btnAssistantPlay.setOnClickListener {
                     com.jarvis.assistant.ui.popup.HudPopup.toast(context, "Playing response...")
                 }
             } else {
                 binding.layoutAssistantContainer.visibility = View.GONE
-            }
-        }
-
-        /** 👍 / 👎 under every ARKITAK reply: the clearest way to tell it what helped. Built in code, once per row. */
-        private fun addThumbs(context: Context, turn: ChatTurn) {
-            val row = binding.btnAssistantCopy.parent as? ViewGroup ?: return
-            val up = (row.findViewWithTag<TextView>("thumb_up")) ?: TextView(context).apply {
-                tag = "thumb_up"; text = "👍"; textSize = 18f; setPadding(18, 6, 18, 6); row.addView(this)
-            }
-            val down = (row.findViewWithTag<TextView>("thumb_down")) ?: TextView(context).apply {
-                tag = "thumb_down"; text = "👎"; textSize = 18f; setPadding(18, 6, 18, 6); row.addView(this)
-            }
-            fun paint() {
-                val r = com.jarvis.assistant.selfimprove.SelfImprove.ratingFor(context, turn.id)
-                up.alpha = if (r == 1) 1f else 0.35f
-                down.alpha = if (r == -1) 1f else 0.35f
-            }
-            paint()
-            up.setOnClickListener {
-                com.jarvis.assistant.selfimprove.SelfImprove.rate(context, turn, 1); paint()
-                com.jarvis.assistant.ui.popup.HudPopup.toast(context, "ধন্যবাদ, ARKITAK এটা থেকে শিখবে")
-            }
-            down.setOnClickListener {
-                com.jarvis.assistant.selfimprove.SelfImprove.rate(context, turn, -1); paint()
-                com.jarvis.assistant.ui.popup.HudPopup.toast(context, "বুঝেছি, পরের বার আরও ভালো করার চেষ্টা করব")
             }
         }
 

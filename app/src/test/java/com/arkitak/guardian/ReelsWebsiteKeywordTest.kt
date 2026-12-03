@@ -104,6 +104,78 @@ class ReelsWebsiteKeywordTest {
     }
 
     @Test
+    fun reelsBlockerDetectsDeepYouTubeShortsLithoAndAllTikTokVariantsWithoutBlockingNormalVideo() = runBlocking {
+        val repo = GuardianRepository.getInstance(context)
+        repo.warmCaches()
+
+        // 1. Deep YouTube Shorts Litho container (12 levels deep)
+        val deepRoot = AccessibilityNodeInfo.obtain().apply { packageName = "com.google.android.youtube" }
+        var cur = deepRoot
+        repeat(12) { idx ->
+            val wrapper = AccessibilityNodeInfo.obtain().apply {
+                packageName = "com.google.android.youtube"
+                className = "android.widget.FrameLayout"
+                viewIdResourceName = "com.google.android.youtube:id/litho_container_$idx"
+            }
+            shadowOf(cur).addChild(wrapper)
+            cur = wrapper
+        }
+        val shortsLeaf = AccessibilityNodeInfo.obtain().apply {
+            packageName = "com.google.android.youtube"
+            viewIdResourceName = "com.google.android.youtube:id/reel_player_page_container"
+        }
+        shadowOf(cur).addChild(shortsLeaf)
+        val ytDeepResult = ReelBlocker.detectShortVideoSurface(context, "com.google.android.youtube", "Main", deepRoot)
+        assertTrue(ytDeepResult.detected)
+        assertEquals("YouTube", ytDeepResult.platform)
+
+        // 2. YouTube Shorts detected by selected Shorts bottom nav tab + ReVanced package
+        val revancedRoot = AccessibilityNodeInfo.obtain().apply { packageName = "app.revanced.android.youtube" }
+        val shortsTab = AccessibilityNodeInfo.obtain().apply {
+            packageName = "app.revanced.android.youtube"
+            contentDescription = "Shorts"
+            isSelected = true
+        }
+        shadowOf(revancedRoot).addChild(shortsTab)
+        assertTrue(ReelBlocker.detectShortVideoSurface(context, "app.revanced.android.youtube", "Main", revancedRoot).detected)
+
+        // 3. YouTube Shorts player semantic cues ("Remix" + "Subscribe") without known viewId
+        val semanticShorts = AccessibilityNodeInfo.obtain().apply { packageName = "com.google.android.youtube" }
+        shadowOf(semanticShorts).addChild(AccessibilityNodeInfo.obtain().apply {
+            packageName = "com.google.android.youtube"
+            contentDescription = "Remix"
+        })
+        shadowOf(semanticShorts).addChild(AccessibilityNodeInfo.obtain().apply {
+            packageName = "com.google.android.youtube"
+            text = "Subscribe"
+        })
+        assertTrue(ReelBlocker.detectShortVideoSurface(context, "com.google.android.youtube", "Watch", semanticShorts).detected)
+
+        // 4. Regular YouTube landscape/watch player must NOT be false-blocked even if Remix/Subscribe appear
+        val regularVideo = AccessibilityNodeInfo.obtain().apply { packageName = "com.google.android.youtube" }
+        shadowOf(regularVideo).addChild(AccessibilityNodeInfo.obtain().apply {
+            packageName = "com.google.android.youtube"
+            viewIdResourceName = "com.google.android.youtube:id/watch_player"
+        })
+        shadowOf(regularVideo).addChild(AccessibilityNodeInfo.obtain().apply {
+            packageName = "com.google.android.youtube"
+            contentDescription = "Remix"
+        })
+        shadowOf(regularVideo).addChild(AccessibilityNodeInfo.obtain().apply {
+            packageName = "com.google.android.youtube"
+            text = "Subscribe"
+        })
+        assertFalse(ReelBlocker.detectShortVideoSurface(context, "com.google.android.youtube", "Watch", regularVideo).detected)
+
+        // 5. All TikTok packages (global, Asia/trill, aweme)
+        listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.ss.android.ugc.aweme").forEach { pkg ->
+            val ttRes = ReelBlocker.detectShortVideoSurface(context, pkg, "MainActivity", null)
+            assertTrue("Expected TikTok detection for $pkg", ttRes.detected)
+            assertEquals("TikTok", ttRes.platform)
+        }
+    }
+
+    @Test
     fun websiteBlockerAndDnsCodecHandleSubdomainsAllowlistAndNxDomain() = runBlocking {
         val repo = GuardianRepository.getInstance(context)
         repo.warmCaches()

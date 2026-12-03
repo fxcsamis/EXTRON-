@@ -204,6 +204,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     private data class ForegroundWindowSnapshot(
         val topAppPackage: String,
         val activeRootPackage: String,
+        val topAppRoot: AccessibilityNodeInfo?,
         val isScreenLockedOrOff: Boolean,
         val isHomeOrLauncher: Boolean,
         val isSystemUiOrRecents: Boolean
@@ -232,11 +233,13 @@ class JarvisAccessibilityService : AccessibilityService() {
         val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
         val lockedOrOff = (km?.isKeyguardLocked == true) || (pm?.isInteractive == false)
         val launchers = com.jarvis.assistant.lifemonitor.LifeMonitorPreferences.getLauncherPackages(this)
-        val activeRootPkg = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+        val activeRootNode = runCatching { rootInActiveWindow }.getOrNull()
+        val activeRootPkg = runCatching { activeRootNode?.packageName?.toString().orEmpty() }.getOrDefault("")
         val displayHeight = runCatching { resources.displayMetrics.heightPixels }.getOrDefault(1920)
         val winList = runCatching { windows.orEmpty() }.getOrDefault(emptyList())
 
         var topAppWin: AccessibilityWindowInfo? = null
+        var topAppRootNode: AccessibilityNodeInfo? = null
         var topAppLayer = Int.MIN_VALUE
         var topSystemCoverLayer = Int.MIN_VALUE
         var topSystemCoverPkg = ""
@@ -248,12 +251,14 @@ class JarvisAccessibilityService : AccessibilityService() {
             ) {
                 continue
             }
-            val wPkg = runCatching { w.root?.packageName?.toString().orEmpty() }.getOrDefault("")
+            val wRoot = runCatching { w.root }.getOrNull()
+            val wPkg = runCatching { wRoot?.packageName?.toString().orEmpty() }.getOrDefault("")
             val layer = w.layer
             if (wType == AccessibilityWindowInfo.TYPE_APPLICATION) {
-                if (wPkg.isNotBlank() && layer >= topAppLayer) {
+                if (wPkg.isNotBlank() && wPkg != packageName && layer >= topAppLayer) {
                     topAppLayer = layer
                     topAppWin = w
+                    topAppRootNode = wRoot
                 }
             } else if (wType == AccessibilityWindowInfo.TYPE_SYSTEM) {
                 if (wPkg == packageName) continue
@@ -271,7 +276,9 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
 
-        val topAppPkg = runCatching { topAppWin?.root?.packageName?.toString().orEmpty() }
+        val resolvedTopAppRoot = topAppRootNode
+            ?: activeRootNode?.takeIf { activeRootPkg.isNotBlank() && activeRootPkg != packageName }
+        val topAppPkg = runCatching { resolvedTopAppRoot?.packageName?.toString().orEmpty() }
             .getOrDefault("")
             .ifBlank {
                 if (activeRootPkg.isNotBlank() && activeRootPkg != packageName) activeRootPkg else ""
@@ -285,6 +292,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         return ForegroundWindowSnapshot(
             topAppPackage = topAppPkg,
             activeRootPackage = activeRootPkg,
+            topAppRoot = resolvedTopAppRoot,
             isScreenLockedOrOff = lockedOrOff,
             isHomeOrLauncher = isHome,
             isSystemUiOrRecents = sysCovering
@@ -365,18 +373,25 @@ class JarvisAccessibilityService : AccessibilityService() {
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
             eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
-            eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+            eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_SELECTED
 
         if (isGuardianTrigger) {
             try {
                 val snap = inspectTopForegroundSnapshot()
+                if (snap.isHomeOrLauncher && !snap.isScreenLockedOrOff) {
+                    com.arkitak.guardian.blocker.GuardianOverlayManager.dismissIfReturnedHome()
+                }
                 val isContentOrScrollTrigger = eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
                     eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
                 val candidatePkg = when {
-                    !isContentOrScrollTrigger && pkg.isNotBlank() -> pkg
-                    snap.topAppPackage.isNotBlank() -> snap.topAppPackage
+                    snap.topAppPackage.isNotBlank() && snap.topAppPackage != packageName -> snap.topAppPackage
+                    !isContentOrScrollTrigger && pkg.isNotBlank() && pkg != packageName -> pkg
                     else -> snap.activeRootPackage
                 }
+                val effectiveRoot = snap.topAppRoot
+                    ?: getActiveRootNode()?.takeIf { it.packageName?.toString() != packageName }
                 val isHomeOrCover = snap.isScreenLockedOrOff ||
                     snap.isHomeOrLauncher ||
                     snap.isSystemUiOrRecents ||
@@ -387,7 +402,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                     packageName = candidatePkg,
                     className = cls,
                     eventType = eventType,
-                    rootNode = rootInActiveWindow,
+                    rootNode = effectiveRoot,
                     isHomeOrSystemCover = isHomeOrCover,
                     performBack = { performGlobalAction(GLOBAL_ACTION_BACK) },
                     performHome = { performGlobalAction(GLOBAL_ACTION_HOME) }

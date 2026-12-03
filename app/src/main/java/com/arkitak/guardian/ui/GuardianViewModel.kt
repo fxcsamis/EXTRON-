@@ -5,10 +5,12 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.VpnService
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.arkitak.guardian.analytics.GuardianStatsEngine
 import com.arkitak.guardian.analytics.ScreenTimeCalculator
+import com.arkitak.guardian.analytics.UsageStatsHelper
 import com.arkitak.guardian.core.AppCategoryClassifier
 import com.arkitak.guardian.core.GuardianAuditLogger
 import com.arkitak.guardian.core.GuardianConstants
@@ -47,6 +49,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class InstalledAppItem(
     val packageName: String,
@@ -103,14 +106,31 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(GuardianUiState())
     val uiState: StateFlow<GuardianUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var isForegroundActive = false
+
+    @Volatile
+    private var lastFullRefreshElapsedMs = 0L
+
+    @Volatile
+    private var lastMonthlyRefreshElapsedMs = 0L
+
+    private val isRefreshing = AtomicBoolean(false)
+
     init {
-        refreshAll(loadInstalled = true)
+        refreshAll(loadInstalled = true, force = true)
         viewModelScope.launch {
             while (isActive) {
                 delay(15_000L)
-                refreshDashboardOnly()
+                if (isForegroundActive) {
+                    refreshDashboardOnly()
+                }
             }
         }
+    }
+
+    fun setForegroundActive(active: Boolean) {
+        isForegroundActive = active
     }
 
     fun clearBanner() {
@@ -139,24 +159,50 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun refreshAll(loadInstalled: Boolean = false) {
+    fun refreshAll(loadInstalled: Boolean = false, force: Boolean = false) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!force && !loadInstalled && _uiState.value.summary != null &&
+            (nowElapsed - lastFullRefreshElapsedMs) < 3_000L
+        ) {
+            return
+        }
+        if (!isRefreshing.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO) {
-            repo.warmCaches()
-            StrikeModeEngine.evaluateStrike(appCtx)
-            val summary = GuardianStatsEngine.buildDashboardSummary(appCtx)
-            val monthly = ScreenTimeCalculator.getScreenTimeHistory(appCtx, days = 30)
-            val apps = if (loadInstalled || _uiState.value.installedApps.isEmpty()) {
-                loadLaunchableInstalledApps()
-            } else {
-                _uiState.value.installedApps
+            try {
+                lastFullRefreshElapsedMs = SystemClock.elapsedRealtime()
+                repo.warmCaches()
+                StrikeModeEngine.evaluateStrike(appCtx)
+                val summary = GuardianStatsEngine.buildDashboardSummary(appCtx)
+                // Emit summary + permissions right away so UI settles on frame 1 without waiting for 30d history or app scan
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    summary = summary,
+                    securityStatus = summary.securityStatus
+                )
+
+                val monthly = if (force || _uiState.value.monthlyTrend.isEmpty() ||
+                    (SystemClock.elapsedRealtime() - lastMonthlyRefreshElapsedMs) >= 60_000L
+                ) {
+                    lastMonthlyRefreshElapsedMs = SystemClock.elapsedRealtime()
+                    ScreenTimeCalculator.getScreenTimeHistory(appCtx, days = 30)
+                } else {
+                    _uiState.value.monthlyTrend
+                }
+
+                val apps = if (loadInstalled || _uiState.value.installedApps.isEmpty()) {
+                    loadLaunchableInstalledApps()
+                } else {
+                    _uiState.value.installedApps
+                }
+
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    monthlyTrend = monthly,
+                    installedApps = apps
+                )
+            } finally {
+                isRefreshing.set(false)
             }
-            _uiState.value = _uiState.value.copy(
-                isLoading = false,
-                summary = summary,
-                monthlyTrend = monthly,
-                installedApps = apps,
-                securityStatus = summary.securityStatus
-            )
         }
     }
 
@@ -171,15 +217,34 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private suspend fun refreshSecurityStatusOnly() {
+        withContext(Dispatchers.IO) {
+            val sec = PermissionHelper.getSecurityStatus(appCtx)
+            val prev = _uiState.value.summary
+            _uiState.value = _uiState.value.copy(
+                securityStatus = sec,
+                summary = prev?.copy(securityStatus = sec)
+            )
+        }
+    }
+
     private fun loadLaunchableInstalledApps(): List<InstalledAppItem> {
+        cachedInstalledApps?.let { if (it.isNotEmpty()) return it }
         val pm = appCtx.packageManager
         val selfPkg = appCtx.packageName
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         @Suppress("DEPRECATION")
-        val pkgs = runCatching { pm.getInstalledApplications(PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
+        val launchablePkgs = runCatching {
+            pm.queryIntentActivities(launcherIntent, 0)
+                .mapNotNull { it.activityInfo?.packageName }
+                .toSet()
+        }.getOrDefault(emptySet())
+        @Suppress("DEPRECATION")
+        val pkgs = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
         return pkgs.asSequence()
             .filter { info ->
                 info.packageName != selfPkg &&
-                    (pm.getLaunchIntentForPackage(info.packageName) != null ||
+                    (info.packageName in launchablePkgs ||
                         (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0)
             }
             .map { info ->
@@ -193,6 +258,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             }
             .sortedBy { it.label.lowercase() }
             .toList()
+            .also { cachedInstalledApps = it }
     }
 
     private fun runWithStrictGate(isStrictRule: Boolean = false, action: suspend () -> Unit) {
@@ -272,7 +338,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         } else {
             viewModelScope.launch(Dispatchers.IO) {
                 repo.dataStore.update(block)
-                refreshDashboardOnly()
+                refreshSecurityStatusOnly()
             }
         }
     }
@@ -579,5 +645,10 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         if (items.isEmpty()) return false
         val activeSet = websiteRules.value.filter { it.packId == packId && it.isEnabled }.map { it.domain }.toSet()
         return activeSet.isNotEmpty()
+    }
+
+    companion object {
+        @Volatile
+        private var cachedInstalledApps: List<InstalledAppItem>? = null
     }
 }

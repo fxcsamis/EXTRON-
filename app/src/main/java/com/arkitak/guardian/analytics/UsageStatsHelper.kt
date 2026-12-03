@@ -31,6 +31,23 @@ object UsageStatsHelper {
     internal var syntheticEventsOverride: ((Long, Long) -> List<SyntheticUsageEvent>)? = null
 
     private const val MIN_WINDOW_FLOOR_MS = 1_000L
+    private const val EXCLUDED_PKG_CACHE_TTL_MS = 60_000L
+    private const val HISTORICAL_SAFETY_MARGIN_MS = 60_000L
+    private const val MAX_PAST_WINDOW_CACHE_ENTRIES = 64
+
+    @Volatile
+    private var cachedExcludedPackages: Set<String> = emptySet()
+
+    @Volatile
+    private var excludedCachedAtElapsedMs: Long = 0L
+
+    private val pastWindowCache = ConcurrentHashMap<String, Map<String, RawAppUsage>>()
+
+    fun clearCaches() {
+        pastWindowCache.clear()
+        cachedExcludedPackages = emptySet()
+        excludedCachedAtElapsedMs = 0L
+    }
 
     fun queryWindowUsage(
         context: Context,
@@ -39,11 +56,17 @@ object UsageStatsHelper {
     ): Map<String, RawAppUsage> {
         if (endMs <= startMs) return emptyMap()
         val app = context.applicationContext
-        val excludedPkgs = buildExcludedPackages(app)
+        val excludedPkgs = getOrBuildExcludedPackages(app)
 
         val override = syntheticEventsOverride
         if (override != null) {
             return aggregateFromEvents(override(startMs, endMs), startMs, endMs, excludedPkgs)
+        }
+
+        val cacheKey = "${startMs}_${endMs}"
+        val isCompletedPastWindow = endMs < (System.currentTimeMillis() - HISTORICAL_SAFETY_MARGIN_MS)
+        if (isCompletedPastWindow) {
+            pastWindowCache[cacheKey]?.let { return it }
         }
 
         val usm = app.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
@@ -77,8 +100,18 @@ object UsageStatsHelper {
         }
 
         val fromEvents = aggregateFromEvents(parsed, startMs, endMs, excludedPkgs)
-        if (fromEvents.isNotEmpty()) return fromEvents
-        return fallbackAggregateStats(usm, startMs, endMs, excludedPkgs)
+        val result = if (fromEvents.isNotEmpty()) {
+            fromEvents
+        } else {
+            fallbackAggregateStats(usm, startMs, endMs, excludedPkgs)
+        }
+        if (isCompletedPastWindow) {
+            if (pastWindowCache.size >= MAX_PAST_WINDOW_CACHE_ENTRIES) {
+                pastWindowCache.clear()
+            }
+            pastWindowCache[cacheKey] = result
+        }
+        return result
     }
 
     private fun aggregateFromEvents(
@@ -181,6 +214,23 @@ object UsageStatsHelper {
             )
         }
         return out
+    }
+
+    private fun getOrBuildExcludedPackages(context: Context): Set<String> {
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val cached = cachedExcludedPackages
+        if (syntheticEventsOverride == null &&
+            cached.isNotEmpty() &&
+            (nowElapsed - excludedCachedAtElapsedMs) < EXCLUDED_PKG_CACHE_TTL_MS
+        ) {
+            return cached
+        }
+        return buildExcludedPackages(context).also {
+            if (syntheticEventsOverride == null) {
+                cachedExcludedPackages = it
+                excludedCachedAtElapsedMs = nowElapsed
+            }
+        }
     }
 
     private fun buildExcludedPackages(context: Context): Set<String> {

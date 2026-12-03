@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VpnLock
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -60,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,10 +69,12 @@ import com.arkitak.guardian.core.GuardianConstants
 import com.arkitak.guardian.data.AppAllowlistEntity
 import com.arkitak.guardian.data.AppBlockRuleEntity
 import com.arkitak.guardian.data.GuardianKeys
+import com.arkitak.guardian.data.GuardianSecurityStatus
 import com.arkitak.guardian.data.GuardianSettingsSnapshot
 import com.arkitak.guardian.data.KeywordRuleEntity
 import com.arkitak.guardian.data.PreloadedPacks
 import com.arkitak.guardian.data.WebsiteRuleEntity
+import com.arkitak.guardian.security.PermissionHelper
 import com.arkitak.guardian.ui.InstalledAppItem
 import com.arkitak.guardian.ui.components.GuardianSearchBar
 import com.arkitak.guardian.ui.components.GuardianSectionLabel
@@ -92,7 +96,10 @@ fun AppBlockerScreen(
 
     val ruleMap = remember(appRules) { appRules.associateBy { it.packageName } }
     val allowSet = remember(allowlist) { allowlist.map { it.packageName }.toSet() }
-    val blockedCount = remember(ruleMap) { ruleMap.values.count { it.isBlocked } }
+    val evalNowMs = remember(appRules) { System.currentTimeMillis() }
+    val blockedCount = remember(ruleMap, evalNowMs) {
+        ruleMap.values.count { it.isBlocked && (it.blockedUntilMs == 0L || it.blockedUntilMs > evalNowMs) }
+    }
     val filteredApps = remember(installedApps, searchQuery, ruleMap) {
         installedApps.filter {
             searchQuery.isBlank() ||
@@ -157,7 +164,7 @@ fun AppBlockerScreen(
         items(filteredApps, key = { it.packageName }) { app ->
             val rule = ruleMap[app.packageName]
             val isBlocked = rule?.isBlocked == true &&
-                (rule.blockedUntilMs == 0L || rule.blockedUntilMs > System.currentTimeMillis())
+                (rule.blockedUntilMs == 0L || rule.blockedUntilMs > evalNowMs)
             val isAllowlisted = app.packageName in allowSet
             Card(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
@@ -287,8 +294,14 @@ fun AppBlockerScreen(
 fun ReelsBlockerScreen(
     settings: GuardianSettingsSnapshot,
     interceptedToday: Int,
-    onUpdate: ((androidx.datastore.preferences.core.MutablePreferences) -> Unit) -> Unit
+    onUpdate: ((androidx.datastore.preferences.core.MutablePreferences) -> Unit) -> Unit,
+    securityStatus: GuardianSecurityStatus? = null,
+    onOpenSecurity: () -> Unit = {}
 ) {
+    val ctx = LocalContext.current
+    val accessibilityOk = securityStatus?.accessibilityEnabled ?: PermissionHelper.isAccessibilityServiceEnabled(ctx)
+    val overlayOk = securityStatus?.overlayGranted ?: PermissionHelper.hasOverlayPermission(ctx)
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -297,6 +310,51 @@ fun ReelsBlockerScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        if (!accessibilityOk || !overlayOk) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                            Text(
+                                text = if (!accessibilityOk) "Accessibility Service Disabled" else "Display Over Apps Required",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                        Text(
+                            text = buildString {
+                                if (!accessibilityOk) append("Accessibility Service must be enabled in Android Settings to detect Shorts, Reels & TikTok. ")
+                                if (!overlayOk) append("Display Over Other Apps permission lets Guardian show the full-screen Mindful Block overlay over MIUI/HyperOS apps.")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!accessibilityOk) {
+                                Button(
+                                    onClick = { runCatching { ctx.startActivity(PermissionHelper.accessibilitySettingsIntent()) } },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) { Text("Enable Accessibility") }
+                            }
+                            if (!overlayOk) {
+                                OutlinedButton(
+                                    onClick = { runCatching { ctx.startActivity(PermissionHelper.overlaySettingsIntent(ctx)) } },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) { Text("Allow Overlay") }
+                            }
+                            TextButton(onClick = onOpenSecurity) { Text("All Permissions") }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
@@ -350,9 +408,10 @@ fun ReelsBlockerScreen(
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     GuardianSectionLabel("INTERCEPTION RESPONSE")
                     val modes = listOf(
+                        GuardianConstants.RESPONSE_PAUSE_MINDFUL to "Mindful Pause",
+                        GuardianConstants.RESPONSE_HARD_BLOCK to "Hard Block",
                         GuardianConstants.RESPONSE_HOME_FEED_REDIRECT to "Home Feed",
-                        GuardianConstants.RESPONSE_BACK to "Navigate Back",
-                        GuardianConstants.RESPONSE_PAUSE_MINDFUL to "Mindful Pause"
+                        GuardianConstants.RESPONSE_BACK to "Navigate Back"
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         modes.forEach { (mode, label) ->

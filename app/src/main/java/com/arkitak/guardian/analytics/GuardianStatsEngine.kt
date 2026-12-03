@@ -74,9 +74,10 @@ object GuardianStatsEngine {
         val repo = GuardianRepository.getInstance(app)
         val snap = repo.dataStore.getSnapshot()
         val dateKey = TimeTools.getCurrentDate(nowMs)
-        val todayMinutes = ScreenTimeCalculator.getTodayScreenTimeMinutes(app, nowMs)
-        val topApps = ScreenTimeCalculator.getTopAppsToday(app, limit = 15, nowMs = nowMs)
-        val weeklyTrend = ScreenTimeCalculator.getScreenTimeHistory(app, days = 7, nowMs = nowMs)
+        val todayUsage = UsageStatsHelper.queryWindowUsage(app, TimeTools.getStartOfDayMs(nowMs), nowMs)
+        val todayMinutes = ScreenTimeCalculator.getTodayScreenTimeMinutes(app, nowMs, preQueriedTodayUsage = todayUsage)
+        val topApps = ScreenTimeCalculator.getTopAppsToday(app, limit = 15, nowMs = nowMs, preQueriedTodayUsage = todayUsage)
+        val weeklyTrend = ScreenTimeCalculator.getScreenTimeHistory(app, days = 7, nowMs = nowMs, preQueriedTodayUsage = todayUsage)
         val sec = PermissionHelper.getSecurityStatus(app)
 
         val focusState = com.arkitak.guardian.focus.FocusEngine.getStatus(app, nowMs)
@@ -169,8 +170,9 @@ object GuardianStatsEngine {
             "monthly", "month" -> 30
             else -> 7
         }
-        val history = ScreenTimeCalculator.getScreenTimeHistory(context, days, nowMs)
-        val topApps = ScreenTimeCalculator.getTopAppsToday(context, limit = 20, nowMs = nowMs)
+        val todayUsage = UsageStatsHelper.queryWindowUsage(context, TimeTools.getStartOfDayMs(nowMs), nowMs)
+        val history = ScreenTimeCalculator.getScreenTimeHistory(context, days, nowMs, preQueriedTodayUsage = todayUsage)
+        val topApps = ScreenTimeCalculator.getTopAppsToday(context, limit = 20, nowMs = nowMs, preQueriedTodayUsage = todayUsage)
         val categoryTotals = LinkedHashMap<String, Int>()
         topApps.forEach { app ->
             categoryTotals[app.category.name] = (categoryTotals[app.category.name] ?: 0) + app.foregroundMinutes

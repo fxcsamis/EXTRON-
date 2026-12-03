@@ -110,6 +110,15 @@ object AntiUninstallDetector {
         runCatching { performBack() }
         runCatching { performHome() }
 
+        com.arkitak.guardian.blocker.AppBlocker.launchBlockScreen(
+            context = context,
+            targetName = "System Settings",
+            packageName = context.packageName,
+            source = "ANTI_TAMPER",
+            reason = reason,
+            strictLocked = true
+        )
+
         GuardianAuditLogger.logBlockingAsync(
             context = context,
             domainType = "SECURITY",

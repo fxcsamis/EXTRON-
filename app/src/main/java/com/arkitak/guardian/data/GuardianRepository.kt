@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Single authoritative repository uniting GuardianDatabase (Room), GuardianDataStore,
@@ -35,6 +36,8 @@ class GuardianRepository private constructor(private val context: Context) {
     @Volatile private var allowlistWebDomainsCache: Set<String> = emptySet()
     @Volatile private var blockedKeywordsCache: Set<String> = emptySet()
     @Volatile private var scheduleRulesCache: Map<String, ScheduleRuleEntity> = emptyMap()
+    @Volatile private var loadedAssetPackIds: Set<String>? = null
+    private val appLabelCache = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var cachesWarm = false
@@ -101,7 +104,10 @@ class GuardianRepository private constructor(private val context: Context) {
         if (snap.adultPackEnabled) activeAssetPacks.add("web_adult")
         webRules.filter { it.isEnabled && it.packId.isNotBlank() && it.packId != "custom" }
             .forEach { activeAssetPacks.add(it.packId) }
-        domainBlocklistEngine.loadPacksFromAssets(appCtx, activeAssetPacks)
+        if (loadedAssetPackIds != activeAssetPacks) {
+            domainBlocklistEngine.loadPacksFromAssets(appCtx, activeAssetPacks)
+            loadedAssetPackIds = activeAssetPacks.toSet()
+        }
 
         cachesWarm = true
     }
@@ -373,12 +379,18 @@ class GuardianRepository private constructor(private val context: Context) {
         }
     }
 
-    fun resolveAppLabel(pkg: String): String = try {
-        val pm = appCtx.packageManager
-        @Suppress("DEPRECATION")
-        pm.getApplicationLabel(pm.getApplicationInfo(pkg, PackageManager.GET_META_DATA)).toString()
-    } catch (_: Throwable) {
-        pkg.substringAfterLast('.').replaceFirstChar { it.titlecase(Locale.US) }
+    fun resolveAppLabel(pkg: String): String {
+        appLabelCache[pkg]?.let { return it }
+        val resolved = try {
+            val pm = appCtx.packageManager
+            @Suppress("DEPRECATION")
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, PackageManager.GET_META_DATA)).toString()
+        } catch (_: Throwable) {
+            pkg.substringAfterLast('.').replaceFirstChar { it.titlecase(Locale.US) }
+        }
+        if (appLabelCache.size >= 256) appLabelCache.clear()
+        appLabelCache[pkg] = resolved
+        return resolved
     }
 
     fun resolveTargets(rawQuery: String): List<Pair<String, String>> {
@@ -458,7 +470,12 @@ class GuardianRepository private constructor(private val context: Context) {
             existing.allowlistWebDomainsCache = emptySet()
             existing.blockedKeywordsCache = emptySet()
             existing.scheduleRulesCache = emptyMap()
+            existing.loadedAssetPackIds = null
+            existing.appLabelCache.clear()
             existing.cachesWarm = false
+            com.arkitak.guardian.analytics.UsageStatsHelper.clearCaches()
+            com.arkitak.guardian.blocker.GuardianAccessibilityPipeline.resetForTest()
+            com.arkitak.guardian.blocker.GuardianOverlayManager.dismiss()
             com.arkitak.guardian.strike.StrikeModeEngine.todayMinutesOverrideForTest = null
             com.arkitak.guardian.strike.StrikeModeEngine.setTodayMinutesCache(0, 0L)
             com.arkitak.guardian.blocker.AppBlocker.packageMinutesOverrideForTest = null

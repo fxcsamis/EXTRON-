@@ -22,6 +22,14 @@ object GuardianAccessibilityPipeline {
     @Volatile
     private var lastContentInspectElapsedMs: Long = 0L
 
+    @Volatile
+    private var lastInspectedPackage: String = ""
+
+    internal fun resetForTest() {
+        lastContentInspectElapsedMs = 0L
+        lastInspectedPackage = ""
+    }
+
     fun onAccessibilityEvent(
         context: Context,
         packageName: String,
@@ -39,13 +47,17 @@ object GuardianAccessibilityPipeline {
         val snap = GuardianRepository.getInstance(context).dataStore.getHotSnapshot()
         if (!snap.monitoringEnabled) return
 
+        val isImmediateTrigger = eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_SELECTED
         val isWindowChange = eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         val isContentOrScrollOrText = eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
             eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
             eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
 
-        if (!isWindowChange && !isContentOrScrollOrText) return
+        if (!isImmediateTrigger && !isContentOrScrollOrText) return
 
         // Priority 1: Anti-Tamper / Anti-Uninstall Protection
         val tamper = AntiUninstallDetector.inspectForTamperAttempt(context, pkg, className, rootNode)
@@ -62,11 +74,13 @@ object GuardianAccessibilityPipeline {
             return
         }
 
-        // Throttle deeper UI-tree inspection (Website, Keyword, Reels) on rapid scroll/content events
+        // Throttle deeper UI-tree inspection only for rapid scroll/content events within the SAME package
         val nowElapsed = SystemClock.elapsedRealtime()
-        if (!isWindowChange && (nowElapsed - lastContentInspectElapsedMs) < 350L) {
+        val pkgChanged = pkg != lastInspectedPackage
+        if (!isImmediateTrigger && !pkgChanged && (nowElapsed - lastContentInspectElapsedMs) < 180L) {
             return
         }
+        lastInspectedPackage = pkg
         lastContentInspectElapsedMs = nowElapsed
 
         // Priority 3: Website Blocker across 15+ browsers

@@ -42,6 +42,9 @@ class HomeFragment : Fragment() {
     private var pendingOrbState: String? = null
     private var pendingThemeKey: String? = null
     private var pendingCustomHex: String? = null
+    private var lastSentOrbState: String? = null
+    private var lastSentThemeKey: String? = null
+    private var lastSentCustomHex: String? = null
     private var lastAudioPushTime = 0L
     private var taskFallbackPanel: android.widget.LinearLayout? = null
     private var taskFallbackText: android.widget.TextView? = null
@@ -88,7 +91,7 @@ class HomeFragment : Fragment() {
             }
         }
 
-        setupOrbWebView()
+        // WebView inflation is deferred via orbWebViewHost.post below so first frame commits smoothly.
 
         // Action Buttons
         binding.btnScreenShareQuick.setOnClickListener {
@@ -211,6 +214,8 @@ class HomeFragment : Fragment() {
         pendingOrbState = state
         val wv = orbWebView
         if (!isPageLoaded || wv == null) return
+        if (lastSentOrbState == state) return
+        lastSentOrbState = state
         activity?.runOnUiThread {
             orbWebView?.evaluateJavascript("window.JarvisOrb && window.JarvisOrb.setState('$state');", null)
         }
@@ -221,6 +226,9 @@ class HomeFragment : Fragment() {
         pendingCustomHex = customHex
         val wv = orbWebView
         if (!isPageLoaded || wv == null) return
+        if (lastSentThemeKey == themeKey && lastSentCustomHex == customHex) return
+        lastSentThemeKey = themeKey
+        lastSentCustomHex = customHex
         activity?.runOnUiThread {
             if (themeKey == "custom" && !customHex.isNullOrBlank()) {
                 orbWebView?.evaluateJavascript("window.JarvisOrb && window.JarvisOrb.setBackground('$customHex');", null)

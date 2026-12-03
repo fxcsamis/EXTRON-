@@ -70,12 +70,14 @@ class GuardianBlockActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        GuardianOverlayManager.dismiss()
         renderIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        GuardianOverlayManager.dismiss()
         renderIntent(intent)
     }
 

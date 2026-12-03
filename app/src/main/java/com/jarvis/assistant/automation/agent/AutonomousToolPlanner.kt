@@ -127,7 +127,7 @@ object AutonomousToolPlanner {
         Regex("(?i)(english|ইংরেজি|vocab|word\\s*practice|english\\s*tutor|quiz|revision)") to
             listOf("english_tutor"),
         Regex("(?i)(strike\\s*mode|focus\\s*mode|class\\s*mode|office\\s*mode|block\\s*app|unblock\\s*app|reels|shorts|website\\s*block|shield\\s*score|guardian|অসুস্থ|স্ট্রাইক|ফোকাস|রিলস|ব্লক)") to
-            listOf("guardian_get_dashboard", "guardian_block_app", "guardian_unblock_app", "guardian_start_focus", "guardian_end_focus", "guardian_activate_strike_mode", "guardian_get_strike_mode_status", "guardian_add_website_rule", "guardian_get_reels_blocker_status", "panic_mode"),
+            listOf("guardian_get_dashboard", "guardian_block_app", "guardian_unblock_app", "guardian_start_focus", "guardian_end_focus", "guardian_activate_strike_mode", "guardian_get_strike_mode_status", "guardian_add_website_rule", "guardian_get_reels_blocker_status", "guardian_configure_reels_blocker", "panic_mode"),
         Regex("(?i)(cron|schedule\\s+task|scheduled\\s+task|every\\s+\\d+\\s+(?:min|hour)|daily\\s+at|pause\\s+task|resume\\s+task|cancel\\s+task|রুটিন\\s*টাস্ক|সিডিউল\\s*করো)") to
             listOf("schedule_task", "list_scheduled_tasks", "pause_scheduled_task", "resume_scheduled_task", "cancel_scheduled_task"),
         Regex("(?i)(past\\s+conversation|previous\\s+chat|search\\s+chat|search\\s+history|what\\s+did\\s+we\\s+discuss|আগে\\s+কি\\s+বলেছিলাম|পুরনো\\s+কথা)") to

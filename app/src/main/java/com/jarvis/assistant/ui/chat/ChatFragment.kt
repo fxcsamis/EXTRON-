@@ -138,9 +138,15 @@ class ChatFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.chatTurns.collect { turns ->
+                    val prevCount = chatAdapter.itemCount
                     chatAdapter.submitList(turns) {
                         if (turns.isNotEmpty()) {
-                            binding.rvChatMessages.smoothScrollToPosition(turns.size - 1)
+                            val targetPos = turns.size - 1
+                            if (prevCount == 0 || targetPos - prevCount > 4) {
+                                binding.rvChatMessages.scrollToPosition(targetPos)
+                            } else {
+                                binding.rvChatMessages.smoothScrollToPosition(targetPos)
+                            }
                         }
                     }
                 }

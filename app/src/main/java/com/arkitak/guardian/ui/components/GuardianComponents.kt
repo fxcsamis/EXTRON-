@@ -7,15 +7,11 @@ package com.arkitak.guardian.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,10 +43,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -233,17 +227,17 @@ fun GuardianToggleButton(
 ) {
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 24.dp else 4.dp,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
+        animationSpec = tween(durationMillis = 150),
         label = "ToggleThumbOffset"
     )
     val trackColor by animateColorAsState(
         targetValue = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = 150),
         label = "ToggleTrackColor"
     )
     val thumbColor by animateColorAsState(
         targetValue = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = 150),
         label = "ToggleThumbColor"
     )
 
@@ -444,26 +438,8 @@ fun GuardianSectionLabel(text: String, modifier: Modifier = Modifier) {
 fun Modifier.bounceClick(
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null
-) = composed {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 350f),
-        label = "bounce_click_scale"
-    )
-    val base = this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-    if (onClick != null) {
-        base.clickable(
-            interactionSource = interactionSource,
-            indication = LocalIndication.current,
-            enabled = enabled,
-            onClick = onClick
-        )
-    } else {
-        base
-    }
+): Modifier = if (onClick != null) {
+    this.clickable(enabled = enabled, onClick = onClick)
+} else {
+    this
 }

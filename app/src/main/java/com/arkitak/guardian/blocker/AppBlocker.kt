@@ -241,8 +241,30 @@ object AppBlocker : BaseBlocker(defaultCooldownMs = 1_000L) {
         source: String,
         reason: String,
         strictLocked: Boolean = false
-    ) {
+    ): Boolean {
         val app = context.applicationContext
+        val shownOverlay = GuardianOverlayManager.show(
+            context = app,
+            targetName = targetName,
+            packageName = packageName,
+            source = source,
+            reason = reason,
+            strictLocked = strictLocked
+        )
+        if (shownOverlay) {
+            return true
+        }
+        return launchActivityOnlyFallback(app, targetName, packageName, source, reason, strictLocked)
+    }
+
+    internal fun launchActivityOnlyFallback(
+        app: Context,
+        targetName: String,
+        packageName: String,
+        source: String,
+        reason: String,
+        strictLocked: Boolean = false
+    ): Boolean {
         val intent = Intent(app, GuardianBlockActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -256,6 +278,9 @@ object AppBlocker : BaseBlocker(defaultCooldownMs = 1_000L) {
             putExtra(GuardianBlockActivity.EXTRA_REASON, reason)
             putExtra(GuardianBlockActivity.EXTRA_STRICT_LOCKED, strictLocked)
         }
-        runCatching { app.startActivity(intent) }
+        return runCatching {
+            app.startActivity(intent)
+            true
+        }.getOrElse { false }
     }
 }

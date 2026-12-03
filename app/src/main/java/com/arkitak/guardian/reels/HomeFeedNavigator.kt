@@ -18,7 +18,12 @@ object HomeFeedNavigator {
             "com.google.android.youtube:id/bottom_bar_home"
         ),
         "app.revanced.android.youtube" to listOf(
-            "app.revanced.android.youtube:id/tab_home"
+            "app.revanced.android.youtube:id/tab_home",
+            "app.revanced.android.youtube:id/bottom_bar_home"
+        ),
+        "app.rvx.android.youtube" to listOf(
+            "app.rvx.android.youtube:id/tab_home",
+            "app.rvx.android.youtube:id/bottom_bar_home"
         ),
         "com.facebook.katana" to listOf(
             "com.facebook.katana:id/feed_tab",
@@ -39,11 +44,14 @@ object HomeFeedNavigator {
                     if (clickSelfOrParent(n)) return true
                 }
             }
-            // Fallback by content description "Home"
             val homeNodes = runCatching { rootNode.findAccessibilityNodeInfosByText("Home") }.getOrNull().orEmpty()
             for (n in homeNodes) {
                 val desc = n.contentDescription?.toString().orEmpty()
-                if (desc.equals("Home", ignoreCase = true) && clickSelfOrParent(n)) {
+                val text = n.text?.toString().orEmpty()
+                if ((desc.equals("Home", ignoreCase = true) || text.equals("Home", ignoreCase = true)) &&
+                    !n.isSelected &&
+                    clickSelfOrParent(n)
+                ) {
                     return true
                 }
             }
@@ -58,7 +66,7 @@ object HomeFeedNavigator {
         }
         var parent = node.parent
         var hops = 0
-        while (parent != null && hops < 3) {
+        while (parent != null && hops < 4) {
             if (parent.isClickable) {
                 return runCatching { parent.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
             }

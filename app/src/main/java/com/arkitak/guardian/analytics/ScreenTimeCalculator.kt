@@ -69,9 +69,12 @@ object ScreenTimeCalculator {
         return dayChanged || tzChanged
     }
 
-    fun getTodayScreenTimeMinutes(context: Context, nowMs: Long = System.currentTimeMillis()): Int {
-        val start = TimeTools.getStartOfDayMs(nowMs)
-        val map = UsageStatsHelper.queryWindowUsage(context, start, nowMs)
+    fun getTodayScreenTimeMinutes(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+        preQueriedTodayUsage: Map<String, UsageStatsHelper.RawAppUsage>? = null
+    ): Int {
+        val map = preQueriedTodayUsage ?: UsageStatsHelper.queryWindowUsage(context, TimeTools.getStartOfDayMs(nowMs), nowMs)
         val totalMs = map.values.sumOf { it.foregroundMs }
         return (totalMs / 60_000L).toInt().coerceAtLeast(0)
     }
@@ -85,11 +88,11 @@ object ScreenTimeCalculator {
     fun getTopAppsToday(
         context: Context,
         limit: Int = 20,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        preQueriedTodayUsage: Map<String, UsageStatsHelper.RawAppUsage>? = null
     ): List<AppUsageStat> {
         val repo = GuardianRepository.getInstance(context)
-        val start = TimeTools.getStartOfDayMs(nowMs)
-        val map = UsageStatsHelper.queryWindowUsage(context, start, nowMs)
+        val map = preQueriedTodayUsage ?: UsageStatsHelper.queryWindowUsage(context, TimeTools.getStartOfDayMs(nowMs), nowMs)
         return map.values
             .sortedByDescending { it.foregroundMs }
             .take(limit.coerceIn(1, 100))
@@ -117,14 +120,19 @@ object ScreenTimeCalculator {
     fun getScreenTimeHistory(
         context: Context,
         days: Int = 7,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        preQueriedTodayUsage: Map<String, UsageStatsHelper.RawAppUsage>? = null
     ): List<ScreenTimeDay> {
         val count = days.coerceIn(1, 31)
         val out = ArrayList<ScreenTimeDay>(count)
         for (offset in (count - 1) downTo 0) {
             val start = TimeTools.getStartOfDayMs(nowMs, offsetDaysAgo = offset)
-            val end = if (offset == 0) nowMs else TimeTools.getEndOfDayMs(nowMs, offsetDaysAgo = offset)
-            val usage = UsageStatsHelper.queryWindowUsage(context, start, end)
+            val usage = if (offset == 0 && preQueriedTodayUsage != null) {
+                preQueriedTodayUsage
+            } else {
+                val end = if (offset == 0) nowMs else TimeTools.getEndOfDayMs(nowMs, offsetDaysAgo = offset)
+                UsageStatsHelper.queryWindowUsage(context, start, end)
+            }
             val mins = (usage.values.sumOf { it.foregroundMs } / 60_000L).toInt()
             out.add(
                 ScreenTimeDay(

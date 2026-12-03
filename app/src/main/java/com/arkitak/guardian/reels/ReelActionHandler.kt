@@ -46,18 +46,47 @@ object ReelActionHandler {
                     if (detection.platform == "TikTok") {
                         runCatching { performHome() }
                     }
+                    AppBlocker.launchBlockScreen(
+                        context = context,
+                        targetName = "${detection.platform} Short Video",
+                        packageName = packageName,
+                        source = "REELS_REDIRECT_BLOCK",
+                        reason = "${detection.platform} short-form video feed is blocked by Arkitak Guardian.",
+                        strictLocked = snap.strictModeEnabled
+                    )
                 } else {
-                    HomeFeedNavigator.navigateToHomeFeed(rootNode, packageName, performBack)
+                    val redirected = HomeFeedNavigator.navigateToHomeFeed(rootNode, packageName, performBack)
+                    if (!redirected) {
+                        AppBlocker.launchBlockScreen(
+                            context = context,
+                            targetName = "${detection.platform} Reels/Shorts",
+                            packageName = packageName,
+                            source = "REELS_REDIRECT_BLOCK",
+                            reason = "${detection.platform} short-video feed paused by Arkitak Guardian.",
+                            strictLocked = snap.strictModeEnabled
+                        )
+                    }
                 }
             }
             GuardianConstants.RESPONSE_BACK -> {
                 runCatching { performBack() }
+                if (detection.platform == "TikTok") {
+                    runCatching { performHome() }
+                    AppBlocker.launchBlockScreen(
+                        context = context,
+                        targetName = "TikTok Feed",
+                        packageName = packageName,
+                        source = "REELS_BACK_BLOCK",
+                        reason = "TikTok short-video feed blocked by Arkitak Guardian.",
+                        strictLocked = snap.strictModeEnabled
+                    )
+                }
             }
             GuardianConstants.RESPONSE_PAUSE_MINDFUL -> {
                 runCatching { performBack() }
                 AppBlocker.launchBlockScreen(
                     context = context,
-                    targetName = "${detection.platform} Reels",
+                    targetName = "${detection.platform} Reels/Shorts",
                     packageName = packageName,
                     source = "REELS_MINDFUL_PAUSE",
                     reason = "Short-form video feed paused by Arkitak Guardian.",
@@ -68,7 +97,7 @@ object ReelActionHandler {
                 runCatching { performHome() }
                 AppBlocker.launchBlockScreen(
                     context = context,
-                    targetName = "${detection.platform} Reels",
+                    targetName = "${detection.platform} Reels/Shorts",
                     packageName = packageName,
                     source = "REELS_HARD_BLOCK",
                     reason = "${detection.platform} short-video feed blocked by Arkitak Guardian.",
