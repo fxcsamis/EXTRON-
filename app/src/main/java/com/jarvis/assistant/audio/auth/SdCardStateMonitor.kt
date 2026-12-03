@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.data.preferences.AppPreferences
 import java.io.File
@@ -42,7 +43,7 @@ class SdCardStateMonitor : BroadcastReceiver() {
                 addDataScheme("file")
             }
             try {
-                app.registerReceiver(receiver, filter)
+                ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
                 registeredAppReceiver = receiver
             } catch (e: Exception) {
                 Log.w(TAG, "Failed registering dynamic SD card monitor: ${e.message}")

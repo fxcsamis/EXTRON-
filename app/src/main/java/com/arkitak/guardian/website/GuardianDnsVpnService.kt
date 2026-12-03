@@ -139,7 +139,9 @@ class GuardianDnsVpnService : VpnService() {
 
             _isRunning.value = true
             serviceScope.launch {
-                GuardianRepository.getInstance(applicationContext).dataStore.update {
+                val dataStore = GuardianRepository.getInstance(applicationContext).dataStore
+                _blockedQueriesToday.value = dataStore.getTodayCounter("dns_blocked_queries")
+                dataStore.update {
                     it[GuardianKeys.DNS_VPN_ENABLED] = true
                 }
             }
@@ -189,31 +191,28 @@ class GuardianDnsVpnService : VpnService() {
             val question = DnsPacketCodec.extractDnsQueryDomain(dnsPayload, dnsLen)
 
             val snap = repo.dataStore.getHotSnapshot()
-            val shouldBlock = question != null &&
-                snap.websiteBlockerEnabled &&
-                (
-                    DnsPacketCodec.isDomainBlocked(
-                        question.domain,
-                        repo.getCachedBlockedDomains(),
-                        repo.getCachedAllowlistedDomains()
-                    ) || (
-                        WebsiteBlockerDetector.isDomainMatched(
-                            question.domain,
-                            repo.getCachedAllowlistedDomains()
-                        ) == null && repo.domainBlocklistEngine.findMatchingSuffix(question.domain) != null
+            val dnsResponse = if (question != null && snap.websiteBlockerEnabled) {
+                val cleanHost = WebsiteBlockerDetector.extractHost(question.domain)
+                val allowlisted = repo.getCachedAllowlistedDomains()
+                val shouldBlock = cleanHost.isNotBlank() && cleanHost.contains('.') &&
+                    WebsiteBlockerDetector.isDomainMatched(cleanHost, allowlisted) == null &&
+                    (
+                        WebsiteBlockerDetector.isDomainMatched(cleanHost, repo.getCachedBlockedDomains()) != null ||
+                            repo.domainBlocklistEngine.findMatchingSuffix(cleanHost) != null
+                        )
+                if (shouldBlock) {
+                    _blockedQueriesToday.value = repo.dataStore.incrementTodayCounter("dns_blocked_queries", 1)
+                    GuardianAuditLogger.logBlockingAsync(
+                        applicationContext,
+                        domainType = "WEBSITE",
+                        target = cleanHost,
+                        action = "DNS_VPN_BLOCKED",
+                        source = "DNS_VPN"
                     )
-                )
-
-            val dnsResponse = if (shouldBlock && question != null) {
-                _blockedQueriesToday.value = repo.dataStore.incrementTodayCounter("dns_blocked_queries", 1)
-                GuardianAuditLogger.logBlockingAsync(
-                    applicationContext,
-                    domainType = "WEBSITE",
-                    target = question.domain,
-                    action = "DNS_VPN_BLOCKED",
-                    source = "DNS_VPN"
-                )
-                DnsPacketCodec.buildNxDomainResponse(dnsPayload, dnsLen)
+                    DnsPacketCodec.buildNxDomainResponse(dnsPayload, dnsLen)
+                } else {
+                    forwardDnsUpstream(dnsPayload, snap.safeSearchEnforced) ?: continue
+                }
             } else {
                 forwardDnsUpstream(dnsPayload, snap.safeSearchEnforced) ?: continue
             }

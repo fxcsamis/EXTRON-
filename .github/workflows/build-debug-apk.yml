@@ -115,6 +115,8 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+      - name: Pre-compile debug & androidTest APKs before booting emulator
+        run: gradle :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace --no-daemon
       - name: Run instrumented tests & Device Owner check on API 34 emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:

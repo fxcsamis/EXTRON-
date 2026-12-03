@@ -84,7 +84,7 @@ object KeywordBlocker : BaseBlocker(defaultCooldownMs = 1_200L) {
     ) {
         if (depth > maxDepth || out.size >= 12) return
         val cls = node.className?.toString().orEmpty()
-        if (node.isEditable || cls.contains("EditText", ignoreCase = true)) {
+        if (!node.isPassword && (node.isEditable || cls.contains("EditText", ignoreCase = true))) {
             out.add(node)
         }
         val count = node.childCount.coerceAtMost(20)

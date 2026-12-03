@@ -5,6 +5,9 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ApplicationProvider
 import com.arkitak.guardian.data.GuardianKeys
 import com.arkitak.guardian.data.GuardianRepository
+import com.arkitak.guardian.data.ScheduleRecurrence
+import com.arkitak.guardian.data.ScheduleRuleEntity
+import com.arkitak.guardian.data.ScheduleRuleType
 import com.arkitak.guardian.keyword.KeywordBlocker
 import com.arkitak.guardian.reels.ReelBlocker
 import com.arkitak.guardian.website.DnsPacketCodec
@@ -51,7 +54,8 @@ class ReelsWebsiteKeywordTest {
         pkg: String,
         childId: String = "",
         childText: String = "",
-        editable: Boolean = false
+        editable: Boolean = false,
+        password: Boolean = false
     ): AccessibilityNodeInfo {
         val root = AccessibilityNodeInfo.obtain().apply { packageName = pkg }
         val child = AccessibilityNodeInfo.obtain().apply {
@@ -59,6 +63,7 @@ class ReelsWebsiteKeywordTest {
             if (childId.isNotBlank()) viewIdResourceName = childId
             if (childText.isNotBlank()) text = childText
             isEditable = editable
+            isPassword = password
             if (editable) className = "android.widget.EditText"
         }
         shadowOf(root).addChild(child)
@@ -153,6 +158,49 @@ class ReelsWebsiteKeywordTest {
         val match = KeywordBlocker.detectBlockedKeyword(context, "com.android.chrome", chromeRoot)
         assertTrue(match.matched)
         assertEquals("casino", match.keyword)
+
+        val passwordRoot = nodeWithChild(
+            pkg = "com.android.chrome",
+            childId = "com.android.chrome:id/password_input",
+            childText = "casino secret passphrase",
+            editable = true,
+            password = true
+        )
+        assertFalse(KeywordBlocker.detectBlockedKeyword(context, "com.android.chrome", passwordRoot).matched)
+    }
+
+    @Test
+    fun reelsBlockerHonorsDailyLimitAllowanceAndCheatSchedule() = runBlocking {
+        val repo = GuardianRepository.getInstance(context)
+        repo.warmCaches()
+        val now = 1_760_000_000_000L
+
+        repo.dataStore.update { it[GuardianKeys.REELS_DAILY_LIMIT] = 2 }
+        repo.dataStore.incrementTodayCounter("reels_allowance_used", 1, now)
+
+        val fbRoot = nodeWithChild("com.facebook.katana", "com.facebook.katana:id/fb_reels_viewer")
+        // Used = 1 < limit = 2 -> consumes second allowance and permits view
+        val first = ReelBlocker.detectShortVideoSurface(context, "com.facebook.katana", "Main", fbRoot, now)
+        assertFalse(first.detected)
+        assertEquals(2, repo.dataStore.getTodayCounter("reels_allowance_used", now))
+
+        // Allowance exhausted (2 >= 2) -> intercepted
+        val second = ReelBlocker.detectShortVideoSurface(context, "com.facebook.katana", "Main", fbRoot, now + 20_000L)
+        assertTrue(second.detected)
+        assertEquals("Facebook", second.platform)
+
+        // Active REELS CHEAT schedule exempts short video even after limit exhausted
+        repo.upsertScheduleRule(
+            ScheduleRuleEntity(
+                id = "reels-cheat-1",
+                title = "Reels Break",
+                domainType = "REELS",
+                ruleType = ScheduleRuleType.CHEAT.name,
+                recurrence = ScheduleRecurrence.ALWAYS.name,
+                isEnabled = true
+            )
+        )
+        assertFalse(ReelBlocker.detectShortVideoSurface(context, "com.facebook.katana", "Main", fbRoot, now + 25_000L).detected)
     }
 
     private fun buildDnsQueryBytes(domain: String): ByteArray {

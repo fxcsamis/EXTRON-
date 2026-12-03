@@ -21,6 +21,7 @@ import android.view.Display
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,7 +84,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                     suspendCancellableCoroutine { cont ->
                         s.takeScreenCapture { bmp ->
                             if (cont.isActive) {
-                                cont.resume(bmp, null)
+                                cont.resume(bmp)
                             }
                         }
                     }

@@ -638,9 +638,11 @@ class HomeFragment : Fragment() {
 
     private fun renderTaskFallback(snapshot: com.jarvis.assistant.automation.agent.AgentTaskSnapshot?) {
         val panel = taskFallbackPanel ?: return
-        val show = snapshot != null && !android.provider.Settings.canDrawOverlays(requireContext())
-        panel.visibility = if (show) View.VISIBLE else View.GONE
-        if (!show || snapshot == null) return
+        if (snapshot == null || android.provider.Settings.canDrawOverlays(requireContext())) {
+            panel.visibility = View.GONE
+            return
+        }
+        panel.visibility = View.VISIBLE
         val activeStep = snapshot.steps.firstOrNull { it.stepId == snapshot.currentStepId }?.title ?: snapshot.currentStatus
         val checklist = snapshot.steps.take(4).joinToString("\n") { step ->
             val mark = if (step.status == com.jarvis.assistant.automation.agent.TaskStepStatus.COMPLETED) "✓" else "○"

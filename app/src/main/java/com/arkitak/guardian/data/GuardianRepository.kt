@@ -10,8 +10,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Single authoritative repository uniting GuardianDatabase (Room), GuardianDataStore,
@@ -24,14 +25,16 @@ class GuardianRepository private constructor(private val context: Context) {
     val dataStore: GuardianDataStore = GuardianDataStore(appCtx)
     val domainBlocklistEngine = com.arkitak.guardian.website.DomainBlocklistEngine()
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cacheSyncMutex = Mutex()
+    private val coldFallbackLock = Any()
 
-    // Lock-free in-memory snapshots updated asynchronously on startup & rule mutations
-    private val appRulesCache = ConcurrentHashMap<String, AppBlockRuleEntity>()
-    private val allowlistCache = ConcurrentHashMap<String, AppAllowlistEntity>()
-    private val blockedWebDomainsCache = ConcurrentHashMap.newKeySet<String>()
-    private val allowlistWebDomainsCache = ConcurrentHashMap.newKeySet<String>()
-    private val blockedKeywordsCache = ConcurrentHashMap.newKeySet<String>()
-    private val scheduleRulesCache = ConcurrentHashMap<String, ScheduleRuleEntity>()
+    // Lock-free immutable in-memory snapshots swapped atomically under cacheSyncMutex
+    @Volatile private var appRulesCache: Map<String, AppBlockRuleEntity> = emptyMap()
+    @Volatile private var allowlistCache: Map<String, AppAllowlistEntity> = emptyMap()
+    @Volatile private var blockedWebDomainsCache: Set<String> = emptySet()
+    @Volatile private var allowlistWebDomainsCache: Set<String> = emptySet()
+    @Volatile private var blockedKeywordsCache: Set<String> = emptySet()
+    @Volatile private var scheduleRulesCache: Map<String, ScheduleRuleEntity> = emptyMap()
 
     @Volatile
     private var cachesWarm = false
@@ -51,42 +54,48 @@ class GuardianRepository private constructor(private val context: Context) {
     }
 
     suspend fun warmCaches() {
+        cacheSyncMutex.withLock {
+            warmCachesLocked()
+        }
+    }
+
+    private suspend fun warmCachesLocked() {
         val snap = dataStore.getSnapshot()
         val appRules = db.appRuleDao().getAll()
-        appRulesCache.clear()
-        appRules.forEach { appRulesCache[it.packageName] = it }
+        appRulesCache = appRules.associateBy { it.packageName }
 
         val allow = db.allowlistDao().getAll()
-        allowlistCache.clear()
-        allow.forEach { allowlistCache[it.packageName] = it }
+        allowlistCache = allow.associateBy { it.packageName }
 
         val webRules = db.websiteRuleDao().getAll()
-        blockedWebDomainsCache.clear()
-        allowlistWebDomainsCache.clear()
+        val nextBlockedDomains = LinkedHashSet<String>()
+        val nextAllowDomains = LinkedHashSet<String>()
         if (snap.adultPackEnabled) {
-            blockedWebDomainsCache.addAll(PreloadedPacks.loadBundledAdultDomains(appCtx))
+            nextBlockedDomains.addAll(PreloadedPacks.loadBundledAdultDomains(appCtx))
         }
         webRules.filter { it.isEnabled }.forEach { r ->
             val d = normalizeDomain(r.domain)
             if (d.isNotBlank()) {
-                if (r.isAllowlist) allowlistWebDomainsCache.add(d)
-                else blockedWebDomainsCache.add(d)
+                if (r.isAllowlist) nextAllowDomains.add(d)
+                else nextBlockedDomains.add(d)
             }
         }
+        blockedWebDomainsCache = nextBlockedDomains
+        allowlistWebDomainsCache = nextAllowDomains
 
         val kwRules = db.keywordRuleDao().getAll()
-        blockedKeywordsCache.clear()
+        val nextBlockedKeywords = LinkedHashSet<String>()
         if (snap.adultPackEnabled) {
-            blockedKeywordsCache.addAll(PreloadedPacks.adultKeywords)
+            nextBlockedKeywords.addAll(PreloadedPacks.adultKeywords)
         }
         kwRules.filter { it.isEnabled }.forEach { k ->
             val clean = k.keyword.trim().lowercase(Locale.ROOT)
-            if (clean.isNotBlank()) blockedKeywordsCache.add(clean)
+            if (clean.isNotBlank()) nextBlockedKeywords.add(clean)
         }
+        blockedKeywordsCache = nextBlockedKeywords
 
         val schedules = db.scheduleDao().getAll()
-        scheduleRulesCache.clear()
-        schedules.forEach { scheduleRulesCache[it.id] = it }
+        scheduleRulesCache = schedules.associateBy { it.id }
 
         val activeAssetPacks = LinkedHashSet<String>()
         if (snap.adultPackEnabled) activeAssetPacks.add("web_adult")
@@ -105,10 +114,11 @@ class GuardianRepository private constructor(private val context: Context) {
     }
 
     fun getCachedBlockedDomains(): Set<String> {
-        if (!cachesWarm) {
-            val snap = dataStore.getHotSnapshot()
-            if (snap.adultPackEnabled && blockedWebDomainsCache.isEmpty()) {
-                blockedWebDomainsCache.addAll(PreloadedPacks.loadBundledAdultDomains(appCtx))
+        if (!cachesWarm && blockedWebDomainsCache.isEmpty() && dataStore.getHotSnapshot().adultPackEnabled) {
+            synchronized(coldFallbackLock) {
+                if (!cachesWarm && blockedWebDomainsCache.isEmpty() && dataStore.getHotSnapshot().adultPackEnabled) {
+                    blockedWebDomainsCache = PreloadedPacks.loadBundledAdultDomains(appCtx)
+                }
             }
         }
         return blockedWebDomainsCache
@@ -116,8 +126,12 @@ class GuardianRepository private constructor(private val context: Context) {
 
     fun getCachedAllowlistedDomains(): Set<String> = allowlistWebDomainsCache
     fun getCachedBlockedKeywords(): Set<String> {
-        if (!cachesWarm && dataStore.getHotSnapshot().adultPackEnabled && blockedKeywordsCache.isEmpty()) {
-            blockedKeywordsCache.addAll(PreloadedPacks.adultKeywords)
+        if (!cachesWarm && blockedKeywordsCache.isEmpty() && dataStore.getHotSnapshot().adultPackEnabled) {
+            synchronized(coldFallbackLock) {
+                if (!cachesWarm && blockedKeywordsCache.isEmpty() && dataStore.getHotSnapshot().adultPackEnabled) {
+                    blockedKeywordsCache = PreloadedPacks.adultKeywords
+                }
+            }
         }
         return blockedKeywordsCache
     }
@@ -136,27 +150,30 @@ class GuardianRepository private constructor(private val context: Context) {
     ): AppBlockRuleEntity {
         val cleanPkg = packageName.trim()
         val label = appLabel?.takeIf { it.isNotBlank() } ?: resolveAppLabel(cleanPkg)
-        val existing = db.appRuleDao().getByPackage(cleanPkg)
         val now = System.currentTimeMillis()
         val until = if (durationMinutes > 0) now + durationMinutes * 60_000L else 0L
-        val rule = AppBlockRuleEntity(
-            packageName = cleanPkg,
-            appLabel = label,
-            category = existing?.category ?: AppCategoryClassifier.classify(cleanPkg, label).name,
-            isBlocked = true,
-            blockedUntilMs = until,
-            dailyLimitMinutes = if (dailyLimitMinutes > 0) dailyLimitMinutes else (existing?.dailyLimitMinutes ?: 0),
-            launchLimitPerDay = if (launchLimitPerDay > 0) launchLimitPerDay else (existing?.launchLimitPerDay ?: 0),
-            cooldownSeconds = if (cooldownSeconds > 0) cooldownSeconds else (existing?.cooldownSeconds ?: 0),
-            scheduleStartMinute = existing?.scheduleStartMinute ?: -1,
-            scheduleEndMinute = existing?.scheduleEndMinute ?: -1,
-            scheduleDaysCsv = existing?.scheduleDaysCsv ?: "",
-            strictLocked = strictLocked || (existing?.strictLocked ?: false),
-            reason = reason,
-            updatedAtMs = now
-        )
-        db.appRuleDao().upsert(rule)
-        appRulesCache[cleanPkg] = rule
+        val rule = cacheSyncMutex.withLock {
+            val existing = db.appRuleDao().getByPackage(cleanPkg)
+            val built = AppBlockRuleEntity(
+                packageName = cleanPkg,
+                appLabel = label,
+                category = existing?.category ?: AppCategoryClassifier.classify(cleanPkg, label).name,
+                isBlocked = true,
+                blockedUntilMs = until,
+                dailyLimitMinutes = if (dailyLimitMinutes > 0) dailyLimitMinutes else (existing?.dailyLimitMinutes ?: 0),
+                launchLimitPerDay = if (launchLimitPerDay > 0) launchLimitPerDay else (existing?.launchLimitPerDay ?: 0),
+                cooldownSeconds = if (cooldownSeconds > 0) cooldownSeconds else (existing?.cooldownSeconds ?: 0),
+                scheduleStartMinute = existing?.scheduleStartMinute ?: -1,
+                scheduleEndMinute = existing?.scheduleEndMinute ?: -1,
+                scheduleDaysCsv = existing?.scheduleDaysCsv ?: "",
+                strictLocked = strictLocked || (existing?.strictLocked ?: false),
+                reason = reason,
+                updatedAtMs = now
+            )
+            db.appRuleDao().upsert(built)
+            appRulesCache = appRulesCache + (cleanPkg to built)
+            built
+        }
         GuardianAuditLogger.logBlocking(
             appCtx,
             domainType = "APP",
@@ -170,24 +187,27 @@ class GuardianRepository private constructor(private val context: Context) {
 
     suspend fun unblockApp(packageName: String, reason: String = "Unblocked by user"): Boolean {
         val cleanPkg = packageName.trim()
-        val existing = db.appRuleDao().getByPackage(cleanPkg)
-        if (existing != null) {
-            if (existing.dailyLimitMinutes > 0 || existing.launchLimitPerDay > 0) {
-                val updated = existing.copy(
-                    isBlocked = false,
-                    blockedUntilMs = 0L,
-                    strictLocked = false,
-                    reason = reason,
-                    updatedAtMs = System.currentTimeMillis()
-                )
-                db.appRuleDao().upsert(updated)
-                appRulesCache[cleanPkg] = updated
+        val existed = cacheSyncMutex.withLock {
+            val existing = db.appRuleDao().getByPackage(cleanPkg)
+            if (existing != null) {
+                if (existing.dailyLimitMinutes > 0 || existing.launchLimitPerDay > 0) {
+                    val updated = existing.copy(
+                        isBlocked = false,
+                        blockedUntilMs = 0L,
+                        strictLocked = false,
+                        reason = reason,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                    db.appRuleDao().upsert(updated)
+                    appRulesCache = appRulesCache + (cleanPkg to updated)
+                } else {
+                    db.appRuleDao().deleteByPackage(cleanPkg)
+                    appRulesCache = appRulesCache - cleanPkg
+                }
             } else {
-                db.appRuleDao().deleteByPackage(cleanPkg)
-                appRulesCache.remove(cleanPkg)
+                appRulesCache = appRulesCache - cleanPkg
             }
-        } else {
-            appRulesCache.remove(cleanPkg)
+            existing != null
         }
         GuardianAuditLogger.logBlocking(
             appCtx,
@@ -197,7 +217,7 @@ class GuardianRepository private constructor(private val context: Context) {
             source = "REPOSITORY",
             details = reason
         )
-        return existing != null
+        return existed
     }
 
     suspend fun setAppQuotaAndLaunchLimit(
@@ -208,35 +228,39 @@ class GuardianRepository private constructor(private val context: Context) {
     ) {
         val cleanPkg = packageName.trim()
         val label = resolveAppLabel(cleanPkg)
-        val existing = db.appRuleDao().getByPackage(cleanPkg)
-        val updated = (existing ?: AppBlockRuleEntity(
-            packageName = cleanPkg,
-            appLabel = label,
-            category = AppCategoryClassifier.classify(cleanPkg, label).name
-        )).copy(
-            dailyLimitMinutes = dailyQuotaMinutes.coerceAtLeast(0),
-            launchLimitPerDay = launchLimitPerDay.coerceAtLeast(0),
-            cooldownSeconds = cooldownSeconds.coerceAtLeast(0),
-            updatedAtMs = System.currentTimeMillis()
-        )
-        db.appRuleDao().upsert(updated)
-        appRulesCache[cleanPkg] = updated
+        cacheSyncMutex.withLock {
+            val existing = db.appRuleDao().getByPackage(cleanPkg)
+            val updated = (existing ?: AppBlockRuleEntity(
+                packageName = cleanPkg,
+                appLabel = label,
+                category = AppCategoryClassifier.classify(cleanPkg, label).name
+            )).copy(
+                dailyLimitMinutes = dailyQuotaMinutes.coerceAtLeast(0),
+                launchLimitPerDay = launchLimitPerDay.coerceAtLeast(0),
+                cooldownSeconds = cooldownSeconds.coerceAtLeast(0),
+                updatedAtMs = System.currentTimeMillis()
+            )
+            db.appRuleDao().upsert(updated)
+            appRulesCache = appRulesCache + (cleanPkg to updated)
+        }
     }
 
     suspend fun setAllowlisted(packageName: String, allow: Boolean, reason: String = "Allowlisted") {
         val cleanPkg = packageName.trim()
-        if (allow) {
-            val item = AppAllowlistEntity(
-                packageName = cleanPkg,
-                appLabel = resolveAppLabel(cleanPkg),
-                isPermanent = true,
-                reason = reason
-            )
-            db.allowlistDao().upsert(item)
-            allowlistCache[cleanPkg] = item
-        } else {
-            db.allowlistDao().deleteByPackage(cleanPkg)
-            allowlistCache.remove(cleanPkg)
+        cacheSyncMutex.withLock {
+            if (allow) {
+                val item = AppAllowlistEntity(
+                    packageName = cleanPkg,
+                    appLabel = resolveAppLabel(cleanPkg),
+                    isPermanent = true,
+                    reason = reason
+                )
+                db.allowlistDao().upsert(item)
+                allowlistCache = allowlistCache + (cleanPkg to item)
+            } else {
+                db.allowlistDao().deleteByPackage(cleanPkg)
+                allowlistCache = allowlistCache - cleanPkg
+            }
         }
     }
 
@@ -255,13 +279,15 @@ class GuardianRepository private constructor(private val context: Context) {
             packId = packId,
             isEnabled = true
         )
-        db.websiteRuleDao().upsert(entity)
-        if (isAllowlist) {
-            allowlistWebDomainsCache.add(clean)
-            blockedWebDomainsCache.remove(clean)
-        } else {
-            blockedWebDomainsCache.add(clean)
-            allowlistWebDomainsCache.remove(clean)
+        cacheSyncMutex.withLock {
+            db.websiteRuleDao().upsert(entity)
+            if (isAllowlist) {
+                allowlistWebDomainsCache = allowlistWebDomainsCache + clean
+                blockedWebDomainsCache = blockedWebDomainsCache - clean
+            } else {
+                blockedWebDomainsCache = blockedWebDomainsCache + clean
+                allowlistWebDomainsCache = allowlistWebDomainsCache - clean
+            }
         }
         GuardianAuditLogger.logBlocking(
             appCtx,
@@ -276,8 +302,13 @@ class GuardianRepository private constructor(private val context: Context) {
 
     suspend fun removeWebsiteRule(rawDomain: String): Boolean {
         val clean = normalizeDomain(rawDomain)
-        db.websiteRuleDao().deleteByDomain(clean)
-        val removed = blockedWebDomainsCache.remove(clean) || allowlistWebDomainsCache.remove(clean)
+        val removed = cacheSyncMutex.withLock {
+            db.websiteRuleDao().deleteByDomain(clean)
+            val wasPresent = (clean in blockedWebDomainsCache) || (clean in allowlistWebDomainsCache)
+            blockedWebDomainsCache = blockedWebDomainsCache - clean
+            allowlistWebDomainsCache = allowlistWebDomainsCache - clean
+            wasPresent
+        }
         GuardianAuditLogger.logBlocking(
             appCtx,
             domainType = "WEBSITE",
@@ -290,46 +321,56 @@ class GuardianRepository private constructor(private val context: Context) {
 
     suspend fun toggleWebsitePack(packId: String, enabled: Boolean) {
         val pack = PreloadedPacks.websitePacks.firstOrNull { it.id == packId } ?: return
-        if (enabled) {
-            val rules = pack.items.mapNotNull {
-                val d = normalizeDomain(it)
-                if (d.isBlank()) null else WebsiteRuleEntity(
-                    domain = d,
-                    category = pack.category,
-                    isAllowlist = false,
-                    packId = pack.id,
-                    isEnabled = true
-                )
+        cacheSyncMutex.withLock {
+            if (enabled) {
+                val rules = pack.items.mapNotNull {
+                    val d = normalizeDomain(it)
+                    if (d.isBlank()) null else WebsiteRuleEntity(
+                        domain = d,
+                        category = pack.category,
+                        isAllowlist = false,
+                        packId = pack.id,
+                        isEnabled = true
+                    )
+                }
+                db.websiteRuleDao().upsertAll(rules)
+            } else {
+                db.websiteRuleDao().deleteByPack(packId)
             }
-            db.websiteRuleDao().upsertAll(rules)
-        } else {
-            db.websiteRuleDao().deleteByPack(packId)
+            warmCachesLocked()
         }
-        warmCaches()
     }
 
     suspend fun addKeyword(rawKeyword: String, packId: String = "custom"): String {
         val clean = rawKeyword.trim().lowercase(Locale.ROOT)
         require(clean.length >= 2) { "Keyword too short: $rawKeyword" }
-        db.keywordRuleDao().upsert(KeywordRuleEntity(keyword = clean, packId = packId, isEnabled = true))
-        blockedKeywordsCache.add(clean)
+        cacheSyncMutex.withLock {
+            db.keywordRuleDao().upsert(KeywordRuleEntity(keyword = clean, packId = packId, isEnabled = true))
+            blockedKeywordsCache = blockedKeywordsCache + clean
+        }
         return clean
     }
 
     suspend fun removeKeyword(rawKeyword: String) {
         val clean = rawKeyword.trim().lowercase(Locale.ROOT)
-        db.keywordRuleDao().deleteByKeyword(clean)
-        blockedKeywordsCache.remove(clean)
+        cacheSyncMutex.withLock {
+            db.keywordRuleDao().deleteByKeyword(clean)
+            blockedKeywordsCache = blockedKeywordsCache - clean
+        }
     }
 
     suspend fun upsertScheduleRule(rule: ScheduleRuleEntity) {
-        db.scheduleDao().upsert(rule)
-        scheduleRulesCache[rule.id] = rule
+        cacheSyncMutex.withLock {
+            db.scheduleDao().upsert(rule)
+            scheduleRulesCache = scheduleRulesCache + (rule.id to rule)
+        }
     }
 
     suspend fun deleteScheduleRule(id: String) {
-        db.scheduleDao().deleteById(id)
-        scheduleRulesCache.remove(id)
+        cacheSyncMutex.withLock {
+            db.scheduleDao().deleteById(id)
+            scheduleRulesCache = scheduleRulesCache - id
+        }
     }
 
     fun resolveAppLabel(pkg: String): String = try {
@@ -411,12 +452,12 @@ class GuardianRepository private constructor(private val context: Context) {
             runCatching { existing.db.auditDao().clearAll() }
             runCatching { existing.dataStore.clearAllForTest() }
             existing.domainBlocklistEngine.clear()
-            existing.appRulesCache.clear()
-            existing.allowlistCache.clear()
-            existing.blockedWebDomainsCache.clear()
-            existing.allowlistWebDomainsCache.clear()
-            existing.blockedKeywordsCache.clear()
-            existing.scheduleRulesCache.clear()
+            existing.appRulesCache = emptyMap()
+            existing.allowlistCache = emptyMap()
+            existing.blockedWebDomainsCache = emptySet()
+            existing.allowlistWebDomainsCache = emptySet()
+            existing.blockedKeywordsCache = emptySet()
+            existing.scheduleRulesCache = emptyMap()
             existing.cachesWarm = false
             com.arkitak.guardian.strike.StrikeModeEngine.todayMinutesOverrideForTest = null
             com.arkitak.guardian.strike.StrikeModeEngine.setTodayMinutesCache(0, 0L)

@@ -79,24 +79,15 @@ object GuardianStatsEngine {
         val weeklyTrend = ScreenTimeCalculator.getScreenTimeHistory(app, days = 7, nowMs = nowMs)
         val sec = PermissionHelper.getSecurityStatus(app)
 
-        val focusActive = snap.focusActive && (snap.focusEndAtMs <= 0L || snap.focusEndAtMs > nowMs)
-        val focusState = FocusSessionState(
-            isActive = focusActive,
-            profileName = snap.focusProfile,
-            startedAtMs = snap.focusStartedAtMs,
-            endAtMs = snap.focusEndAtMs,
-            breakMinutes = snap.focusBreakMinutes,
-            isStrict = snap.focusStrict,
-            allowedPackages = snap.focusAllowedPackages,
-            blockAllExceptAllowed = snap.focusBlockAllExceptAllowed
-        )
+        val focusState = com.arkitak.guardian.focus.FocusEngine.getStatus(app, nowMs)
+        val focusActive = focusState.isActive
 
         val limit = snap.strikeDailyLimitMinutes.coerceAtLeast(30)
         val usagePct = ((todayMinutes * 100.0) / limit).toInt().coerceAtLeast(0)
         val exceptionActive = snap.strikeExceptionUntilMs > nowMs
         val stage = when {
             !snap.strikeModeEnabled -> StrikeStage.NORMAL
-            usagePct >= 100 -> StrikeStage.STRIKE_ENFORCED_100
+            usagePct >= 100 || snap.strikeEnforcedDate == dateKey -> StrikeStage.STRIKE_ENFORCED_100
             usagePct >= 90 -> StrikeStage.WARNING_90
             usagePct >= 80 -> StrikeStage.WARNING_80
             else -> StrikeStage.NORMAL

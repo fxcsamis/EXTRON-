@@ -283,10 +283,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             if (!enable) {
                 runWithStrictGate {
                     repo.dataStore.update { it[GuardianKeys.DNS_VPN_ENABLED] = false }
-                    val stopIntent = Intent(appCtx, GuardianDnsVpnService::class.java).apply {
-                        action = GuardianDnsVpnService.ACTION_STOP
-                    }
-                    appCtx.startService(stopIntent)
+                    GuardianDnsVpnService.stop(appCtx)
                     _uiState.value = _uiState.value.copy(statusBanner = "Local DNS Shield paused.")
                 }
                 return@launch

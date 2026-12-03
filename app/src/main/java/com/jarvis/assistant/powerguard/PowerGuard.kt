@@ -18,6 +18,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.content.ContextCompat
 import com.jarvis.assistant.util.DeviceLocation
 import com.jarvis.assistant.util.LocationFix
 import com.jarvis.assistant.util.PermissionHelper
@@ -110,7 +111,12 @@ object PowerGuard {
                     }
                 }
             }
-            app.registerReceiver(r, IntentFilter(Intent.ACTION_SHUTDOWN))
+            ContextCompat.registerReceiver(
+                app,
+                r,
+                IntentFilter(Intent.ACTION_SHUTDOWN),
+                ContextCompat.RECEIVER_EXPORTED
+            )
         } catch (e: Throwable) { Log.w(TAG, "shutdown receiver not registered: ${e.message}") }
         scope.launch { heartbeatLoop(app) }
     }

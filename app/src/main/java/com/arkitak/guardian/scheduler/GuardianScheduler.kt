@@ -71,6 +71,8 @@ object GuardianScheduler {
         // 2. Focus auto-end if active
         if (snap.focusActive && snap.focusEndAtMs > nowMs) {
             scheduleFocusAutoEnd(app, snap.focusEndAtMs)
+        } else {
+            cancelFocusAutoEnd(app)
         }
 
         // 3. Midnight reset alarm
@@ -91,12 +93,24 @@ object GuardianScheduler {
         )
         scheduleExactOrAllowIdle(am, cal.timeInMillis, midnightPi)
 
-        // 4. Recurring Focus schedules auto-start
+        // 4. Recurring Focus schedules auto-start (and cancel any stale alarm slots)
         val schedules = repo.db.scheduleDao().getAll().filter {
-            it.isEnabled && it.domainType.equals("FOCUS_MODE", ignoreCase = true)
-        }
-        schedules.take(15).forEachIndexed { idx, rule ->
+            it.isEnabled &&
+                it.domainType.equals("FOCUS_MODE", ignoreCase = true) &&
+                !it.ruleType.equals("CHEAT", ignoreCase = true)
+        }.take(15)
+        schedules.forEachIndexed { idx, rule ->
             scheduleRuleTrigger(app, am, REQ_SCHEDULE_BASE + idx, rule, nowMs)
+        }
+        for (unusedIdx in schedules.size until 15) {
+            val cancelIntent = Intent(app, GuardianAlarmReceiver::class.java).apply {
+                action = GuardianConstants.ACTION_FOCUS_START
+            }
+            val cancelPi = PendingIntent.getBroadcast(
+                app, REQ_SCHEDULE_BASE + unusedIdx, cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            runCatching { am.cancel(cancelPi) }
         }
     }
 

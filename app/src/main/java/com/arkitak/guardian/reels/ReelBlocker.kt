@@ -77,67 +77,76 @@ object ReelBlocker : BaseBlocker(defaultCooldownMs = 850L) {
         val snap = repo.dataStore.getHotSnapshot()
         if (!snap.monitoringEnabled || !snap.reelsBlockerEnabled) return ReelDetection(false)
 
-        if (snap.reelsDailyLimit > 0) {
-            val todayIntercepted = repo.dataStore.getTodayCounter("reels_intercepted", nowMs)
-            // If daily allowance exists and hasn't been reached, allow until limit? If dailyLimit > 0, count below limit only warns/allows.
-            if (todayIntercepted < 0) return ReelDetection(false)
+        val schedules = repo.getCachedSchedules()
+        val hasCheatWindow = schedules.any { sch ->
+            sch.isEnabled &&
+                sch.domainType.equals("REELS", ignoreCase = true) &&
+                sch.ruleType.equals("CHEAT", ignoreCase = true) &&
+                com.arkitak.guardian.core.ScheduleUtils.isRuleActiveNow(sch, nowMs)
         }
+        if (hasCheatWindow) return ReelDetection(false)
 
         // 1. TikTok
-        if (packageName in TIKTOK_PACKAGES && snap.reelsTiktokEnabled) {
-            return ReelDetection(true, "TikTok", "short_video_feed")
+        val rawDetection: ReelDetection = if (packageName in TIKTOK_PACKAGES && snap.reelsTiktokEnabled) {
+            ReelDetection(true, "TikTok", "short_video_feed")
+        } else {
+            val root = rootNode ?: return ReelDetection(false)
+            when {
+                // 2. Instagram Reels (preserving Direct Messages inbox if configured)
+                packageName == "com.instagram.android" && snap.reelsInstagramEnabled -> {
+                    if (snap.reelsAllowIgInbox && hasAnyViewId(root, IG_INBOX_PROTECT_IDS)) {
+                        ReelDetection(false)
+                    } else if (hasAnyViewId(root, IG_REEL_VIEW_IDS)) {
+                        ReelDetection(true, "Instagram", "instagram_reels")
+                    } else {
+                        ReelDetection(false)
+                    }
+                }
+                // 3. YouTube Shorts
+                (packageName == "com.google.android.youtube" || packageName == "app.revanced.android.youtube") &&
+                    snap.reelsYoutubeEnabled &&
+                    (hasAnyViewId(root, YT_SHORTS_VIEW_IDS) || className.contains("Shorts", ignoreCase = true)) -> {
+                    ReelDetection(true, "YouTube", "youtube_shorts")
+                }
+                // 4. Facebook Reels
+                (packageName == "com.facebook.katana" || packageName == "com.facebook.lite") &&
+                    snap.reelsFacebookEnabled &&
+                    (hasAnyViewId(root, FB_REELS_VIEW_IDS) || className.contains("Reels", ignoreCase = true)) -> {
+                    ReelDetection(true, "Facebook", "facebook_reels")
+                }
+                // 5. Snapchat Spotlight
+                packageName == "com.snapchat.android" && snap.reelsSnapchatEnabled &&
+                    hasAnyViewId(root, SNAP_SPOTLIGHT_VIEW_IDS) -> {
+                    ReelDetection(true, "Snapchat", "snapchat_spotlight")
+                }
+                // 6. Browser short-video URLs across 15+ browsers
+                snap.reelsBrowserShortsEnabled && WebsiteBlockerDetector.isSupportedBrowser(packageName) -> {
+                    val url = WebsiteBlockerDetector.extractUrlFromBrowser(root, packageName)
+                    if (!url.isNullOrBlank() && isShortVideoUrl(url)) {
+                        ReelDetection(true, "Browser", "browser_shorts_url")
+                    } else {
+                        ReelDetection(false)
+                    }
+                }
+                else -> ReelDetection(false)
+            }
         }
 
-        val root = rootNode ?: return ReelDetection(false)
+        if (!rawDetection.detected) return rawDetection
 
-        // 2. Instagram Reels (preserving Direct Messages inbox if configured)
-        if (packageName == "com.instagram.android" && snap.reelsInstagramEnabled) {
-            if (snap.reelsAllowIgInbox && hasAnyViewId(root, IG_INBOX_PROTECT_IDS)) {
+        if (snap.reelsDailyLimit > 0) {
+            val usedAllowance = repo.dataStore.getTodayCounter("reels_allowance_used", nowMs)
+            if (usedAllowance < snap.reelsDailyLimit) {
+                val allowanceKey = "allowance_${rawDetection.platform}_$packageName"
+                if (!isInCooldown(allowanceKey, cooldownMs = 15_000L)) {
+                    markCooldown(allowanceKey)
+                    repo.dataStore.incrementTodayCounter("reels_allowance_used", 1, nowMs)
+                }
                 return ReelDetection(false)
             }
-            if (hasAnyViewId(root, IG_REEL_VIEW_IDS)) {
-                return ReelDetection(true, "Instagram", "instagram_reels")
-            }
         }
 
-        // 3. YouTube Shorts
-        if ((packageName == "com.google.android.youtube" || packageName == "app.revanced.android.youtube") &&
-            snap.reelsYoutubeEnabled
-        ) {
-            if (hasAnyViewId(root, YT_SHORTS_VIEW_IDS) ||
-                className.contains("Shorts", ignoreCase = true)
-            ) {
-                return ReelDetection(true, "YouTube", "youtube_shorts")
-            }
-        }
-
-        // 4. Facebook Reels
-        if ((packageName == "com.facebook.katana" || packageName == "com.facebook.lite") &&
-            snap.reelsFacebookEnabled
-        ) {
-            if (hasAnyViewId(root, FB_REELS_VIEW_IDS) ||
-                className.contains("Reels", ignoreCase = true)
-            ) {
-                return ReelDetection(true, "Facebook", "facebook_reels")
-            }
-        }
-
-        // 5. Snapchat Spotlight
-        if (packageName == "com.snapchat.android" && snap.reelsSnapchatEnabled) {
-            if (hasAnyViewId(root, SNAP_SPOTLIGHT_VIEW_IDS)) {
-                return ReelDetection(true, "Snapchat", "snapchat_spotlight")
-            }
-        }
-
-        // 6. Browser short-video URLs across 15+ browsers
-        if (snap.reelsBrowserShortsEnabled && WebsiteBlockerDetector.isSupportedBrowser(packageName)) {
-            val url = WebsiteBlockerDetector.extractUrlFromBrowser(root, packageName)
-            if (!url.isNullOrBlank() && isShortVideoUrl(url)) {
-                return ReelDetection(true, "Browser", "browser_shorts_url")
-            }
-        }
-
-        return ReelDetection(false)
+        return rawDetection
     }
 
     private fun hasAnyViewId(root: AccessibilityNodeInfo, ids: List<String>): Boolean {

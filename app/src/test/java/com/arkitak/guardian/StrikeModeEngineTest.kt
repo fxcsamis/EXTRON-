@@ -2,6 +2,7 @@ package com.arkitak.guardian
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.arkitak.guardian.analytics.GuardianStatsEngine
 import com.arkitak.guardian.core.GuardianConstants
 import com.arkitak.guardian.data.GuardianAppCategory
 import com.arkitak.guardian.data.GuardianRepository
@@ -110,5 +111,26 @@ class StrikeModeEngineTest {
         assertFalse(GuardianAppCategory.ESSENTIAL in status.restrictedCategories)
         assertTrue(GuardianAppCategory.GAMING in status.restrictedCategories)
         assertTrue(status.enforcedNow)
+    }
+
+    @Test
+    fun dashboardSummarySyncsForcedStrikeAndAllowsClearingCategories() = runBlocking {
+        val now = 1_760_000_000_000L
+        val status = StrikeModeEngine.activateStrikeMode(
+            context = context,
+            enabled = true,
+            restrictedCategories = emptySet(),
+            forceImmediateStrike = true,
+            reason = "Manual strike sync check",
+            nowMs = now
+        )
+        assertTrue(status.restrictedCategories.isEmpty())
+        assertEquals(StrikeStage.STRIKE_ENFORCED_100, status.stage)
+        assertTrue(status.enforcedNow)
+
+        val summary = GuardianStatsEngine.buildDashboardSummary(context, now)
+        assertEquals(StrikeStage.STRIKE_ENFORCED_100, summary.strikeStatus.stage)
+        assertTrue(summary.strikeStatus.enforcedNow)
+        assertTrue(summary.strikeStatus.restrictedCategories.isEmpty())
     }
 }

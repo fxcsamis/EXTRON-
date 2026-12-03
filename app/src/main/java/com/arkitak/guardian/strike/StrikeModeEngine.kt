@@ -170,7 +170,7 @@ object StrikeModeEngine {
             if (dailyLimitMinutes != null) {
                 prefs[GuardianKeys.STRIKE_DAILY_LIMIT_MIN] = dailyLimitMinutes.coerceIn(30, 720)
             }
-            if (restrictedCategories != null && restrictedCategories.isNotEmpty()) {
+            if (restrictedCategories != null) {
                 prefs[GuardianKeys.STRIKE_RESTRICTED_CATEGORIES] = restrictedCategories
                     .filter { it != GuardianAppCategory.ESSENTIAL }
                     .map { it.name }

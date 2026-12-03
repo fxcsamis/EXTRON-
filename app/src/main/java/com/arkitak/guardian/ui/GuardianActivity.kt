@@ -51,6 +51,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -86,6 +87,7 @@ class GuardianActivity : ComponentActivity() {
 
     private val viewModel: GuardianViewModel by viewModels()
     private val initialDestState = mutableStateOf<GuardianDestination>(GuardianDestination.GuardianHome)
+    private val navRequestNonce = mutableIntStateOf(0)
 
     private val vpnConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -104,7 +106,11 @@ class GuardianActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        initialDestState.value = GuardianDestination.fromKey(intent?.getStringExtra(GuardianConstants.EXTRA_DESTINATION))
+        val requestedDestKey = intent?.getStringExtra(GuardianConstants.EXTRA_DESTINATION)
+        initialDestState.value = GuardianDestination.fromKey(requestedDestKey)
+        if (!requestedDestKey.isNullOrBlank()) {
+            navRequestNonce.intValue += 1
+        }
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -112,6 +118,7 @@ class GuardianActivity : ComponentActivity() {
                 GuardianAppHost(
                     viewModel = viewModel,
                     initialDestination = initialDestState.value,
+                    destNonce = navRequestNonce.intValue,
                     onExitActivity = { finish() },
                     onLaunchVpnConsent = { launchVpnConsent() },
                     onRequestNotifPermission = {
@@ -128,6 +135,7 @@ class GuardianActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         initialDestState.value = GuardianDestination.fromKey(intent.getStringExtra(GuardianConstants.EXTRA_DESTINATION))
+        navRequestNonce.intValue += 1
     }
 
     override fun onResume() {
@@ -150,6 +158,7 @@ class GuardianActivity : ComponentActivity() {
 private fun GuardianAppHost(
     viewModel: GuardianViewModel,
     initialDestination: GuardianDestination,
+    destNonce: Int,
     onExitActivity: () -> Unit,
     onLaunchVpnConsent: () -> Unit,
     onRequestNotifPermission: () -> Unit
@@ -169,10 +178,25 @@ private fun GuardianAppHost(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(initialDestination) {
-        if (initialDestination != GuardianDestination.GuardianHome) {
-            navController.navigate(initialDestination) {
-                launchSingleTop = true
+    // AmniShield top-level tab layout adapted for Arkitak Guardian (Shields, Stats, Focus, Strike, Security)
+    val topDestinations = remember {
+        listOf(
+            Triple(GuardianDestination.GuardianHome, "Shields", Icons.Filled.Shield),
+            Triple(GuardianDestination.ScreenTimeDashboard, "Stats", Icons.Filled.BarChart),
+            Triple(GuardianDestination.FocusModeScreen, "Focus", Icons.Filled.CenterFocusStrong),
+            Triple(GuardianDestination.StrikeModeScreen, "Strike", Icons.Filled.Bolt),
+            Triple(GuardianDestination.GuardianSecurityScreen, "Security", Icons.Filled.Lock)
+        )
+    }
+
+    LaunchedEffect(initialDestination, destNonce) {
+        if (destNonce > 0 || initialDestination != GuardianDestination.GuardianHome) {
+            if (topDestinations.any { it.first == initialDestination }) {
+                navigateTop(navController, initialDestination)
+            } else {
+                navController.navigate(initialDestination) {
+                    launchSingleTop = true
+                }
             }
         }
     }
@@ -208,17 +232,6 @@ private fun GuardianAppHost(
             currentRoute.contains("GuardianSettingsScreen") -> GuardianDestination.titleOf(GuardianDestination.GuardianSettingsScreen)
             else -> GuardianDestination.titleOf(GuardianDestination.GuardianHome)
         }
-    }
-
-    // AmniShield top-level tab layout adapted for Arkitak Guardian (Shields, Stats, Focus, Strike, Security)
-    val topDestinations = remember {
-        listOf(
-            Triple(GuardianDestination.GuardianHome, "Shields", Icons.Filled.Shield),
-            Triple(GuardianDestination.ScreenTimeDashboard, "Stats", Icons.Filled.BarChart),
-            Triple(GuardianDestination.FocusModeScreen, "Focus", Icons.Filled.CenterFocusStrong),
-            Triple(GuardianDestination.StrikeModeScreen, "Strike", Icons.Filled.Bolt),
-            Triple(GuardianDestination.GuardianSecurityScreen, "Security", Icons.Filled.Lock)
-        )
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {

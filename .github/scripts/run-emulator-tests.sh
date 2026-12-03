@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u
 
-gradle :app:installDebug --stacktrace
+gradle :app:installDebug --stacktrace --no-daemon
 INSTALL_EXIT=$?
 if [ "$INSTALL_EXIT" -ne 0 ]; then
   echo "installDebug failed with exit code $INSTALL_EXIT"
@@ -20,7 +20,7 @@ adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS 2>/dev/null
 adb logcat -c
 
 set +e
-gradle :app:connectedDebugAndroidTest --stacktrace
+gradle :app:connectedDebugAndroidTest --stacktrace --no-daemon
 TEST_EXIT=$?
 
 adb pull /sdcard/Android/data/com.arkitak.assistant/files/panic_overlay_armed.png panic_overlay_armed.png 2>/dev/null || \

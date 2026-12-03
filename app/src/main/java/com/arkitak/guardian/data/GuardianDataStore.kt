@@ -212,22 +212,28 @@ class GuardianDataStore(private val context: Context) {
         )
     }
 
+    private val counterLock = Any()
+
     fun getTodayCounter(key: String, nowMs: Long = System.currentTimeMillis()): Int {
-        val dateKey = TimeTools.getCurrentDate(nowMs)
-        val storedDate = hotSp.getString("counter_date_$key", "")
-        if (storedDate != dateKey) return 0
-        return hotSp.getInt("counter_val_$key", 0)
+        synchronized(counterLock) {
+            val dateKey = TimeTools.getCurrentDate(nowMs)
+            val storedDate = hotSp.getString("counter_date_$key", "")
+            if (storedDate != dateKey) return 0
+            return hotSp.getInt("counter_val_$key", 0)
+        }
     }
 
     fun incrementTodayCounter(key: String, delta: Int = 1, nowMs: Long = System.currentTimeMillis()): Int {
-        val dateKey = TimeTools.getCurrentDate(nowMs)
-        val storedDate = hotSp.getString("counter_date_$key", "")
-        val next = (if (storedDate == dateKey) hotSp.getInt("counter_val_$key", 0) else 0) + delta
-        hotSp.edit()
-            .putString("counter_date_$key", dateKey)
-            .putInt("counter_val_$key", next)
-            .apply()
-        return next
+        synchronized(counterLock) {
+            val dateKey = TimeTools.getCurrentDate(nowMs)
+            val storedDate = hotSp.getString("counter_date_$key", "")
+            val next = (if (storedDate == dateKey) hotSp.getInt("counter_val_$key", 0) else 0) + delta
+            hotSp.edit()
+                .putString("counter_date_$key", dateKey)
+                .putInt("counter_val_$key", next)
+                .apply()
+            return next
+        }
     }
 
     fun getPackageLaunchesToday(pkg: String, nowMs: Long = System.currentTimeMillis()): Int =

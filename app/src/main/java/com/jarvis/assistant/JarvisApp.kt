@@ -86,7 +86,14 @@ class JarvisApp : Application() {
                 }
             }
             unlockReceiver = r
-            try { registerReceiver(r, android.content.IntentFilter(android.content.Intent.ACTION_USER_UNLOCKED)) } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("JarvisApp", e) }
+            try {
+                androidx.core.content.ContextCompat.registerReceiver(
+                    this,
+                    r,
+                    android.content.IntentFilter(android.content.Intent.ACTION_USER_UNLOCKED),
+                    androidx.core.content.ContextCompat.RECEIVER_EXPORTED
+                )
+            } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("JarvisApp", e) }
         }
     }
 
@@ -170,7 +177,12 @@ class JarvisApp : Application() {
                 addAction(android.content.Intent.ACTION_POWER_CONNECTED)
                 addAction(android.content.Intent.ACTION_POWER_DISCONNECTED)
             }
-            registerReceiver(com.jarvis.assistant.lifemonitor.LifeEventReceiver(), lifeFilter)
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                com.jarvis.assistant.lifemonitor.LifeEventReceiver(),
+                lifeFilter,
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED
+            )
             appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 try { com.jarvis.assistant.lifemonitor.SmartRoutineScheduler.rescheduleAllAlarms(this@JarvisApp) } catch (_: Throwable) {}
                 try { com.jarvis.assistant.automation.scheduler.ScheduledTaskManager.rescheduleActiveOnBoot(this@JarvisApp) } catch (_: Throwable) {}

@@ -35,7 +35,7 @@ object AntiUninstallDetector {
 
     private val SELF_APP_MARKERS = listOf(
         "arkitak",
-        "arkitak",
+        "arkitak guardian",
         "com.arkitak.assistant"
     )
 
