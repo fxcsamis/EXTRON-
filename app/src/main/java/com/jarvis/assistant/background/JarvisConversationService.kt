@@ -104,7 +104,8 @@ class JarvisConversationService : Service() {
         const val ACTION_REMOTE_TASK = "com.jarvis.assistant.REMOTE_TASK"
         const val EXTRA_REMOTE_TEXT = "remote_text"
 
-        private const val CHANNEL_ID = "jarvis_conversation"
+        private const val LEGACY_CHANNEL_ID = "jarvis_conversation"
+        private const val CHANNEL_ID = "arkitak_live_status"
         private const val NOTIFICATION_ID = 41
         private const val INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000L // 30 minutes before standby
         private const val STANDBY_COOLDOWN_MS = 2500L
@@ -1242,8 +1243,13 @@ class JarvisConversationService : Service() {
             micForegroundOk = false
             return
         }
+        val micBit = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            0
+        }
         var combinedTypes = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+            micBit or
             android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
             locationServiceTypeBit()
         } else {
@@ -1255,7 +1261,6 @@ class JarvisConversationService : Service() {
         }
 
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            val micBit = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             val playBit = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             val locBit = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             // Try the richest type set first, then drop the parts Android 14+ refuses from the background
@@ -1286,7 +1291,7 @@ class JarvisConversationService : Service() {
                 // Before Android 14 an untyped start is still legal.
                 try { startForeground(NOTIFICATION_ID, notification); started = true; micForegroundTypes = 0 } catch (e: Exception) { lastError = e }
             }
-            micForegroundOk = started && (micForegroundTypes and micBit) != 0
+            micForegroundOk = started && (micBit == 0 || (micForegroundTypes and micBit) != 0)
             if (micForegroundOk) {
                 MicRecovery.clear(this)
                 micRetryCount = 0
@@ -1330,7 +1335,12 @@ class JarvisConversationService : Service() {
     fun elevateToMediaProjection(): Boolean {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
             val notification = buildNotification()
-            val types = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+            val micBit = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                0
+            }
+            val types = micBit or
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
                         locationServiceTypeBit()
@@ -1349,7 +1359,12 @@ class JarvisConversationService : Service() {
     fun demoteFromMediaProjection() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
             val notification = buildNotification()
-            val types = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+            val micBit = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                0
+            }
+            val types = micBit or
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
                         locationServiceTypeBit()
             try {
@@ -6282,9 +6297,15 @@ class JarvisConversationService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun createChannel() {
-        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "ARKITAK", NotificationManager.IMPORTANCE_LOW)
+    internal fun createChannel() {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "ARKITAK", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(true)
+            }
         )
     }
 
@@ -6293,7 +6314,7 @@ class JarvisConversationService : Service() {
             .notify(NOTIFICATION_ID, buildNotification())
     }
 
-    private fun buildNotification(): android.app.Notification {
+    internal fun buildNotification(): android.app.Notification {
         val (title, text) = when {
             _isSilentTask.value -> "ARKITAK (Telegram)" to "Running background task"
             _isStandby.value -> "ARKITAK is in the background" to "Say \"Hey ARKITAK\" to wake me up"
@@ -6316,11 +6337,14 @@ class JarvisConversationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(contentIntent)
             .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(0, "Stop", PendingIntent.getService(
                 this, 0, Intent(this, JarvisConversationService::class.java).setAction(ACTION_STOP_ALL),

@@ -1,5 +1,6 @@
 package com.jarvis.assistant.panic
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
@@ -107,6 +108,7 @@ class PanicLockActivity : ComponentActivity() {
         }
     }
 
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (PanicController.isArmed(this) &&
             !PanicController.isEmergencyWindowActive() &&

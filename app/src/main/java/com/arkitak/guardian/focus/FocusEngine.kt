@@ -283,7 +283,7 @@ object FocusEngine {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val n = NotificationCompat.Builder(app, GuardianConstants.NOTIFICATION_CHANNEL_FOCUS)
-                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setContentTitle("Focus Mode Active: $profile")
                 .setContentText("${durationMin}m session" + if (isStrict) " • Strict Lock ON" else "")
                 .setOngoing(true)

@@ -112,7 +112,7 @@ class PanicService : Service() {
         )
 
         val n: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+            .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
             .setContentTitle("ARKITAK Panic Mode Active")
             .setContentText("Owner PIN, strict voice, or Telegram disarm required. Emergency calling enabled.")
             .setOngoing(true)
@@ -319,7 +319,7 @@ class PanicService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val lockNotif = NotificationCompat.Builder(this, LOCK_WAKE_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setContentTitle("Locked by ARKITAK")
                 .setContentText("Owner PIN or strict voice required to disarm.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.JarvisAssistant.Light" parent="Base.Theme.JarvisAssistant.Light">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="Theme.JarvisAssistant.Dark" parent="Base.Theme.JarvisAssistant.Dark">
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <style name="Theme.JarvisAssistant.Red" parent="Base.Theme.JarvisAssistant.Red">
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <style name="Theme.JarvisAssistant.Sunset" parent="Base.Theme.JarvisAssistant.Sunset">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="Theme.JarvisAssistant.CustomLight" parent="Base.Theme.JarvisAssistant.CustomLight">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="Theme.JarvisAssistant.CustomDark" parent="Base.Theme.JarvisAssistant.CustomDark">
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <style name="Theme.JarvisAssistant.Panic" parent="Base.Theme.JarvisAssistant.Panic">
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

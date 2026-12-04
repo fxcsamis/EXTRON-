@@ -78,9 +78,9 @@ class ChatLlmSettingsActivity : ComponentActivity() {
         // ---- advanced (optional)
         val advBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        val rAuto = RadioButton(this).apply { text = "Auto (recommended)"; setTextColor(0xFFE9DBFF.toInt()); id = 1000 }
-        val rGemini = RadioButton(this).apply { text = "Gemini"; setTextColor(0xFFE9DBFF.toInt()); id = 1001 }
-        val rOpenAi = RadioButton(this).apply { text = "OpenAI-compatible (needs base URL)"; setTextColor(0xFFE9DBFF.toInt()); id = 1002 }
+        val rAuto = RadioButton(this).apply { text = "Auto (recommended)"; setTextColor(0xFFE9DBFF.toInt()); id = View.generateViewId() }
+        val rGemini = RadioButton(this).apply { text = "Gemini"; setTextColor(0xFFE9DBFF.toInt()); id = View.generateViewId() }
+        val rOpenAi = RadioButton(this).apply { text = "OpenAI-compatible (needs base URL)"; setTextColor(0xFFE9DBFF.toInt()); id = View.generateViewId() }
         group.addView(rAuto); group.addView(rGemini); group.addView(rOpenAi)
         when (ChatLlm.savedMode(this)) {
             "gemini" -> rGemini.isChecked = true

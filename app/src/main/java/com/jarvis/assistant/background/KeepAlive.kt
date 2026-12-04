@@ -217,7 +217,7 @@ object KeepAlive {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val n = NotificationCompat.Builder(app, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setContentTitle("ARKITAK stopped listening")
                 .setContentText("Tap to start ARKITAK again.")
                 .setContentIntent(open)

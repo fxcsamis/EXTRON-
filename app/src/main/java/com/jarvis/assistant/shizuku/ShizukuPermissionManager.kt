@@ -1,5 +1,6 @@
 package com.jarvis.assistant.shizuku
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
@@ -47,6 +48,7 @@ sealed class VoicePermissionMatchResult {
     data class NotPending(val query: String, val exactMessage: String) : VoicePermissionMatchResult()
 }
 
+@SuppressLint("RestrictedApi")
 data class BinderBridge(
     val isAlive: () -> Boolean = { runCatching { Shizuku.pingBinder() }.getOrDefault(false) },
     val updateFlagsForUid: (Int, Int, Int) -> Unit = { uid, mask, value ->

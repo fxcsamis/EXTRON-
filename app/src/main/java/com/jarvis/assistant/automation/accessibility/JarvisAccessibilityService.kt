@@ -537,8 +537,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
                 } else {
-                    @Suppress("DEPRECATION")
-                    sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+                    performGlobalAction(GLOBAL_ACTION_HOME)
                 }
             } catch (_: Throwable) {}
             com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this@JarvisAccessibilityService)

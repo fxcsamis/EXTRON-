@@ -125,7 +125,11 @@ object PanicOverlayWindow {
                 com.jarvis.assistant.admin.DeviceOwnerManager.isStatusBarDisabled(ctx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 view.windowInsetsController?.apply {
-                    systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
+                    systemBarsBehavior = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        WindowInsetsController.BEHAVIOR_DEFAULT
+                    } else {
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    }
                     setSystemBarsAppearance(
                         0,
                         WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or

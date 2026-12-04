@@ -91,7 +91,7 @@ object OfflineMode {
             )
             val left = (until - System.currentTimeMillis()).coerceAtLeast(1_000L)
             val n = NotificationCompat.Builder(app, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setContentTitle("ARKITAK offline mode")
                 .setContentText("ভয়েস বন্ধ। চ্যাট করতে ট্যাপ করুন।")
                 .setContentIntent(open)

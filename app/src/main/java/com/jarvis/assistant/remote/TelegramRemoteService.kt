@@ -64,23 +64,33 @@ class TelegramRemoteService : Service() {
         super.onDestroy()
     }
 
-    private fun buildNotification(): Notification {
+    internal fun buildNotification(): Notification {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "ARKITAK Telegram remote", NotificationManager.IMPORTANCE_MIN))
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL) }
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "ARKITAK Telegram remote", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
+        )
 
         return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
             .setContentTitle("ARKITAK Telegram remote")
             .setContentText("Listening for your Telegram messages")
             .setOngoing(true)
+            .setSilent(true)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
     }
 
     companion object {
         private const val TAG = "TelegramRemoteService"
-        private const val CHANNEL = "arkitak_telegram_remote"
+        private const val LEGACY_CHANNEL = "arkitak_telegram_remote"
+        private const val CHANNEL = "arkitak_telegram_status"
         private const val NOTIF_ID = 7351
         private const val REQ_TELEGRAM_WATCHDOG = 7352
         const val WATCHDOG_INTERVAL_MS = 60_000L

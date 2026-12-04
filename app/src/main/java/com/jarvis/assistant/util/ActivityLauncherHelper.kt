@@ -97,7 +97,7 @@ object ActivityLauncherHelper {
                 )
 
                 val notif = NotificationCompat.Builder(context, LAUNCHER_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                    .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                     .setContentTitle("Opening App")
                     .setContentText("ARKITAK executing action...")
                     .setPriority(NotificationCompat.PRIORITY_MAX)

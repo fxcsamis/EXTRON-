@@ -5,11 +5,13 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
 import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.sin
 
 /**
  * Procedural, ultra-low latency sound effect generator for ARKITAK.
- * Synthesizes high-tech sci-fi earcons (wake & standby) directly into 16-bit PCM,
+ * Synthesizes smooth, clean, phone-charging-style crystalline chimes directly into 16-bit PCM,
  * completely eliminating external audio file dependencies and load latency.
  */
 object JarvisSoundEffects {
@@ -20,7 +22,7 @@ object JarvisSoundEffects {
     private val standbySoundPcm: ByteArray by lazy { generateStandbySound() }
 
     /**
-     * Futuristic ascending dual-tone chime when ARKITAK wakes up or comes out of background.
+     * Smooth, crystalline phone-charging-style ascending chime played when ARKITAK's microphone turns on.
      */
     fun playWakeSound() {
         if (com.jarvis.assistant.background.SilentTaskPolicy.isAudioSuppressed()) return
@@ -28,18 +30,28 @@ object JarvisSoundEffects {
     }
 
     /**
-     * Sleek descending harmonic earcon when ARKITAK enters standby / goes to background.
+     * Gentle descending glass-chime earcon when ARKITAK enters standby / goes to background.
      */
     fun playStandbySound() {
         if (com.jarvis.assistant.background.SilentTaskPolicy.isAudioSuppressed()) return
         playPcm(standbySoundPcm)
     }
 
+    internal fun wakeSoundSamplesSnapshot(): ShortArray {
+        val pcm = wakeSoundPcm
+        return ShortArray(pcm.size / 2) { i ->
+            val lo = pcm[i * 2].toInt() and 0xFF
+            val hi = pcm[i * 2 + 1].toInt() shl 8
+            (lo or hi).toShort()
+        }
+    }
+
     private fun playPcm(pcmData: ByteArray) {
         Thread {
+            var track: AudioTrack? = null
             try {
                 val attributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
 
@@ -49,7 +61,7 @@ object JarvisSoundEffects {
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .build()
 
-                val track = AudioTrack.Builder()
+                track = AudioTrack.Builder()
                     .setAudioAttributes(attributes)
                     .setAudioFormat(format)
                     .setBufferSizeInBytes(pcmData.size)
@@ -59,60 +71,68 @@ object JarvisSoundEffects {
                 track.write(pcmData, 0, pcmData.size)
                 track.play()
 
-                // Calculate duration to allow AudioTrack to complete playback before cleanup
                 val durationMs = (pcmData.size / 2 * 1000L) / SAMPLE_RATE
-                Thread.sleep(durationMs + 60)
-                try {
-                    track.stop()
-                    track.release()
-                } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("JarvisSoundEffects", e) }
+                Thread.sleep(durationMs + 70L)
             } catch (e: Exception) {
                 Log.e(TAG, "Error playing sound effect: ${e.message}")
+            } finally {
+                try {
+                    track?.stop()
+                    track?.release()
+                } catch (e: Exception) {
+                    com.jarvis.assistant.util.Swallow.log("JarvisSoundEffects", e)
+                }
             }
         }.start()
     }
 
     /**
-     * Synthesizes a crisp, two-tone ascending futuristic chime:
-     * - Note 1: 587.33 Hz (D5) with 1174.66 Hz overtone for ~90ms
-     * - Silence: 20ms
-     * - Note 2: 880.0 Hz (A5) with 1760.0 Hz & 2640.0 Hz overtones for ~160ms with smooth decay
+     * Synthesizes a clean, silky 520ms smartphone-charging-style two-note legato chime:
+     * - Note 1: Warm soft bell F5 (698.46 Hz) + pure octave shimmer (0ms..260ms, overlaps cleanly into Note 2)
+     * - Note 2: Bright crystalline C6 (1046.50 Hz) + gentle fifth G5 (783.99 Hz) & C7 air shimmer (92ms..520ms)
+     * Uses raised-cosine (Hann) clickless attacks, smooth exponential ring-out, and end fade-out.
      */
     private fun generateWakeSound(): ByteArray {
-        val totalDurationMs = 270
+        val totalDurationMs = 520
         val totalSamples = (SAMPLE_RATE * totalDurationMs) / 1000
         val buffer = ByteArray(totalSamples * 2)
 
-        val note1Samples = (SAMPLE_RATE * 90) / 1000
-        val silenceSamples = (SAMPLE_RATE * 20) / 1000
-        val note2Start = note1Samples + silenceSamples
+        val note2StartSec = 0.092
+        val endFadeSamples = (SAMPLE_RATE * 45) / 1000
 
         var idx = 0
         for (i in 0 until totalSamples) {
-            val sampleVal: Short = when {
-                i < note1Samples -> {
-                    // Note 1: 587.33 Hz (D5)
-                    val t = i.toDouble() / SAMPLE_RATE
-                    val attack = (i.toDouble() / ((SAMPLE_RATE * 8) / 1000)).coerceAtMost(1.0)
-                    val decay = ((note1Samples - i).toDouble() / ((SAMPLE_RATE * 30) / 1000)).coerceIn(0.0, 1.0)
-                    val env = attack * decay
-                    val wave = sin(2 * PI * 587.33 * t) + 0.3 * sin(2 * PI * 1174.66 * t)
-                    (wave * env * 22000.0).toInt().coerceIn(-32767, 32767).toShort()
-                }
-                i < note2Start -> 0.toShort()
-                else -> {
-                    // Note 2: 880.0 Hz (A5)
-                    val sampleInNote = i - note2Start
-                    val note2Total = totalSamples - note2Start
-                    val t = sampleInNote.toDouble() / SAMPLE_RATE
-                    val attack = (sampleInNote.toDouble() / ((SAMPLE_RATE * 6) / 1000)).coerceAtMost(1.0)
-                    val decay = ((note2Total - sampleInNote).toDouble() / (note2Total * 0.75)).coerceIn(0.0, 1.0)
-                    val env = attack * decay * decay // parabolic decay for pleasant ring-out
-                    val wave = sin(2 * PI * 880.0 * t) + 0.35 * sin(2 * PI * 1760.0 * t) + 0.15 * sin(2 * PI * 2640.0 * t)
-                    (wave * env * 25000.0).toInt().coerceIn(-32767, 32767).toShort()
-                }
+            val t = i.toDouble() / SAMPLE_RATE
+
+            // Note 1: F5 (698.46 Hz) soft rounded chime with natural decay
+            val n1Attack = raisedCosineAttack(t, 0.012)
+            val n1Env = n1Attack * exp(-t * 10.5)
+            val n1Wave = sin(2.0 * PI * 698.46 * t) +
+                0.22 * sin(2.0 * PI * 1396.91 * t) * exp(-t * 14.0)
+
+            // Note 2: C6 (1046.50 Hz) + subtle warm G5 fifth + airy C7 harmonic starting smoothly at 92ms
+            val n2Sample = if (t >= note2StartSec) {
+                val dt = t - note2StartSec
+                val n2Attack = raisedCosineAttack(dt, 0.014)
+                val n2Env = n2Attack * exp(-dt * 6.8)
+                val n2Wave = sin(2.0 * PI * 1046.50 * dt) +
+                    0.26 * sin(2.0 * PI * 783.99 * dt) * exp(-dt * 5.0) +
+                    0.18 * sin(2.0 * PI * 2093.00 * dt) * exp(-dt * 12.0)
+                0.78 * n2Env * n2Wave
+            } else {
+                0.0
             }
 
+            // Soft global tail fade so final samples settle smoothly at 0 (zero pop/click)
+            val tailFactor = if (i >= totalSamples - endFadeSamples) {
+                val rem = (totalSamples - 1 - i).toDouble() / endFadeSamples.toDouble()
+                0.5 * (1.0 - cos(PI * rem.coerceIn(0.0, 1.0)))
+            } else {
+                1.0
+            }
+
+            val mixed = (0.52 * n1Env * n1Wave + n2Sample) * tailFactor
+            val sampleVal = (mixed * 21000.0).toInt().coerceIn(-32767, 32767).toShort()
             buffer[idx++] = (sampleVal.toInt() and 0xFF).toByte()
             buffer[idx++] = ((sampleVal.toInt() shr 8) and 0xFF).toByte()
         }
@@ -121,50 +141,53 @@ object JarvisSoundEffects {
     }
 
     /**
-     * Synthesizes a smooth, two-tone descending futuristic standby earcon:
-     * - Note 1: 880.0 Hz (A5) with 1760.0 Hz overtone for ~80ms
-     * - Silence: 20ms
-     * - Note 2: 587.33 Hz (D5) with gentle fading decay for ~150ms
+     * Smooth descending 380ms glass chime when entering standby / background.
      */
     private fun generateStandbySound(): ByteArray {
-        val totalDurationMs = 250
+        val totalDurationMs = 380
         val totalSamples = (SAMPLE_RATE * totalDurationMs) / 1000
         val buffer = ByteArray(totalSamples * 2)
 
-        val note1Samples = (SAMPLE_RATE * 80) / 1000
-        val silenceSamples = (SAMPLE_RATE * 20) / 1000
-        val note2Start = note1Samples + silenceSamples
+        val note2StartSec = 0.085
+        val endFadeSamples = (SAMPLE_RATE * 40) / 1000
 
         var idx = 0
         for (i in 0 until totalSamples) {
-            val sampleVal: Short = when {
-                i < note1Samples -> {
-                    // Note 1: 880.0 Hz (A5)
-                    val t = i.toDouble() / SAMPLE_RATE
-                    val attack = (i.toDouble() / ((SAMPLE_RATE * 6) / 1000)).coerceAtMost(1.0)
-                    val decay = ((note1Samples - i).toDouble() / ((SAMPLE_RATE * 35) / 1000)).coerceIn(0.0, 1.0)
-                    val env = attack * decay
-                    val wave = sin(2 * PI * 880.0 * t) + 0.25 * sin(2 * PI * 1760.0 * t)
-                    (wave * env * 20000.0).toInt().coerceIn(-32767, 32767).toShort()
-                }
-                i < note2Start -> 0.toShort()
-                else -> {
-                    // Note 2: 587.33 Hz (D5)
-                    val sampleInNote = i - note2Start
-                    val note2Total = totalSamples - note2Start
-                    val t = sampleInNote.toDouble() / SAMPLE_RATE
-                    val attack = (sampleInNote.toDouble() / ((SAMPLE_RATE * 6) / 1000)).coerceAtMost(1.0)
-                    val decay = ((note2Total - sampleInNote).toDouble() / (note2Total * 0.7)).coerceIn(0.0, 1.0)
-                    val env = attack * decay * decay
-                    val wave = sin(2 * PI * 587.33 * t) + 0.2 * sin(2 * PI * 1174.66 * t)
-                    (wave * env * 21000.0).toInt().coerceIn(-32767, 32767).toShort()
-                }
+            val t = i.toDouble() / SAMPLE_RATE
+
+            val n1Attack = raisedCosineAttack(t, 0.010)
+            val n1Env = n1Attack * exp(-t * 11.5)
+            val n1Wave = sin(2.0 * PI * 880.0 * t) + 0.16 * sin(2.0 * PI * 1760.0 * t) * exp(-t * 16.0)
+
+            val n2Sample = if (t >= note2StartSec) {
+                val dt = t - note2StartSec
+                val n2Attack = raisedCosineAttack(dt, 0.012)
+                val n2Env = n2Attack * exp(-dt * 7.8)
+                val n2Wave = sin(2.0 * PI * 587.33 * dt) + 0.15 * sin(2.0 * PI * 1174.66 * dt) * exp(-dt * 12.0)
+                0.68 * n2Env * n2Wave
+            } else {
+                0.0
             }
 
+            val tailFactor = if (i >= totalSamples - endFadeSamples) {
+                val rem = (totalSamples - 1 - i).toDouble() / endFadeSamples.toDouble()
+                0.5 * (1.0 - cos(PI * rem.coerceIn(0.0, 1.0)))
+            } else {
+                1.0
+            }
+
+            val mixed = (0.48 * n1Env * n1Wave + n2Sample) * tailFactor
+            val sampleVal = (mixed * 19500.0).toInt().coerceIn(-32767, 32767).toShort()
             buffer[idx++] = (sampleVal.toInt() and 0xFF).toByte()
             buffer[idx++] = ((sampleVal.toInt() shr 8) and 0xFF).toByte()
         }
 
         return buffer
+    }
+
+    private fun raisedCosineAttack(elapsedSec: Double, attackSec: Double): Double {
+        if (elapsedSec <= 0.0) return 0.0
+        if (elapsedSec >= attackSec) return 1.0
+        return 0.5 * (1.0 - cos(PI * elapsedSec / attackSec))
     }
 }

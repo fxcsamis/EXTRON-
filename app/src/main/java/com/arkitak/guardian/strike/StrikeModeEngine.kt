@@ -512,7 +512,7 @@ object StrikeModeEngine {
                 )
             }
             val n = NotificationCompat.Builder(app, GuardianConstants.NOTIFICATION_CHANNEL_GUARDIAN)
-                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))

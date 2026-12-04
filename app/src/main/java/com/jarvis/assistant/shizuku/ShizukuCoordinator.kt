@@ -1,5 +1,6 @@
 package com.jarvis.assistant.shizuku
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.database.ContentObserver
 import android.os.Build
@@ -125,9 +126,11 @@ object ShizukuCoordinator {
     }
 
     fun stopDiscoveryAndMonitor(context: Context) {
-        runCatching { pairingMdns?.stop() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { pairingMdns?.stop() }
+            runCatching { connectMdns?.stop() }
+        }
         pairingMdns = null
-        runCatching { connectMdns?.stop() }
         connectMdns = null
         WirelessDebuggingMonitor.unregisterObserver(context.applicationContext, wirelessObserver)
         wirelessObserver = null
@@ -431,6 +434,7 @@ object ShizukuCoordinator {
         }
     }
 
+    @SuppressLint("RestrictedApi")
     fun disconnect(context: Context) {
         ShizukuGrant.resetAutoCooldown()
         val app = context.applicationContext

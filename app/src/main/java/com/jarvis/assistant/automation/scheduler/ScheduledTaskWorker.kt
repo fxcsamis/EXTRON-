@@ -198,7 +198,7 @@ class ScheduledTaskWorker(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val notif = NotificationCompat.Builder(ctx, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setContentTitle(task.title.ifBlank { "Scheduled Task" })
                 .setContentText(task.promptOrCommand.take(140))
                 .setStyle(NotificationCompat.BigTextStyle().bigText(task.promptOrCommand))

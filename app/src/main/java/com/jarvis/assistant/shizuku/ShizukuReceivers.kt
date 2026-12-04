@@ -1,5 +1,6 @@
 package com.jarvis.assistant.shizuku
 
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -45,6 +46,7 @@ class ShizukuReceiver : BroadcastReceiver() {
  * `android.permission.INTERACT_ACROSS_USERS_FULL` (same privilege boundary as `ShizukuProvider`).
  */
 class ShizukuBinderReceiver : BroadcastReceiver() {
+    @SuppressLint("RestrictedApi")
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != ServerConstants.ARKITAK_BINDER_ACTION) return
         if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) return

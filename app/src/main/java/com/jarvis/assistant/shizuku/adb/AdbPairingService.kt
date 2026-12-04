@@ -123,7 +123,7 @@ class AdbPairingService : Service() {
         )
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_settings_shield)
+            .setSmallIcon(R.drawable.ic_stat_arkitak)
             .setContentTitle("ARKITAK Advanced Access Pairing")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -171,9 +171,11 @@ class AdbPairingService : Service() {
     }
 
     override fun onDestroy() {
-        runCatching { pairingMdns?.stop() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { pairingMdns?.stop() }
+            runCatching { connectMdns?.stop() }
+        }
         pairingMdns = null
-        runCatching { connectMdns?.stop() }
         connectMdns = null
         scope.cancel()
         super.onDestroy()

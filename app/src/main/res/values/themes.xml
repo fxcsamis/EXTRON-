@@ -4,11 +4,10 @@
     <style name="Theme.JarvisAssistant" parent="Theme.JarvisAssistant.Light" />
 
     <!-- 1. LIGHT THEME - LIQUID PEARL GLASS EDITION -->
-    <style name="Theme.JarvisAssistant.Light" parent="Theme.Material3.Light.NoActionBar">
+    <style name="Base.Theme.JarvisAssistant.Light" parent="Theme.Material3.Light.NoActionBar">
         <item name="android:statusBarColor">#EEF2F9</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">#EEF2F9</item>
-        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowBackground">#EEF2F9</item>
         <item name="colorPrimary">#2F6BFF</item>
         <item name="colorOnPrimary">#FFFFFF</item>
@@ -43,11 +42,10 @@
     </style>
 
     <!-- 2. DARK THEME - LIQUID OBSIDIAN GLASS EDITION -->
-    <style name="Theme.JarvisAssistant.Dark" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Base.Theme.JarvisAssistant.Dark" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:statusBarColor">#070914</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:navigationBarColor">#070914</item>
-        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowBackground">#070914</item>
         <item name="colorPrimary">#5B8CFF</item>
         <item name="colorOnPrimary">#FFFFFF</item>
@@ -82,11 +80,10 @@
     </style>
 
     <!-- 3. RED THEME - LIQUID RUBY GLASS EDITION -->
-    <style name="Theme.JarvisAssistant.Red" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Base.Theme.JarvisAssistant.Red" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:statusBarColor">#0E0307</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:navigationBarColor">#0E0307</item>
-        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowBackground">#0E0307</item>
         <item name="colorPrimary">#FF4D5E</item>
         <item name="colorOnPrimary">#FFFFFF</item>
@@ -121,11 +118,10 @@
     </style>
 
     <!-- 4. SUNSET THEME - LIQUID SUNSET GLASS EDITION -->
-    <style name="Theme.JarvisAssistant.Sunset" parent="Theme.Material3.Light.NoActionBar">
+    <style name="Base.Theme.JarvisAssistant.Sunset" parent="Theme.Material3.Light.NoActionBar">
         <item name="android:statusBarColor">#FFF0EA</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">#FFF0EA</item>
-        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowBackground">#FFF0EA</item>
         <item name="colorPrimary">#FF6A3D</item>
         <item name="colorOnPrimary">#FFFFFF</item>
@@ -160,11 +156,10 @@
     </style>
 
     <!-- 5. CUSTOM LIGHT - LIQUID GLASS -->
-    <style name="Theme.JarvisAssistant.CustomLight" parent="Theme.Material3.Light.NoActionBar">
+    <style name="Base.Theme.JarvisAssistant.CustomLight" parent="Theme.Material3.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:colorBackground">@android:color/transparent</item>
         <item name="colorPrimary">#2F6BFF</item>
@@ -200,11 +195,10 @@
     </style>
 
     <!-- 6. CUSTOM DARK - LIQUID GLASS -->
-    <style name="Theme.JarvisAssistant.CustomDark" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Base.Theme.JarvisAssistant.CustomDark" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:colorBackground">@android:color/transparent</item>
         <item name="colorPrimary">#5B8CFF</item>
@@ -247,15 +241,22 @@
     <style name="Theme.JarvisAssistant.RoseGold" parent="Theme.JarvisAssistant.Sunset" />
 
     <!-- Dedicated full-bleed black Panic Lock theme (no #070914 window/status bar flash) -->
-    <style name="Theme.JarvisAssistant.Panic" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Base.Theme.JarvisAssistant.Panic" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:colorBackground">@android:color/black</item>
         <item name="colorPrimary">#D5001C</item>
         <item name="colorOnPrimary">#FFFFFF</item>
     </style>
+
+    <style name="Theme.JarvisAssistant.Light" parent="Base.Theme.JarvisAssistant.Light" />
+    <style name="Theme.JarvisAssistant.Dark" parent="Base.Theme.JarvisAssistant.Dark" />
+    <style name="Theme.JarvisAssistant.Red" parent="Base.Theme.JarvisAssistant.Red" />
+    <style name="Theme.JarvisAssistant.Sunset" parent="Base.Theme.JarvisAssistant.Sunset" />
+    <style name="Theme.JarvisAssistant.CustomLight" parent="Base.Theme.JarvisAssistant.CustomLight" />
+    <style name="Theme.JarvisAssistant.CustomDark" parent="Base.Theme.JarvisAssistant.CustomDark" />
+    <style name="Theme.JarvisAssistant.Panic" parent="Base.Theme.JarvisAssistant.Panic" />
 </resources>

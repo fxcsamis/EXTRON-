@@ -150,7 +150,7 @@ object DiagnosticsPopup {
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "ARKITAK error log", NotificationManager.IMPORTANCE_HIGH))
 
         val n = NotificationCompat.Builder(app, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
             .setContentTitle("ARKITAK error: $title")
             .setContentText(body.lineSequence().firstOrNull().orEmpty())
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

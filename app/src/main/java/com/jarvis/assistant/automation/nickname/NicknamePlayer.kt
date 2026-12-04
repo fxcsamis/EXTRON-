@@ -103,7 +103,7 @@ object NicknamePlayer {
                 .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, 0, 1f)
                 .build())
             val n = Notification.Builder(app, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setLargeIcon(icon(app))
                 .setContentTitle(title)
                 .setContentText(if (playing) "ARKITAK \u2022 Playing" else "ARKITAK \u2022 Paused")

@@ -519,8 +519,11 @@ object CallAssistant {
                     Regex("\\b(hang ?up|end|decline|reject|cut)\\b").containsMatchIn(t)
                 }
                 if (a != null) fire(app, a.actionIntent) else s.notes.add("ARKITAK could not find the Hang up button: please end the call yourself.")
-            } else {
+            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
                 (app.getSystemService(Context.TELECOM_SERVICE) as TelecomManager).endCall()
+            } else {
+                s.notes.add("Ending cellular calls programmatically requires Android 9+.")
             }
         } catch (e: Exception) {
             Log.w(TAG, "hang up failed: ${e.message}")

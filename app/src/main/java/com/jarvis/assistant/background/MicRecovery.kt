@@ -31,7 +31,7 @@ object MicRecovery {
                 app, 4712, Intent(app, JarvisConversationService::class.java).setAction(JarvisConversationService.ACTION_ENTER_STANDBY), flags
             )
             val n = NotificationCompat.Builder(app, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setContentTitle("ARKITAK-এর মাইক বন্ধ আছে")
                 .setContentText("ট্যাপ করুন — মাইক আবার চালু হবে")
                 .setContentIntent(open)

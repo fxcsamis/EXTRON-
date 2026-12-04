@@ -167,7 +167,7 @@ object AntiUninstallDetector {
                 )
             }
             val n = NotificationCompat.Builder(app, GuardianConstants.NOTIFICATION_CHANNEL_GUARDIAN)
-                .setSmallIcon(android.R.drawable.ic_lock_lock)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setContentTitle("Arkitak Guardian Anti-Tamper Active")
                 .setContentText(reason)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)

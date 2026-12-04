@@ -1,5 +1,6 @@
 package com.jarvis.assistant.shizuku.server
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Binder
 import android.os.Build
@@ -21,6 +22,7 @@ import kotlin.system.exitProcess
  */
 object ArkitakUserServiceMain {
 
+    @SuppressLint("RestrictedApi")
     @JvmStatic
     fun main(args: Array<String>) {
         try {
@@ -117,6 +119,7 @@ object ArkitakUserServiceMain {
         return null
     }
 
+    @SuppressLint("RestrictedApi")
     private fun queryProviderForBinder(authority: String, userId: Int): IBinder? {
         val token = Binder()
         return try {

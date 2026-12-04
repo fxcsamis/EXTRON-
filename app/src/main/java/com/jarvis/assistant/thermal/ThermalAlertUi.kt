@@ -64,7 +64,7 @@ object ThermalAlertUi {
         try {
             ensureChannel(app)
             val n = NotificationCompat.Builder(app, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setContentTitle(title)
                 .setContentText(text.take(100))
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -98,7 +98,7 @@ object ThermalAlertUi {
         try {
             ensureChannel(app)
             val n = NotificationCompat.Builder(app, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
                 .setContentTitle(title)
                 .setContentText(body.lineSequence().firstOrNull().orEmpty())
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))

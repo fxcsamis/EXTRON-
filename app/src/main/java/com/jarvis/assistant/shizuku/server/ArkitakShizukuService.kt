@@ -1,5 +1,6 @@
 package com.jarvis.assistant.shizuku.server
 
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -337,6 +338,7 @@ class ArkitakShizukuService(
         return 0
     }
 
+    @SuppressLint("RestrictedApi")
     override fun attachUserService(binder: IBinder?, options: Bundle?) {
         if (binder == null || options == null) return
         val token = options.getString(ShizukuApiConstants.USER_SERVICE_ARG_TOKEN) ?: return
@@ -605,6 +607,7 @@ class ArkitakShizukuService(
         }, 10_000L)
     }
 
+    @SuppressLint("RestrictedApi")
     private fun sendBinderBroadcastFallback(packageName: String, userId: Int) {
         if (packageName != hostPackageName) return
         val binderIntent = Intent(ServerConstants.ARKITAK_BINDER_ACTION).apply {
@@ -616,6 +619,7 @@ class ArkitakShizukuService(
         println("Dispatched fallback Binder broadcast to $hostPackageName (user $userId)")
     }
 
+    @SuppressLint("RestrictedApi")
     private fun sendBinderToUserApp(packageName: String, userId: Int) {
         val authority = "$packageName.shizuku"
         val token = Binder()

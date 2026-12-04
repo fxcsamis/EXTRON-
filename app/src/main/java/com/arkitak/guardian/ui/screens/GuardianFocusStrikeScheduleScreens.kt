@@ -179,7 +179,7 @@ fun FocusModeScreen(
                                 drawArc(primary, -90f, 360f * progress, false, Offset(inset, inset), arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
                             }
                             Text(
-                                text = String.format("%02d:%02d", mm, ss),
+                                text = String.format(java.util.Locale.US, "%02d:%02d", mm, ss),
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.ExtraBold
                             )
@@ -779,4 +779,4 @@ fun ScheduleManagerScreen(
     }
 }
 
-private fun fmtMin(totalMin: Int): String = String.format("%02d:%02d", (totalMin / 60).coerceIn(0, 23), (totalMin % 60).coerceIn(0, 59))
+private fun fmtMin(totalMin: Int): String = String.format(java.util.Locale.US, "%02d:%02d", (totalMin / 60).coerceIn(0, 23), (totalMin % 60).coerceIn(0, 59))

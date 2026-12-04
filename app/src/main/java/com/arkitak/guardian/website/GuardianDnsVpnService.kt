@@ -306,7 +306,7 @@ class GuardianDnsVpnService : VpnService() {
             this, 6105, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, GuardianConstants.NOTIFICATION_CHANNEL_VPN)
-            .setSmallIcon(android.R.drawable.ic_secure)
+            .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
             .setContentTitle("Arkitak Guardian DNS Shield")
             .setContentText("Filtering harmful domains locally via DNS VPN")
             .setOngoing(true)
