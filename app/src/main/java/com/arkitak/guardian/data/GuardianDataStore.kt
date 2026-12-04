@@ -51,6 +51,9 @@ object GuardianKeys {
     val STRIKE_ENFORCED_DATE = stringPreferencesKey("strike_enforced_date")
     val STRIKE_EXCEPTION_UNTIL_MS = longPreferencesKey("strike_exception_until_ms")
     val STRIKE_EXCEPTION_REASON = stringPreferencesKey("strike_exception_reason")
+    val STRIKE_ADDICTION_MONITORING_ENABLED = booleanPreferencesKey("strike_addiction_monitoring_enabled")
+    val STRIKE_PER_APP_ADDICTION_MINUTES = intPreferencesKey("strike_per_app_addiction_min")
+    val STRIKE_PER_APP_LOCK_HOURS = intPreferencesKey("strike_per_app_lock_hours")
 
     val FOCUS_ACTIVE = booleanPreferencesKey("focus_active")
     val FOCUS_PROFILE = stringPreferencesKey("focus_profile")
@@ -99,6 +102,9 @@ data class GuardianSettingsSnapshot(
     val strikeEnforcedDate: String = "",
     val strikeExceptionUntilMs: Long = 0L,
     val strikeExceptionReason: String = "",
+    val strikeAddictionMonitoringEnabled: Boolean = true,
+    val strikePerAppAddictionMinutes: Int = GuardianConstants.DEFAULT_STRIKE_PER_APP_ADDICTION_MINUTES,
+    val strikePerAppLockHours: Int = GuardianConstants.DEFAULT_STRIKE_ADDICTION_LOCK_HOURS,
     val focusActive: Boolean = false,
     val focusProfile: String = "",
     val focusStartedAtMs: Long = 0L,
@@ -196,6 +202,9 @@ class GuardianDataStore(private val context: Context) {
             strikeEnforcedDate = hotSp.getString("strike_enforced_date", "").orEmpty(),
             strikeExceptionUntilMs = hotSp.getLong("strike_exception_until_ms", 0L),
             strikeExceptionReason = hotSp.getString("strike_exception_reason", "").orEmpty(),
+            strikeAddictionMonitoringEnabled = hotSp.getBoolean("strike_addiction_monitoring_enabled", true),
+            strikePerAppAddictionMinutes = hotSp.getInt("strike_per_app_addiction_min", GuardianConstants.DEFAULT_STRIKE_PER_APP_ADDICTION_MINUTES).coerceIn(15, 480),
+            strikePerAppLockHours = hotSp.getInt("strike_per_app_lock_hours", GuardianConstants.DEFAULT_STRIKE_ADDICTION_LOCK_HOURS).coerceIn(1, 72),
             focusActive = hotSp.getBoolean("focus_active", false),
             focusProfile = hotSp.getString("focus_profile", "").orEmpty(),
             focusStartedAtMs = hotSp.getLong("focus_started_at_ms", 0L),
@@ -290,6 +299,9 @@ class GuardianDataStore(private val context: Context) {
         strikeEnforcedDate = p[GuardianKeys.STRIKE_ENFORCED_DATE] ?: "",
         strikeExceptionUntilMs = p[GuardianKeys.STRIKE_EXCEPTION_UNTIL_MS] ?: 0L,
         strikeExceptionReason = p[GuardianKeys.STRIKE_EXCEPTION_REASON] ?: "",
+        strikeAddictionMonitoringEnabled = p[GuardianKeys.STRIKE_ADDICTION_MONITORING_ENABLED] ?: true,
+        strikePerAppAddictionMinutes = (p[GuardianKeys.STRIKE_PER_APP_ADDICTION_MINUTES] ?: GuardianConstants.DEFAULT_STRIKE_PER_APP_ADDICTION_MINUTES).coerceIn(15, 480),
+        strikePerAppLockHours = (p[GuardianKeys.STRIKE_PER_APP_LOCK_HOURS] ?: GuardianConstants.DEFAULT_STRIKE_ADDICTION_LOCK_HOURS).coerceIn(1, 72),
         focusActive = p[GuardianKeys.FOCUS_ACTIVE] ?: false,
         focusProfile = p[GuardianKeys.FOCUS_PROFILE] ?: "",
         focusStartedAtMs = p[GuardianKeys.FOCUS_STARTED_AT_MS] ?: 0L,
@@ -332,6 +344,9 @@ class GuardianDataStore(private val context: Context) {
             .putString("strike_enforced_date", s.strikeEnforcedDate)
             .putLong("strike_exception_until_ms", s.strikeExceptionUntilMs)
             .putString("strike_exception_reason", s.strikeExceptionReason)
+            .putBoolean("strike_addiction_monitoring_enabled", s.strikeAddictionMonitoringEnabled)
+            .putInt("strike_per_app_addiction_min", s.strikePerAppAddictionMinutes)
+            .putInt("strike_per_app_lock_hours", s.strikePerAppLockHours)
             .putBoolean("focus_active", s.focusActive)
             .putString("focus_profile", s.focusProfile)
             .putLong("focus_started_at_ms", s.focusStartedAtMs)

@@ -218,7 +218,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         if (com.jarvis.assistant.panic.PanicController.isArmed(this) &&
             !com.jarvis.assistant.panic.PanicController.isEmergencyWindowActive()
         ) {
-            collapseShadeIfPanicArmed()
+            enforcePanicLockdownPass()
             com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this)
         }
     }
@@ -331,10 +331,19 @@ class JarvisAccessibilityService : AccessibilityService() {
                 return
             }
             val isSystemUiPkg = com.jarvis.assistant.panic.PanicPolicy.isSystemUiPackage(pkg)
+            val isAndroidPkg = pkg == "android"
+            val eventTexts = event.text?.map { it.toString() }.orEmpty()
+            val isPowerMenuEvent = (isSystemUiPkg || isAndroidPkg) &&
+                com.jarvis.assistant.panic.PanicPolicy.isPowerMenuWindow(
+                    packageName = pkg,
+                    windowTitle = cls,
+                    texts = eventTexts
+                )
             val isRelevantWindowChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-                (isSystemUiPkg && (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
-                    event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED))
+                ((isSystemUiPkg || isAndroidPkg) &&
+                    (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+                        event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED))
 
             if (isRelevantWindowChange &&
                 pkg.isNotEmpty() &&
@@ -342,30 +351,32 @@ class JarvisAccessibilityService : AccessibilityService() {
                 !pkg.contains("inputmethod", ignoreCase = true) &&
                 !pkg.contains("keyboard", ignoreCase = true)
             ) {
-                if (isSystemUiPkg) {
+                if (isSystemUiPkg || isAndroidPkg) {
                     try {
                         com.jarvis.assistant.powerguard.PowerGuard.onAccessibilityEvent(this, event)
                     } catch (e: Throwable) {
                         com.jarvis.assistant.util.Swallow.log("JarvisAccessibilityService", e)
                     }
                     powerGuardHandled = true
-                    val looksLikePowerDialog = cls.contains("globalactions", ignoreCase = true) ||
-                        event.text.any { it.toString().contains("power off", ignoreCase = true) || it.toString().contains("restart", ignoreCase = true) }
-                    if (!looksLikePowerDialog) {
+                    if (isPowerMenuEvent || isPowerMenuCurrentlyOpen()) {
+                        dismissPowerMenuIfPanicArmed()
+                    } else {
                         collapseShadeIfPanicArmed()
                     }
-                } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-                    (pkg == "com.android.settings" || cls.contains("recents", ignoreCase = true))
-                ) {
+                } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                     try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
                 }
                 com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this)
-            } else if ((event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-                    event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) &&
-                isSystemUiShadeCurrentlyOpen()
+            } else if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
             ) {
-                collapseShadeIfPanicArmed()
-                com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this)
+                if (isPowerMenuCurrentlyOpen()) {
+                    dismissPowerMenuIfPanicArmed()
+                    com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this)
+                } else if (isSystemUiShadeCurrentlyOpen()) {
+                    collapseShadeIfPanicArmed()
+                    com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this)
+                }
             }
         }
         val eventType = event.eventType
@@ -501,6 +512,50 @@ class JarvisAccessibilityService : AccessibilityService() {
         Log.w(TAG, "JarvisAccessibilityService interrupted")
     }
 
+    fun enforcePanicLockdownPass() {
+        if (!com.jarvis.assistant.panic.PanicController.isArmed(this) ||
+            com.jarvis.assistant.panic.PanicController.isEmergencyWindowActive()
+        ) {
+            return
+        }
+        if (isPowerMenuCurrentlyOpen()) {
+            dismissPowerMenuIfPanicArmed()
+        } else {
+            collapseShadeIfPanicArmed()
+        }
+    }
+
+    fun dismissPowerMenuIfPanicArmed() {
+        if (!com.jarvis.assistant.panic.PanicController.isArmed(this) ||
+            com.jarvis.assistant.panic.PanicController.isEmergencyWindowActive()
+        ) {
+            return
+        }
+        val dismissOnce = {
+            try {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+                }
+            } catch (_: Throwable) {}
+            com.jarvis.assistant.panic.PanicController.onNonEmergencyWindowVisible(this@JarvisAccessibilityService)
+        }
+        dismissOnce()
+        listOf(40L, 100L, 180L).forEach { delayMs ->
+            handler.postDelayed({
+                if (com.jarvis.assistant.panic.PanicController.isArmed(this@JarvisAccessibilityService) &&
+                    !com.jarvis.assistant.panic.PanicController.isEmergencyWindowActive() &&
+                    isPowerMenuCurrentlyOpen()
+                ) {
+                    dismissOnce()
+                }
+            }, delayMs)
+        }
+    }
+
     fun collapseShadeIfPanicArmed() {
         if (!com.jarvis.assistant.panic.PanicController.isArmed(this) ||
             com.jarvis.assistant.panic.PanicController.isEmergencyWindowActive()
@@ -532,7 +587,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                 ) {
                     return
                 }
-                if (isSystemUiShadeCurrentlyOpen()) {
+                if (isSystemUiShadeCurrentlyOpen() || isPowerMenuCurrentlyOpen()) {
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
@@ -548,6 +603,48 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
         shadeRetryJob = retry
         handler.postDelayed(retry, 60L)
+    }
+
+    private fun isPowerMenuCurrentlyOpen(): Boolean {
+        return try {
+            windows?.any { win ->
+                val title = win.title?.toString().orEmpty()
+                val root = win.root
+                val pkgName = root?.packageName?.toString().orEmpty()
+                val texts = mutableListOf<String>()
+                val ids = mutableListOf<String>()
+                if (root != null && (pkgName == "android" || com.jarvis.assistant.panic.PanicPolicy.isSystemUiPackage(pkgName))) {
+                    collectCompactWindowHints(root, texts, ids, 0, intArrayOf(30))
+                }
+                com.jarvis.assistant.panic.PanicPolicy.isPowerMenuWindow(
+                    packageName = pkgName,
+                    windowTitle = title,
+                    texts = texts,
+                    ids = ids
+                )
+            } == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun collectCompactWindowHints(
+        node: AccessibilityNodeInfo,
+        texts: MutableList<String>,
+        ids: MutableList<String>,
+        depth: Int,
+        budget: IntArray
+    ) {
+        if (budget[0] <= 0 || depth > 5) return
+        budget[0]--
+        node.text?.let { texts.add(it.toString()) }
+        node.contentDescription?.let { texts.add(it.toString()) }
+        node.viewIdResourceName?.let { ids.add(it) }
+        for (i in 0 until node.childCount) {
+            val child = try { node.getChild(i) } catch (_: Throwable) { null } ?: continue
+            collectCompactWindowHints(child, texts, ids, depth + 1, budget)
+        }
     }
 
     private fun isSystemUiShadeCurrentlyOpen(): Boolean {

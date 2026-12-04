@@ -243,4 +243,84 @@ class PanicUiRedesignRobolectricTest {
             controller.pause().stop().destroy()
         }
     }
+
+    @Test
+    fun panicScreenView_removesDuplicatePadlockFromDisarmPanelWhileKeepingPrimaryPadlock() {
+        assertEquals(SecretSaveResult.SAVED, PanicPinStore.savePinCheckingCollision(ctx, "4821"))
+        val (armed, _) = PanicController.armLocally(ctx, durationMs = 0L)
+        assertTrue(armed)
+
+        val screen = PanicScreenView(ctx) {}
+        try {
+            fun countImageViews(view: View): Int {
+                if (view is android.widget.ImageView) return 1
+                if (view is android.view.ViewGroup) {
+                    var sum = 0
+                    for (i in 0 until view.childCount) {
+                        sum += countImageViews(view.getChildAt(i))
+                    }
+                    return sum
+                }
+                return 0
+            }
+
+            fun findByContentDescription(view: View, target: String): View? {
+                if (view.contentDescription?.toString() == target) return view
+                if (view is android.view.ViewGroup) {
+                    for (i in 0 until view.childCount) {
+                        findByContentDescription(view.getChildAt(i), target)?.let { return it }
+                    }
+                }
+                return null
+            }
+
+            assertEquals(
+                "Disarm modal header must not render a second padlock icon",
+                0,
+                countImageViews(screen.disarmPanel)
+            )
+            assertNotNull(
+                "Primary padlock above LOCKED BY must still be rendered",
+                findByContentDescription(screen.foregroundContainer, "Locked by ARKITAK padlock")
+            )
+            assertTrue("Secure badge must still exist", countImageViews(screen.secureStatusIndicator) == 1)
+        } finally {
+            screen.release()
+        }
+    }
+
+    @Test
+    fun panicLockActivity_suppressesSystemHardwareKeysWhilePermittingPinDigits() {
+        assertEquals(SecretSaveResult.SAVED, PanicPinStore.savePinCheckingCollision(ctx, "4821"))
+        val (armed, _) = PanicController.armLocally(ctx, durationMs = 0L)
+        assertTrue(armed)
+
+        val controller = org.robolectric.Robolectric.buildActivity(PanicLockActivity::class.java)
+            .create()
+            .start()
+            .resume()
+        val activity = controller.get()
+        try {
+            val suppressedCodes = listOf(
+                android.view.KeyEvent.KEYCODE_HOME,
+                android.view.KeyEvent.KEYCODE_APP_SWITCH,
+                android.view.KeyEvent.KEYCODE_POWER,
+                android.view.KeyEvent.KEYCODE_VOLUME_UP,
+                android.view.KeyEvent.KEYCODE_VOLUME_DOWN,
+                android.view.KeyEvent.KEYCODE_BACK
+            )
+            suppressedCodes.forEach { code ->
+                assertTrue(
+                    "Expected keyCode=$code to be suppressed while Panic Mode is armed",
+                    activity.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+                )
+            }
+            assertFalse(
+                "PIN digit entry must not be swallowed",
+                activity.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_1))
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
 }

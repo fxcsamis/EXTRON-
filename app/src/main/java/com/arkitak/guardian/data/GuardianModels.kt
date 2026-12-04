@@ -99,7 +99,12 @@ data class StrikeModeStatus(
     val exceptionReason: String,
     val exceptionUntilMs: Long,
     val restrictedCategories: Set<GuardianAppCategory>,
-    val shieldScore: Int
+    val shieldScore: Int,
+    val activeAddictionLocksCount: Int = 0,
+    val addictedAppsDetected: List<String> = emptyList(),
+    val addictionMonitoringEnabled: Boolean = true,
+    val perAppAddictionMinutes: Int = com.arkitak.guardian.core.GuardianConstants.DEFAULT_STRIKE_PER_APP_ADDICTION_MINUTES,
+    val perAppLockHours: Int = com.arkitak.guardian.core.GuardianConstants.DEFAULT_STRIKE_ADDICTION_LOCK_HOURS
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("enabled", enabled)
@@ -115,6 +120,11 @@ data class StrikeModeStatus(
         .put("exceptionUntilMs", exceptionUntilMs)
         .put("restrictedCategories", JSONArray(restrictedCategories.map { it.name }))
         .put("shieldScore", shieldScore)
+        .put("activeAddictionLocksCount", activeAddictionLocksCount)
+        .put("addictedAppsDetected", JSONArray(addictedAppsDetected))
+        .put("addictionMonitoringEnabled", addictionMonitoringEnabled)
+        .put("perAppAddictionMinutes", perAppAddictionMinutes)
+        .put("perAppLockHours", perAppLockHours)
 }
 
 data class GuardianSecurityStatus(

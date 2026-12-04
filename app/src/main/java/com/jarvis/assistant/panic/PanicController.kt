@@ -743,6 +743,7 @@ object PanicController {
         applyDndAndNotificationSuppression(app)
         DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, true)
         DeviceOwnerManager.setKeyguardDisabledIfDeviceOwner(app, true)
+        DeviceOwnerManager.setSafeBootDisabledIfDeviceOwner(app, true)
         restoreWifiOnArmIfPossible(app)
         PanicService.start(app)
         bringPanicUiToFront(app)
@@ -755,6 +756,7 @@ object PanicController {
         _armedFlow.value = false
         DeviceOwnerManager.setStatusBarDisabledIfDeviceOwner(app, false)
         DeviceOwnerManager.setKeyguardDisabledIfDeviceOwner(app, false)
+        DeviceOwnerManager.setSafeBootDisabledIfDeviceOwner(app, false)
         restoreDndSuppression(app)
         PanicOverlayWindow.dismiss()
         PanicService.stop(app)

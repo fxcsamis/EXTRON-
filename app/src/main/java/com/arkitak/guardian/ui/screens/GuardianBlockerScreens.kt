@@ -216,8 +216,25 @@ fun AppBlockerScreen(
                             modifier = Modifier.testTag("toggle_block_${app.packageName}")
                         )
                     }
-                    if (rule != null && (rule.dailyLimitMinutes > 0 || rule.launchLimitPerDay > 0 || rule.cooldownSeconds > 0)) {
+                    if (rule != null && (
+                        rule.dailyLimitMinutes > 0 ||
+                            rule.launchLimitPerDay > 0 ||
+                            rule.cooldownSeconds > 0 ||
+                            (rule.addictionLocked && rule.unbypassableUntilMs > evalNowMs)
+                        )
+                    ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (rule.addictionLocked && rule.unbypassableUntilMs > evalNowMs) {
+                                val remMin = ((rule.unbypassableUntilMs - evalNowMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+                                val hrs = remMin / 60
+                                val mins = remMin % 60
+                                val remStr = if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
+                                GuardianStatBadge(
+                                    label = "Health Lock",
+                                    value = "$remStr (Unbypassable)",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                             if (rule.dailyLimitMinutes > 0) {
                                 GuardianStatBadge("Quota", "${rule.dailyLimitMinutes}m")
                             }
@@ -229,6 +246,7 @@ fun AppBlockerScreen(
                             }
                         }
                     }
+                    val isUnbypassable = rule?.addictionLocked == true && rule.unbypassableUntilMs > evalNowMs
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { editingApp = app },
@@ -238,8 +256,9 @@ fun AppBlockerScreen(
                         }
                         FilterChip(
                             selected = isAllowlisted,
+                            enabled = !isUnbypassable,
                             onClick = { onToggleAllowlist(app.packageName, !isAllowlisted) },
-                            label = { Text(if (isAllowlisted) "Allowlisted" else "Allowlist") }
+                            label = { Text(if (isUnbypassable) "Locked (Health)" else if (isAllowlisted) "Allowlisted" else "Allowlist") }
                         )
                     }
                 }

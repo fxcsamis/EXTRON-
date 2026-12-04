@@ -177,7 +177,11 @@ private fun GuardianBreathingBlockScreen(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (strictLocked) "Arkitak Guardian • Strict Lock" else "Arkitak Guardian • Mindful Pause",
+                    text = when {
+                        source == "STRIKE_ADDICTION_LOCK" -> "ARKITAK Strike • Health Lock (Unbypassable)"
+                        strictLocked -> "Arkitak Guardian • Strict Lock"
+                        else -> "Arkitak Guardian • Mindful Pause"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary

@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "guardian_app_rules")
@@ -26,6 +28,9 @@ data class AppBlockRuleEntity(
     val scheduleEndMinute: Int = -1,
     val scheduleDaysCsv: String = "",
     val strictLocked: Boolean = false,
+    val unbypassableUntilMs: Long = 0L, // > now means cannot be unblocked until expiry
+    val addictionLocked: Boolean = false,
+    val lockReasonType: String = "",
     val reason: String = "",
     val updatedAtMs: Long = System.currentTimeMillis()
 )
@@ -284,7 +289,7 @@ interface GuardianAuditDao {
         StrikeEventEntity::class,
         BlockingAuditEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class GuardianDatabase : RoomDatabase() {
@@ -300,6 +305,14 @@ abstract class GuardianDatabase : RoomDatabase() {
     companion object {
         private const val DB_NAME = "arkitak_guardian.db"
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE guardian_app_rules ADD COLUMN unbypassableUntilMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE guardian_app_rules ADD COLUMN addictionLocked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE guardian_app_rules ADD COLUMN lockReasonType TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var instance: GuardianDatabase? = null
 
@@ -309,7 +322,10 @@ abstract class GuardianDatabase : RoomDatabase() {
                     context.applicationContext,
                     GuardianDatabase::class.java,
                     DB_NAME
-                ).allowMainThreadQueries().build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2)
+                    .allowMainThreadQueries()
+                    .build()
+                    .also { instance = it }
             }
         }
 

@@ -2,6 +2,7 @@ package com.jarvis.assistant.panic
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +15,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
 
 /**
  * Full-screen `TYPE_APPLICATION_OVERLAY` barrier shown over unlocked apps while Panic Mode is ARMED
@@ -56,11 +58,18 @@ object PanicOverlayWindow {
                 val content = PanicScreenView(app) { dismiss() }
                 val wrapper = object : FrameLayout(app) {
                     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                        if (PanicController.isArmed(app) && event.keyCode == KeyEvent.KEYCODE_BACK) {
+                        if (PanicController.isArmed(app) &&
+                            !PanicController.isEmergencyWindowActive() &&
+                            PanicPolicy.isSuppressedHardwareKey(event.keyCode)
+                        ) {
                             return true
                         }
                         return super.dispatchKeyEvent(event)
                     }
+                }.apply {
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    isClickable = true
                 }
                 wrapper.addView(
                     content.root,
@@ -76,6 +85,8 @@ object PanicOverlayWindow {
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                         WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                        WindowManager.LayoutParams.FLAG_SECURE or
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
                         WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                     PixelFormat.TRANSLUCENT
                 ).apply {
@@ -94,6 +105,8 @@ object PanicOverlayWindow {
                 }
 
                 manager.addView(wrapper, params)
+                wrapper.requestFocus()
+                applySystemGestureExclusion(wrapper)
                 hideOverlaySystemBars(wrapper, content)
                 wm = manager
                 rootFrame = wrapper
@@ -155,6 +168,26 @@ object PanicOverlayWindow {
                     )
             }
         } catch (_: Throwable) {}
+    }
+
+    private fun applySystemGestureExclusion(view: View) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val edgePx = (48f * view.resources.displayMetrics.density).toInt().coerceAtLeast(64)
+        val updateRects = { v: View ->
+            val w = v.width
+            val h = v.height
+            if (w > 0 && h > 0) {
+                ViewCompat.setSystemGestureExclusionRects(
+                    v,
+                    listOf(
+                        Rect(0, 0, edgePx.coerceAtMost(w), h),
+                        Rect((w - edgePx).coerceAtLeast(0), 0, w, h)
+                    )
+                )
+            }
+        }
+        view.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> updateRects(v) }
+        updateRects(view)
     }
 
     fun suspendForEmergency() {

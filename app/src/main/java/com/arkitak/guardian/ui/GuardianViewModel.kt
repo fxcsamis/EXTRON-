@@ -304,9 +304,29 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun unblockApp(packageName: String, strictLocked: Boolean) {
-        runWithStrictGate(isStrictRule = strictLocked) {
-            repo.unblockApp(packageName, "Unblocked from Guardian UI")
-            _uiState.value = _uiState.value.copy(statusBanner = "Unblocked ${repo.resolveAppLabel(packageName)}")
+        viewModelScope.launch(Dispatchers.IO) {
+            val nowMs = System.currentTimeMillis()
+            val activeAddiction = repo.isUnbypassableLockActive(packageName, nowMs)
+            if (activeAddiction != null) {
+                val remMin = ((activeAddiction.unbypassableUntilMs - nowMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+                val hrs = remMin / 60
+                val mins = remMin % 60
+                val remText = if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
+                _uiState.value = _uiState.value.copy(
+                    statusBanner = "Unblock Denied: ${activeAddiction.appLabel} is under Strike Health Lock ($remText left). Even ARKITAK cannot unlock it until expiry."
+                )
+                return@launch
+            }
+            runWithStrictGate(isStrictRule = strictLocked) {
+                val ok = repo.unblockApp(packageName, "Unblocked from Guardian UI")
+                _uiState.value = _uiState.value.copy(
+                    statusBanner = if (ok) {
+                        "Unblocked ${repo.resolveAppLabel(packageName)}"
+                    } else {
+                        "Unblock Denied: Strike Health Lock is active for ${repo.resolveAppLabel(packageName)}."
+                    }
+                )
+            }
         }
     }
 
@@ -320,9 +340,13 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleAllowlist(packageName: String, allow: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
-            repo.setAllowlisted(packageName, allow)
+            val ok = repo.setAllowlisted(packageName, allow)
             _uiState.value = _uiState.value.copy(
-                statusBanner = if (allow) "Allowlisted ${repo.resolveAppLabel(packageName)}" else "Removed from allowlist"
+                statusBanner = when {
+                    !ok && allow -> "Allowlist Denied: ${repo.resolveAppLabel(packageName)} is under Strike Health Lock."
+                    allow -> "Allowlisted ${repo.resolveAppLabel(packageName)}"
+                    else -> "Removed from allowlist"
+                }
             )
             refreshDashboardOnly()
         }
@@ -528,6 +552,55 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             StrikeModeEngine.clearEmergencyException(appCtx)
             _uiState.value = _uiState.value.copy(statusBanner = "Emergency exception cleared")
+            refreshDashboardOnly()
+        }
+    }
+
+    fun updateStrikeAddictionConfig(
+        monitoringEnabled: Boolean? = null,
+        perAppMinutes: Int? = null,
+        lockHours: Int? = null
+    ) {
+        val turningOffWhileStrict = monitoringEnabled == false && settings.value.strictModeEnabled
+        val weakeningWhileStrict = settings.value.strictModeEnabled &&
+            ((perAppMinutes != null && perAppMinutes > settings.value.strikePerAppAddictionMinutes) ||
+                (lockHours != null && lockHours < settings.value.strikePerAppLockHours))
+        if (turningOffWhileStrict || weakeningWhileStrict) {
+            runWithStrictGate(isStrictRule = true) {
+                StrikeModeEngine.activateStrikeMode(
+                    context = appCtx,
+                    addictionMonitoringEnabled = monitoringEnabled,
+                    perAppAddictionMinutes = perAppMinutes,
+                    perAppLockHours = lockHours,
+                    reason = "Addiction Protection updated via UI"
+                )
+                _uiState.value = _uiState.value.copy(statusBanner = "Strike Addiction Protection updated")
+            }
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                StrikeModeEngine.activateStrikeMode(
+                    context = appCtx,
+                    addictionMonitoringEnabled = monitoringEnabled,
+                    perAppAddictionMinutes = perAppMinutes,
+                    perAppLockHours = lockHours,
+                    reason = "Addiction Protection updated via UI"
+                )
+                _uiState.value = _uiState.value.copy(statusBanner = "Strike Addiction Protection updated")
+                refreshDashboardOnly()
+            }
+        }
+    }
+
+    fun analyzeAddictionNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = StrikeModeEngine.evaluateStrike(appCtx)
+            _uiState.value = _uiState.value.copy(
+                statusBanner = if (status.activeAddictionLocksCount > 0) {
+                    "${status.activeAddictionLocksCount} app(s) locked for health protection."
+                } else {
+                    "Daily activity analyzed — no excessive single-app addiction detected."
+                }
+            )
             refreshDashboardOnly()
         }
     }

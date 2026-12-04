@@ -28,6 +28,7 @@ import android.content.res.ColorStateList
 import androidx.core.content.ContextCompat
 import com.jarvis.assistant.R
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class HomeFragment : Fragment() {
@@ -46,6 +47,8 @@ class HomeFragment : Fragment() {
     private var lastSentThemeKey: String? = null
     private var lastSentCustomHex: String? = null
     private var lastAudioPushTime = 0L
+    private var lastWeatherFetchMs = 0L
+    private var appliedBgThemeKey: String? = null
     private var taskFallbackPanel: android.widget.LinearLayout? = null
     private var taskFallbackText: android.widget.TextView? = null
 
@@ -73,7 +76,7 @@ class HomeFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        com.jarvis.assistant.util.ThemeManager.applyDynamicBackground(binding.root)
+        applyBackgroundIfNeeded()
         createTaskFallbackPanel()
 
         // Top Navigation
@@ -257,7 +260,7 @@ class HomeFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
-        com.jarvis.assistant.util.ThemeManager.applyDynamicBackground(binding.root)
+        applyBackgroundIfNeeded()
         orbWebView?.let {
             it.onResume()
             it.resumeTimers()
@@ -269,7 +272,10 @@ class HomeFragment : Fragment() {
         updateHomeHeaderAndVoiceStatus()
 
         if (PermissionHelper.hasLocationPermission(requireContext())) {
-            fetchLiveWeather()
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastWeatherFetchMs > 5L * 60_000L) {
+                fetchLiveWeather()
+            }
         }
     }
 
@@ -290,7 +296,7 @@ class HomeFragment : Fragment() {
                 it.onResume()
                 it.resumeTimers()
             }
-            com.jarvis.assistant.util.ThemeManager.applyDynamicBackground(binding.root)
+            applyBackgroundIfNeeded()
             setOrbTheme(preferences.appTheme, preferences.customThemeColor)
             updateHomeHeaderAndVoiceStatus()
         } else if (hidden && _binding != null) {
@@ -322,8 +328,17 @@ class HomeFragment : Fragment() {
 
     private var weatherJob: kotlinx.coroutines.Job? = null
 
+    private fun applyBackgroundIfNeeded() {
+        val key = "${preferences.appTheme}:${preferences.customThemeColor}"
+        if (appliedBgThemeKey != key) {
+            appliedBgThemeKey = key
+            com.jarvis.assistant.util.ThemeManager.applyDynamicBackground(binding.root)
+        }
+    }
+
     private fun fetchLiveWeather() {
         if (weatherJob?.isActive == true) return
+        lastWeatherFetchMs = System.currentTimeMillis()
         binding.tvWeatherCondition.text = "Locating • Fetching weather..."
         weatherJob = viewLifecycleOwner.lifecycleScope.launch {
             val weather = LocationWeatherHelper.fetchWeather(requireContext())
@@ -335,6 +350,7 @@ class HomeFragment : Fragment() {
                 // Keep ARKITAK's context aligned with the city shown on Home.
                 if (weather.cityName != "My Location") preferences.userLocation = weather.cityName
             } else if (_binding != null) {
+                lastWeatherFetchMs = 0L
                 val locationOn = com.jarvis.assistant.util.DeviceLocation.isLocationEnabled(requireContext())
                 binding.tvWeatherCondition.text =
                     if (locationOn) "Live Weather • Tap to retry" else "Turn on Location (GPS) • Tap to retry"
@@ -386,6 +402,7 @@ class HomeFragment : Fragment() {
                 launch {
                     val screenCapture = com.jarvis.assistant.vision.ScreenCaptureManager.getInstance()
                     combine(screenCapture.isSharing, screenCapture.hasReceivedFrame) { sharing, hasFrame -> sharing to hasFrame }
+                        .distinctUntilChanged()
                         .collect { (sharing, hasFrame) ->
                         binding.tvQuickScreenShareStatus.text = when {
                             !sharing -> "Share screen"
@@ -407,7 +424,7 @@ class HomeFragment : Fragment() {
                         com.jarvis.assistant.background.JarvisConversationService.isStandby
                     ) { isOn, isMuted, state, isStandby ->
                         HomeStatusState(isOn, isMuted, state, isStandby)
-                    }.collect { status ->
+                    }.distinctUntilChanged().collect { status ->
                         if (!status.isOn) {
                             setOrbState("idle")
                             binding.tvListeningStatus.text = "ARKITAK OFF • TAP TO START"

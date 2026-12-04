@@ -367,11 +367,19 @@ fun StrikeModeScreen(
     onUpdateLimit: (Int) -> Unit,
     onToggleCategory: (GuardianAppCategory, Boolean) -> Unit,
     onGrantEmergency: (Int, String) -> Unit,
-    onClearEmergency: () -> Unit
+    onClearEmergency: () -> Unit,
+    onUpdateAddictionConfig: (monitoringEnabled: Boolean?, perAppMinutes: Int?, lockHours: Int?) -> Unit = { _, _, _ -> },
+    onAnalyzeAddictionNow: () -> Unit = {}
 ) {
     val strike = uiState.summary?.strikeStatus
     var sliderMinutes by remember(settings.strikeDailyLimitMinutes) {
         mutableFloatStateOf(settings.strikeDailyLimitMinutes.toFloat())
+    }
+    var perAppSliderMinutes by remember(settings.strikePerAppAddictionMinutes) {
+        mutableFloatStateOf(settings.strikePerAppAddictionMinutes.toFloat())
+    }
+    var lockHoursSlider by remember(settings.strikePerAppLockHours) {
+        mutableFloatStateOf(settings.strikePerAppLockHours.toFloat())
     }
     var showEmergencyDialog by remember { mutableStateOf(false) }
 
@@ -467,6 +475,82 @@ fun StrikeModeScreen(
                         steps = 17,
                         modifier = Modifier.testTag("strike_limit_slider")
                     )
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(
+                    1.dp,
+                    if ((strike?.activeAddictionLocksCount ?: 0) > 0) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GuardianSectionLabel("ARKITAK ADDICTION PROTECTION (HEALTH LOCK)")
+                    ToggleRow(
+                        label = "Auto-detect single-app addiction & lock unbypassably",
+                        checked = settings.strikeAddictionMonitoringEnabled
+                    ) { enabled ->
+                        onUpdateAddictionConfig(enabled, null, null)
+                    }
+                    Text(
+                        "When daily activity shows excessive single-app addiction, ARKITAK locks that app unbypassably to protect your physical & mental health — neither UI nor AI can unlock it until expiry.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Per-App Addiction Trigger: ${perAppSliderMinutes.roundToInt()}m / day",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Slider(
+                        value = perAppSliderMinutes,
+                        onValueChange = { perAppSliderMinutes = it },
+                        onValueChangeFinished = { onUpdateAddictionConfig(null, perAppSliderMinutes.roundToInt(), null) },
+                        valueRange = 30f..240f,
+                        steps = 13,
+                        modifier = Modifier.testTag("strike_per_app_slider")
+                    )
+                    Text(
+                        "Unbypassable Health Lock Duration: ${lockHoursSlider.roundToInt()} hour(s)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Slider(
+                        value = lockHoursSlider,
+                        onValueChange = { lockHoursSlider = it },
+                        onValueChangeFinished = { onUpdateAddictionConfig(null, null, lockHoursSlider.roundToInt()) },
+                        valueRange = 1f..48f,
+                        steps = 46,
+                        modifier = Modifier.testTag("strike_lock_hours_slider")
+                    )
+                    if (strike != null && strike.addictedAppsDetected.isNotEmpty()) {
+                        GuardianStatBadge(
+                            label = "Locked Now",
+                            value = "${strike.activeAddictionLocksCount} App(s)",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        strike.addictedAppsDetected.forEach { appLabel ->
+                            Text(
+                                "• $appLabel — Unbypassable Lock Active",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onAnalyzeAddictionNow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("strike_analyze_now_btn")
+                    ) {
+                        Text("Analyze Daily Activity Now")
+                    }
                 }
             }
         }

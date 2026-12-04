@@ -12,6 +12,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.arkitak.guardian.analytics.GuardianStatsEngine
 import com.arkitak.guardian.analytics.ScreenTimeCalculator
+import com.arkitak.guardian.analytics.UsageStatsHelper
+import com.arkitak.guardian.blocker.AppBlocker
 import com.arkitak.guardian.core.AppCategoryClassifier
 import com.arkitak.guardian.core.GuardianAuditLogger
 import com.arkitak.guardian.core.GuardianConstants
@@ -19,11 +21,17 @@ import com.arkitak.guardian.core.TimeTools
 import com.arkitak.guardian.data.GuardianAppCategory
 import com.arkitak.guardian.data.GuardianKeys
 import com.arkitak.guardian.data.GuardianRepository
+import com.arkitak.guardian.data.GuardianSettingsSnapshot
 import com.arkitak.guardian.data.StrikeEventEntity
 import com.arkitak.guardian.data.StrikeModeStatus
 import com.arkitak.guardian.data.StrikeStage
 import com.arkitak.guardian.security.PermissionHelper
 import com.arkitak.guardian.security.SystemExclusionManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 object StrikeModeEngine {
 
@@ -36,9 +44,26 @@ object StrikeModeEngine {
     @Volatile
     internal var todayMinutesOverrideForTest: Int? = null
 
+    private val strikeEvalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val backgroundEvalRunning = AtomicBoolean(false)
+
     fun setTodayMinutesCache(minutes: Int, nowMs: Long = System.currentTimeMillis()) {
         cachedTodayMinutes = minutes.coerceAtLeast(0)
         cachedTodayMeasuredAtMs = nowMs
+    }
+
+    private fun warmStrikeEvaluationIfStale(context: Context, nowMs: Long) {
+        if ((nowMs - cachedTodayMeasuredAtMs) < 60_000L) return
+        if (!backgroundEvalRunning.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        strikeEvalScope.launch {
+            try {
+                evaluateStrike(app, nowMs = System.currentTimeMillis())
+            } catch (_: Throwable) {
+            } finally {
+                backgroundEvalRunning.set(false)
+            }
+        }
     }
 
     suspend fun evaluateStrike(
@@ -51,8 +76,9 @@ object StrikeModeEngine {
 
         val snap = repo.dataStore.getSnapshot()
         val dateKey = TimeTools.getCurrentDate(nowMs)
+        val todayUsage = UsageStatsHelper.queryWindowUsage(app, TimeTools.getStartOfDayMs(nowMs), nowMs)
         val todayMinutes = todayMinutesOverrideForTest
-            ?: ScreenTimeCalculator.getTodayScreenTimeMinutes(app, nowMs)
+            ?: ScreenTimeCalculator.getTodayScreenTimeMinutes(app, nowMs, preQueriedTodayUsage = todayUsage)
         setTodayMinutesCache(todayMinutes, nowMs)
 
         val limit = snap.strikeDailyLimitMinutes.coerceAtLeast(30)
@@ -126,6 +152,26 @@ object StrikeModeEngine {
             }
         }
 
+        // Daily per-app addiction analysis & unbypassable health-protection locks
+        if (snap.strikeModeEnabled && snap.strikeAddictionMonitoringEnabled) {
+            evaluateDailyActivityAndDetectAddiction(
+                context = app,
+                nowMs = nowMs,
+                preQueriedUsage = todayUsage,
+                totalUsagePercent = usagePercent,
+                totalMinutes = todayMinutes,
+                snapOverride = snap
+            )
+        }
+
+        val activeAddictionRules = repo.db.appRuleDao().getAll()
+            .filter {
+                it.isBlocked &&
+                    it.addictionLocked &&
+                    it.unbypassableUntilMs > nowMs &&
+                    (it.blockedUntilMs == 0L || it.blockedUntilMs > nowMs)
+            }
+
         val sec = PermissionHelper.getSecurityStatus(app)
         val score = GuardianStatsEngine.calculateShieldScore(
             todayMinutes = todayMinutes,
@@ -149,8 +195,134 @@ object StrikeModeEngine {
             exceptionReason = if (exceptionActive) snap.strikeExceptionReason else "",
             exceptionUntilMs = snap.strikeExceptionUntilMs,
             restrictedCategories = restrictedCategories,
-            shieldScore = score
+            shieldScore = score,
+            activeAddictionLocksCount = activeAddictionRules.size,
+            addictedAppsDetected = activeAddictionRules.map { "${it.appLabel} (${it.packageName})" },
+            addictionMonitoringEnabled = snap.strikeAddictionMonitoringEnabled,
+            perAppAddictionMinutes = snap.strikePerAppAddictionMinutes,
+            perAppLockHours = snap.strikePerAppLockHours
         )
+    }
+
+    /**
+     * Analyzes daily per-app foreground time & launch frequency to detect unhealthy addiction.
+     * When signs of excessive addiction are detected, enforces an unbypassable timed lock
+     * on the specific app to protect physical & mental wellbeing.
+     */
+    suspend fun evaluateDailyActivityAndDetectAddiction(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+        preQueriedUsage: Map<String, UsageStatsHelper.RawAppUsage>? = null,
+        totalUsagePercent: Int? = null,
+        totalMinutes: Int? = null,
+        snapOverride: GuardianSettingsSnapshot? = null
+    ): List<String> {
+        val app = context.applicationContext
+        val repo = GuardianRepository.getInstance(app)
+        val snap = snapOverride ?: repo.dataStore.getSnapshot()
+        if (!snap.strikeModeEnabled || !snap.strikeAddictionMonitoringEnabled) return emptyList()
+
+        val usage = preQueriedUsage
+            ?: UsageStatsHelper.queryWindowUsage(app, TimeTools.getStartOfDayMs(nowMs), nowMs)
+        val dayMinutes = totalMinutes ?: todayMinutesOverrideForTest
+            ?: ScreenTimeCalculator.getTodayScreenTimeMinutes(app, nowMs, preQueriedTodayUsage = usage)
+        val limit = snap.strikeDailyLimitMinutes.coerceAtLeast(30)
+        val dayPercent = totalUsagePercent ?: ((dayMinutes * 100.0) / limit).toInt().coerceAtLeast(0)
+
+        val perAppThresholdMin = snap.strikePerAppAddictionMinutes.coerceIn(15, 480)
+        val lockHours = snap.strikePerAppLockHours.coerceIn(1, 72)
+        val lockMinutes = lockHours * 60
+        val dateKey = TimeTools.getCurrentDate(nowMs)
+
+        // Collect candidate packages from real usage + any test override packages/cached rules
+        val candidatePackages = LinkedHashSet<String>()
+        candidatePackages.addAll(usage.keys)
+        if (AppBlocker.packageMinutesOverrideForTest != null) {
+            repo.getCachedAllAppRules().forEach { candidatePackages.add(it.packageName) }
+            AppCategoryClassifier.knownAliases().forEach { (_, targets) ->
+                targets.forEach { (pkg, _) -> candidatePackages.add(pkg) }
+            }
+        }
+
+        val lockedNow = mutableListOf<String>()
+        for (pkg in candidatePackages) {
+            if (pkg.isBlank() || pkg == app.packageName) continue
+            if (SystemExclusionManager.isEssentialForSafety(app, pkg, allowUserRulesToOverride = false)) continue
+            if (repo.isPackageAllowlistedCached(pkg, nowMs)) continue
+
+            val label = repo.resolveAppLabel(pkg)
+            val existingRule = repo.getCachedAppRule(pkg)
+            val category = existingRule?.let { GuardianAppCategory.fromString(it.category) }
+                ?: AppCategoryClassifier.classify(pkg, label)
+            if (category == GuardianAppCategory.ESSENTIAL) continue
+
+            val isMonitoredCategory = category.name in snap.strikeRestrictedCategories ||
+                category == GuardianAppCategory.SOCIAL_MEDIA ||
+                category == GuardianAppCategory.ENTERTAINMENT ||
+                category == GuardianAppCategory.GAMING ||
+                category == GuardianAppCategory.CUSTOM_RESTRICTED
+            if (!isMonitoredCategory) continue
+
+            val raw = usage[pkg]
+            val usedMin = AppBlocker.packageMinutesOverrideForTest?.invoke(pkg)
+                ?: ((raw?.foregroundMs ?: 0L) / 60_000L).toInt()
+            val launches = maxOf(
+                raw?.launchCount ?: 0,
+                repo.dataStore.getPackageLaunchesToday(pkg, nowMs)
+            )
+
+            val highSingleAppTime = usedMin >= perAppThresholdMin
+            val compulsiveLaunches = launches >= GuardianConstants.DEFAULT_STRIKE_PER_APP_LAUNCH_ADDICTION &&
+                usedMin >= minOf(30, perAppThresholdMin / 2)
+            val overloadWithHighDay = dayPercent >= GuardianConstants.STRIKE_WARN_90_PERCENT &&
+                usedMin >= maxOf(30, perAppThresholdMin / 2)
+
+            if (!highSingleAppTime && !compulsiveLaunches && !overloadWithHighDay) continue
+
+            if (repo.isUnbypassableLockActive(pkg, nowMs) != null) {
+                continue
+            }
+
+            val triggerSignal = when {
+                highSingleAppTime -> "${usedMin}m used today (limit ${perAppThresholdMin}m)"
+                compulsiveLaunches -> "$launches compulsive launches & ${usedMin}m used today"
+                else -> "excessive usage (${usedMin}m) at ${dayPercent}% daily Strike load"
+            }
+            val reasonText = "ARKITAK Strike Health Lock: $label showed signs of excessive addiction ($triggerSignal). Locked unbypassably for ${lockHours}h to protect your physical & mental health."
+
+            repo.blockApp(
+                packageName = pkg,
+                appLabel = label,
+                durationMinutes = lockMinutes,
+                strictLocked = true,
+                nowMs = nowMs,
+                unbypassableMinutes = lockMinutes,
+                addictionLocked = true,
+                lockReasonType = "ADDICTION_PROTECTION",
+                reason = reasonText
+            )
+
+            recordStrikeEvent(
+                context = app,
+                repo = repo,
+                dateKey = dateKey,
+                nowMs = nowMs,
+                percent = ((usedMin * 100.0) / perAppThresholdMin).toInt().coerceAtLeast(100),
+                usageMin = usedMin,
+                limitMin = perAppThresholdMin,
+                action = "ADDICTION_LOCK_ENFORCED",
+                categories = setOf(category),
+                reason = reasonText
+            )
+            postStrikeNotification(
+                context = app,
+                id = GuardianConstants.NOTIF_ID_STRIKE_100 + (pkg.hashCode() and 0xFF),
+                title = "ARKITAK Health Lock: $label",
+                body = "Addiction signs detected ($triggerSignal). Locked for ${lockHours}h and cannot be unblocked early."
+            )
+            lockedNow += "$label ($pkg)"
+        }
+        return lockedNow
     }
 
     suspend fun activateStrikeMode(
@@ -159,6 +331,9 @@ object StrikeModeEngine {
         dailyLimitMinutes: Int? = null,
         restrictedCategories: Set<GuardianAppCategory>? = null,
         forceImmediateStrike: Boolean = false,
+        addictionMonitoringEnabled: Boolean? = null,
+        perAppAddictionMinutes: Int? = null,
+        perAppLockHours: Int? = null,
         reason: String = "Configured via Arkitak Guardian",
         nowMs: Long = System.currentTimeMillis()
     ): StrikeModeStatus {
@@ -175,6 +350,15 @@ object StrikeModeEngine {
                     .filter { it != GuardianAppCategory.ESSENTIAL }
                     .map { it.name }
                     .toSet()
+            }
+            if (addictionMonitoringEnabled != null) {
+                prefs[GuardianKeys.STRIKE_ADDICTION_MONITORING_ENABLED] = addictionMonitoringEnabled
+            }
+            if (perAppAddictionMinutes != null) {
+                prefs[GuardianKeys.STRIKE_PER_APP_ADDICTION_MINUTES] = perAppAddictionMinutes.coerceIn(15, 480)
+            }
+            if (perAppLockHours != null) {
+                prefs[GuardianKeys.STRIKE_PER_APP_LOCK_HOURS] = perAppLockHours.coerceIn(1, 72)
             }
             if (forceImmediateStrike && enabled) {
                 prefs[GuardianKeys.STRIKE_ENFORCED_DATE] = dateKey
@@ -216,6 +400,8 @@ object StrikeModeEngine {
         val until = nowMs + cleanMin * 60_000L
         val dateKey = TimeTools.getCurrentDate(nowMs)
 
+        // Note: Emergency exception temporarily eases general category Strike Mode,
+        // but NEVER lifts per-app unbypassable Strike Addiction Health Locks.
         repo.dataStore.update { prefs ->
             prefs[GuardianKeys.STRIKE_EXCEPTION_UNTIL_MS] = until
             prefs[GuardianKeys.STRIKE_EXCEPTION_REASON] = reason.trim().ifBlank { "Emergency exception" }
@@ -229,7 +415,7 @@ object StrikeModeEngine {
                 limitMinutes = repo.dataStore.getHotSnapshot().strikeDailyLimitMinutes,
                 actionTaken = "EMERGENCY_EXCEPTION_GRANTED",
                 categoriesRestrictedCsv = "",
-                reason = "$reason (${cleanMin}m)"
+                reason = "$reason (${cleanMin}m; unbypassable addiction locks preserved)"
             )
         )
         GuardianAuditLogger.logBlocking(
@@ -259,6 +445,7 @@ object StrikeModeEngine {
         val repo = GuardianRepository.getInstance(context)
         val snap = repo.dataStore.getHotSnapshot()
         if (!snap.strikeModeEnabled) return false
+        warmStrikeEvaluationIfStale(context, nowMs)
         if (snap.strikeExceptionUntilMs > nowMs) return false
 
         val dateKey = TimeTools.getCurrentDate(nowMs)

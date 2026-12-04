@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.os.Build
+import android.os.UserManager
 import android.util.Log
 
 /**
@@ -128,6 +129,24 @@ object DeviceOwnerManager {
         }
     }
 
+    fun setSafeBootDisabledIfDeviceOwner(ctx: Context, disabled: Boolean): Boolean {
+        val app = ctx.applicationContext
+        val dpm = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        if (!isDeviceOwnerApp(dpm, app.packageName)) return false
+        val admin = ArkitakDeviceAdminReceiver.componentName(app)
+        return try {
+            if (disabled) {
+                dpm.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
+            } else {
+                dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
+            }
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "setSafeBootDisabledIfDeviceOwner($disabled) failed: ${t.message}")
+            false
+        }
+    }
+
     fun enterLockTaskIfDeviceOwner(activity: Activity): Boolean {
         if (!isDeviceOwnerApp(activity)) return false
         applyPostProvisioningProtections(activity)
@@ -169,6 +188,7 @@ object DeviceOwnerManager {
         try { dpm.setStatusBarDisabled(admin, false) } catch (_: Throwable) {}
         com.jarvis.assistant.panic.PanicPinStore.setDoStatusBarDisabled(app, false)
         try { dpm.setKeyguardDisabled(admin, false) } catch (_: Throwable) {}
+        try { dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT) } catch (_: Throwable) {}
         try { dpm.setUninstallBlocked(admin, app.packageName, false) } catch (_: Throwable) {}
         try { dpm.setLockTaskPackages(admin, emptyArray()) } catch (_: Throwable) {}
         return try {

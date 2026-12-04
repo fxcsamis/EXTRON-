@@ -104,6 +104,14 @@ object GuardianStatsEngine {
             focusActive = focusActive
         )
 
+        val appRules = repo.db.appRuleDao().getAll()
+        val activeAddictionRules = appRules.filter {
+            it.isBlocked &&
+                it.addictionLocked &&
+                it.unbypassableUntilMs > nowMs &&
+                (it.blockedUntilMs == 0L || it.blockedUntilMs > nowMs)
+        }
+
         val strikeStatus = StrikeModeStatus(
             enabled = snap.strikeModeEnabled,
             todayScreenTimeMinutes = todayMinutes,
@@ -115,7 +123,12 @@ object GuardianStatsEngine {
             exceptionReason = if (exceptionActive) snap.strikeExceptionReason else "",
             exceptionUntilMs = snap.strikeExceptionUntilMs,
             restrictedCategories = snap.strikeRestrictedCategories.map { GuardianAppCategory.fromString(it) }.toSet(),
-            shieldScore = shieldScore
+            shieldScore = shieldScore,
+            activeAddictionLocksCount = activeAddictionRules.size,
+            addictedAppsDetected = activeAddictionRules.map { "${it.appLabel} (${it.packageName})" },
+            addictionMonitoringEnabled = snap.strikeAddictionMonitoringEnabled,
+            perAppAddictionMinutes = snap.strikePerAppAddictionMinutes,
+            perAppLockHours = snap.strikePerAppLockHours
         )
 
         val reelsConfig = ReelsBlockerConfig(
@@ -133,7 +146,6 @@ object GuardianStatsEngine {
         )
 
         val blockedToday = repo.db.auditDao().countInterceptionsForDate(dateKey)
-        val appRules = repo.db.appRuleDao().getAll()
         val blockedAppsCount = appRules.count { it.isBlocked && (it.blockedUntilMs == 0L || it.blockedUntilMs > nowMs) }
         val webRulesCount = repo.db.websiteRuleDao().getAll().count { it.isEnabled }
         val kwRulesCount = repo.db.keywordRuleDao().getAll().count { it.isEnabled }

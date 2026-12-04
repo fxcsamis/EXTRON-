@@ -180,7 +180,11 @@ object GuardianOverlayManager {
         }
 
         val badgeText = TextView(app).apply {
-            text = if (strictLocked) "Arkitak Guardian • Strict Lock" else "Arkitak Guardian • Mindful Pause"
+            text = when {
+                source == "STRIKE_ADDICTION_LOCK" -> "ARKITAK Strike • Health Lock (Unbypassable)"
+                strictLocked -> "Arkitak Guardian • Strict Lock"
+                else -> "Arkitak Guardian • Mindful Pause"
+            }
             setTextColor(palette.primaryColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD

@@ -467,17 +467,6 @@ class PanicScreenView(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val headerIcon = ImageView(context).apply {
-            setImageResource(R.drawable.ic_panic_padlock)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = null
-        }
-        panelHeader.addView(
-            headerIcon,
-            LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                marginEnd = dp(8)
-            }
-        )
 
         val panelTitle = TextView(context).apply {
             text = "OWNER DISARM"

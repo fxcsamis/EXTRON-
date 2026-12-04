@@ -399,7 +399,9 @@ private fun GuardianAppHost(
                                 onUpdateLimit = viewModel::updateStrikeDailyLimit,
                                 onToggleCategory = viewModel::toggleStrikeCategory,
                                 onGrantEmergency = viewModel::grantEmergencyException,
-                                onClearEmergency = viewModel::clearEmergencyException
+                                onClearEmergency = viewModel::clearEmergencyException,
+                                onUpdateAddictionConfig = viewModel::updateStrikeAddictionConfig,
+                                onAnalyzeAddictionNow = viewModel::analyzeAddictionNow
                             )
                         }
                         composable<GuardianDestination.ScheduleManagerScreen> {

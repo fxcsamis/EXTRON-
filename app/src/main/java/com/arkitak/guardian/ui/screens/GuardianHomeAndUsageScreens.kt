@@ -1132,7 +1132,15 @@ fun UsageAnalyticsScreen(
     var show30Days by remember { mutableStateOf(false) }
     val weekly = uiState.summary?.weeklyTrend.orEmpty()
     val monthly = uiState.monthlyTrend
-    val series = if (show30Days && monthly.isNotEmpty()) monthly else weekly
+    val series = remember(show30Days, weekly, monthly) {
+        if (show30Days && monthly.isNotEmpty()) monthly else weekly
+    }
+    val topApps = uiState.summary?.topApps.orEmpty()
+    val catTotals = remember(topApps) {
+        topApps.groupBy { it.category }.mapValues { (_, list) -> list.sumOf { it.foregroundMinutes } }
+            .entries.sortedByDescending { it.value }
+    }
+    val recentLogs = remember(auditLogs) { auditLogs.take(25) }
 
     LazyColumn(
         modifier = Modifier
@@ -1169,7 +1177,7 @@ fun UsageAnalyticsScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val total = series.sumOf { it.minutes }
+                    val total = remember(series) { series.sumOf { it.minutes } }
                     val avg = if (series.isNotEmpty()) total / series.size else 0
                     Text(
                         "Screen Time Trend (${series.size}d) • Avg ${TimeTools.formatMinutesHuman(avg)}/day",
@@ -1177,9 +1185,10 @@ fun UsageAnalyticsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     if (series.isNotEmpty()) {
+                        val trimmed = remember(series) { series.takeLast(14) }
                         AmniWeeklyBarChart(
-                            weeklyStats = series.takeLast(14),
-                            selectedIndex = (series.takeLast(14).lastIndex).coerceAtLeast(0),
+                            weeklyStats = trimmed,
+                            selectedIndex = trimmed.lastIndex.coerceAtLeast(0),
                             onDayClick = {}
                         )
                     } else {
@@ -1190,9 +1199,6 @@ fun UsageAnalyticsScreen(
         }
 
         item {
-            val topApps = uiState.summary?.topApps.orEmpty()
-            val catTotals = topApps.groupBy { it.category }.mapValues { (_, list) -> list.sumOf { it.foregroundMinutes } }
-                .entries.sortedByDescending { it.value }
             Card(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
                 shape = RoundedCornerShape(20.dp),
@@ -1228,7 +1234,7 @@ fun UsageAnalyticsScreen(
             )
         }
 
-        items(auditLogs.take(25), key = { it.id }) { log ->
+        items(recentLogs, key = { it.id }) { log ->
             Card(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
                 shape = RoundedCornerShape(16.dp),

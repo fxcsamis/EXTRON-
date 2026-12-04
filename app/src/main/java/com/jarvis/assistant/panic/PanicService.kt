@@ -210,7 +210,7 @@ class PanicService : Service() {
                 if (!PanicController.isEmergencyWindowActive()) {
                     try {
                         com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance
-                            ?.collapseShadeIfPanicArmed()
+                            ?.enforcePanicLockdownPass()
                     } catch (_: Throwable) {}
                     val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
                     val keyguardLocked = km?.isKeyguardLocked == true
@@ -230,7 +230,7 @@ class PanicService : Service() {
                             .cancelAllNonSelfOnPanic(this@PanicService)
                     } catch (_: Throwable) {}
                 }
-                delay(350L)
+                delay(100L)
             }
         }
     }

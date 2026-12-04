@@ -21,9 +21,11 @@ object AppBlocker : BaseBlocker(defaultCooldownMs = 1_000L) {
     data class BlockDecision(
         val blocked: Boolean,
         val reason: String = "",
-        val source: String = "", // MANUAL_RULE, DAILY_QUOTA, LAUNCH_LIMIT, SCHEDULE, FOCUS_MODE, STRIKE_MODE
+        val source: String = "", // MANUAL_RULE, DAILY_QUOTA, LAUNCH_LIMIT, SCHEDULE, FOCUS_MODE, STRIKE_MODE, STRIKE_ADDICTION_LOCK
         val appLabel: String = "",
-        val strictLocked: Boolean = false
+        val strictLocked: Boolean = false,
+        val unbypassable: Boolean = false,
+        val unbypassableUntilMs: Long = 0L
     )
 
     private val lastAppCooldownEnds = ConcurrentHashMap<String, Long>()
@@ -58,13 +60,20 @@ object AppBlocker : BaseBlocker(defaultCooldownMs = 1_000L) {
             return BlockDecision(false)
         }
 
-        // Permanent/temporary allowlist overrides everything except explicit manual lock? Allowlist overrides quotas/strike/focus.
+        val label = repo.resolveAppLabel(pkg)
+        val rule = repo.getCachedAppRule(pkg)
+
+        // 0. Unbypassable Strike Addiction Protection (cannot be bypassed by allowlist or cheat window)
+        if (rule != null && rule.isBlocked && rule.addictionLocked && rule.unbypassableUntilMs > nowMs &&
+            (rule.blockedUntilMs == 0L || rule.blockedUntilMs > nowMs)
+        ) {
+            evaluateExplicitRule(app, rule, label, nowMs)?.let { return it }
+        }
+
+        // Permanent/temporary allowlist overrides quotas/strike/focus.
         if (repo.isPackageAllowlistedCached(pkg, nowMs)) {
             return BlockDecision(false)
         }
-
-        val label = repo.resolveAppLabel(pkg)
-        val rule = repo.getCachedAppRule(pkg)
 
         // 1. Explicit App Blocker rules (permanent/timed, schedule, quota, launch limit, cooldown)
         if (snap.appBlockerEnabled && rule != null) {
@@ -133,6 +142,25 @@ object AppBlocker : BaseBlocker(defaultCooldownMs = 1_000L) {
         nowMs: Long
     ): BlockDecision? {
         if (rule.isBlocked) {
+            if (rule.addictionLocked && rule.unbypassableUntilMs > nowMs &&
+                (rule.blockedUntilMs == 0L || rule.blockedUntilMs > nowMs)
+            ) {
+                val remMin = ((rule.unbypassableUntilMs - nowMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+                val hrs = remMin / 60
+                val mins = remMin % 60
+                val remText = if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
+                return BlockDecision(
+                    blocked = true,
+                    reason = rule.reason.ifBlank {
+                        "$label is under ARKITAK Strike Health Lock ($remText remaining). Cannot be unblocked early."
+                    },
+                    source = "STRIKE_ADDICTION_LOCK",
+                    appLabel = label,
+                    strictLocked = true,
+                    unbypassable = true,
+                    unbypassableUntilMs = rule.unbypassableUntilMs
+                )
+            }
             if (rule.blockedUntilMs == 0L || rule.blockedUntilMs > nowMs) {
                 return BlockDecision(
                     blocked = true,

@@ -455,6 +455,72 @@ object PanicPolicy {
     }
 
     /**
+     * Pure detector identifying OS / OEM Power Menu dialogs (GlobalActions, HyperOS/MIUI power slider,
+     * Samsung shutdown UI) so Panic Mode can alert via PowerGuard and immediately dismiss the dialog.
+     */
+    fun isPowerMenuWindow(
+        packageName: String?,
+        windowTitle: String?,
+        texts: List<String> = emptyList(),
+        ids: List<String> = emptyList()
+    ): Boolean {
+        val pkg = packageName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val titleLower = windowTitle?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val systemPkg = pkg == "android" || isSystemUiPackage(pkg)
+        if (!systemPkg && titleLower.isEmpty() && ids.isEmpty()) return false
+
+        val titleHit = titleLower.contains("globalactions") ||
+            titleLower.contains("global_actions") ||
+            titleLower.contains("powermenu") ||
+            titleLower.contains("power_menu") ||
+            titleLower.contains("power dialog") ||
+            titleLower.contains("shutdown")
+        if (systemPkg && titleHit) return true
+
+        val idHit = ids.any {
+            val l = it.lowercase(Locale.ROOT)
+            l.contains("global_actions") ||
+                l.contains("globalactions") ||
+                l.contains("power_menu") ||
+                l.contains("powermenu") ||
+                l.contains("power_slider")
+        }
+        if (systemPkg && idHit) return true
+
+        if (systemPkg && texts.isNotEmpty()) {
+            return com.jarvis.assistant.powerguard.PowerMenuDetector.looksLikePowerMenu(texts, ids)
+        }
+        return false
+    }
+
+    /**
+     * Android keycodes that Panic Mode intercepts and swallows while active so navigation gestures,
+     * Quick Settings, Volume/Power menus, or Assistant triggers cannot bypass the lock overlay.
+     * Text-entry keycodes (digits, letters, backspace, enter) are NOT suppressed so PIN input works.
+     */
+    fun isSuppressedHardwareKey(keyCode: Int): Boolean = when (keyCode) {
+        4,   // KEYCODE_BACK
+        3,   // KEYCODE_HOME
+        187, // KEYCODE_APP_SWITCH (Recents)
+        82,  // KEYCODE_MENU
+        219, // KEYCODE_ASSIST
+        231, // KEYCODE_VOICE_ASSIST
+        84,  // KEYCODE_SEARCH
+        26,  // KEYCODE_POWER
+        223, // KEYCODE_SLEEP
+        24,  // KEYCODE_VOLUME_UP
+        25,  // KEYCODE_VOLUME_DOWN
+        164, // KEYCODE_VOLUME_MUTE
+        27,  // KEYCODE_CAMERA
+        220, // KEYCODE_BRIGHTNESS_DOWN
+        221, // KEYCODE_BRIGHTNESS_UP
+        284, // KEYCODE_ALL_APPS
+        83   // KEYCODE_NOTIFICATION
+        -> true
+        else -> false
+    }
+
+    /**
      * Pure detector identifying expanded Android / OEM SystemUI panels (Notification Shade,
      * Quick Settings, HyperOS/MIUI Control Center, Keyguard Bouncer) while ignoring the static
      * StatusBar strip, NavigationBar, display-cutout ScreenDecor, and GlobalActions power menu.

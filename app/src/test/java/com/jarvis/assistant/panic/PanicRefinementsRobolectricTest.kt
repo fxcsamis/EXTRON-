@@ -286,6 +286,29 @@ class PanicRefinementsRobolectricTest {
         assertFalse(PanicPolicy.isSystemUiShadeWindow("com.example.otherapp", "Control center", isActive = true, heightPx = 2000))
     }
 
+    @Test
+    fun powerMenuDetection_catchesGlobalActionsAndPowerMenuWithoutBreakingShadeContract() {
+        assertTrue(PanicPolicy.isPowerMenuWindow("com.android.systemui", "GlobalActions"))
+        assertTrue(PanicPolicy.isPowerMenuWindow("android", "Power Dialog"))
+        assertTrue(
+            PanicPolicy.isPowerMenuWindow(
+                packageName = "com.miui.systemui",
+                windowTitle = "",
+                texts = listOf("Power off", "Restart")
+            )
+        )
+        assertTrue(
+            PanicPolicy.isPowerMenuWindow(
+                packageName = "com.android.systemui",
+                windowTitle = "",
+                ids = listOf("com.android.systemui:id/global_actions_view")
+            )
+        )
+        assertFalse(PanicPolicy.isPowerMenuWindow("com.android.systemui", "StatusBar"))
+        assertFalse(PanicPolicy.isPowerMenuWindow("com.example.otherapp", "GlobalActions"))
+        assertFalse(PanicPolicy.isSystemUiShadeWindow("com.android.systemui", "GlobalActions", isActive = true, heightPx = 900))
+    }
+
     /**
      * Constructs a minimal valid GSM 03.40 SMS-DELIVER PDU with 7-bit default alphabet
      * so Android's [Telephony.Sms.Intents.getMessagesFromIntent] decodes sender + body deterministically.

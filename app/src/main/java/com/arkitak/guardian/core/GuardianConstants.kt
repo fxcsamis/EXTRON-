@@ -17,6 +17,9 @@ object GuardianConstants {
     const val NOTIF_ID_ANTI_TAMPER = 6106
 
     const val DEFAULT_STRIKE_LIMIT_MINUTES = 300 // 5 hours default daily threshold
+    const val DEFAULT_STRIKE_PER_APP_ADDICTION_MINUTES = 90 // 1.5h single-app daily addiction trigger
+    const val DEFAULT_STRIKE_PER_APP_LAUNCH_ADDICTION = 35 // 35 launches/day + >=30m usage compulsive trigger
+    const val DEFAULT_STRIKE_ADDICTION_LOCK_HOURS = 12 // 12h unbypassable lock for physical & mental health
     const val STRIKE_WARN_80_PERCENT = 80
     const val STRIKE_WARN_90_PERCENT = 90
     const val STRIKE_ENFORCE_100_PERCENT = 100

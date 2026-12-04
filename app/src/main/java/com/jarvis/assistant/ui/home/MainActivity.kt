@@ -26,6 +26,7 @@ import com.jarvis.assistant.ui.chat.ChatFragment
 import com.jarvis.assistant.ui.settings.SettingsFragment
 import com.jarvis.assistant.util.PermissionHelper
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -124,6 +125,9 @@ class MainActivity : AppCompatActivity() {
 
     private var appliedThemeKey: String = ""
     private var appliedCustomHex: String = ""
+    private var cachedInactiveColor: Int = 0
+    private var cachedActiveTextColor: Int = 0
+    private val tabThemeStamped = mutableMapOf<Int, String>()
 
     fun toggleScreenShare() {
         if (com.jarvis.assistant.vision.ScreenCaptureManager.getInstance().isSharing.value) {
@@ -155,6 +159,7 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         com.jarvis.assistant.util.ThemeManager.applyDynamicBackground(binding.rootMainLayout)
+        resolveDockThemeColors()
 
         val requestedTab = intent?.getIntExtra(EXTRA_INITIAL_TAB, -1) ?: -1
         currentTab = if (requestedTab in TAB_HOME..TAB_UPDATES) {
@@ -325,8 +330,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun resolveDockThemeColors() {
+        val tvMuted = android.util.TypedValue()
+        theme.resolveAttribute(R.attr.themeTextMuted, tvMuted, true)
+        cachedInactiveColor = if (tvMuted.data != 0) tvMuted.data else ContextCompat.getColor(this, R.color.text_subtle)
+
+        val tvPrimary = android.util.TypedValue()
+        theme.resolveAttribute(R.attr.themeTextPrimary, tvPrimary, true)
+        cachedActiveTextColor = if (tvPrimary.data != 0) tvPrimary.data else android.graphics.Color.WHITE
+    }
+
     fun selectTab(tab: Int) {
         val previousTab = currentTab
+        if (previousTab == tab && supportFragmentManager.findFragmentByTag(tagForTab(tab))?.isAdded == true) {
+            return
+        }
         currentTab = tab
 
         val tabs = listOf(
@@ -343,26 +361,29 @@ class MainActivity : AppCompatActivity() {
                     trans.add(R.id.fragmentContainer, frag, tagForTab(tabId))
                 }
                 trans.show(frag)
-            } else if (frag.isAdded) {
+            } else if (frag.isAdded && !frag.isHidden) {
                 trans.hide(frag)
             }
         }
         trans.commitNowAllowingStateLoss()
 
+        val themeSig = "$appliedThemeKey:$appliedCustomHex"
         tabs.forEach { (tabId, frag) ->
             val v = frag.view
             if (v != null) {
                 if (tabId == tab) {
                     v.visibility = View.VISIBLE
-                    com.jarvis.assistant.util.ThemeManager.applyDynamicBackground(v)
+                    if (tabThemeStamped[tabId] != themeSig) {
+                        tabThemeStamped[tabId] = themeSig
+                        com.jarvis.assistant.util.ThemeManager.applyDynamicBackground(v)
+                    }
                     if (previousTab != tab) {
-                        v.alpha = 0f
-                        v.translationX = if (tab > previousTab) 18f else -18f
                         v.animate().cancel()
+                        v.translationX = 0f
+                        v.alpha = 0.85f
                         v.animate()
                             .alpha(1f)
-                            .translationX(0f)
-                            .setDuration(190L)
+                            .setDuration(105L)
                             .setInterpolator(android.view.animation.DecelerateInterpolator())
                             .start()
                     } else {
@@ -380,17 +401,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateDockUI(tab: Int) {
-        val tvAccent = android.util.TypedValue()
-        theme.resolveAttribute(R.attr.themeAccent, tvAccent, true)
-        val activeColor = if (tvAccent.data != 0) tvAccent.data else ContextCompat.getColor(this, R.color.accent_sapphire)
-
-        val tvMuted = android.util.TypedValue()
-        theme.resolveAttribute(R.attr.themeTextMuted, tvMuted, true)
-        val inactiveColor = if (tvMuted.data != 0) tvMuted.data else ContextCompat.getColor(this, R.color.text_subtle)
-
-        val tvPrimary = android.util.TypedValue()
-        theme.resolveAttribute(R.attr.themeTextPrimary, tvPrimary, true)
-        val activeTextColor = if (tvPrimary.data != 0) tvPrimary.data else android.graphics.Color.WHITE
+        if (cachedInactiveColor == 0) resolveDockThemeColors()
+        val inactiveColor = cachedInactiveColor
+        val activeTextColor = cachedActiveTextColor
 
         val navItems = listOf(
             Triple(TAB_HOME, binding.pillTabHome, Pair(binding.ivTabHome, binding.tvTabHome)),
@@ -402,23 +415,22 @@ class MainActivity : AppCompatActivity() {
         navItems.forEach { (tabId, pill, views) ->
             val isSelected = tabId == tab
             val (iv, tv) = views
+            pill.animate().cancel()
             if (isSelected) {
                 pill.setBackgroundResource(R.drawable.bg_dock_item_active)
-                pill.alpha = 0f
-                pill.scaleX = 0.88f
-                pill.scaleY = 0.88f
+                pill.alpha = 0.88f
+                pill.scaleX = 0.96f
+                pill.scaleY = 0.96f
                 pill.animate()
                     .alpha(1f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(240)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(1.2f))
+                    .setDuration(110L)
                     .start()
                 iv.imageTintList = ColorStateList.valueOf(activeTextColor)
                 tv.setTextColor(activeTextColor)
                 tv.alpha = 1f
             } else {
-                pill.animate().cancel()
                 pill.setBackgroundResource(0)
                 pill.alpha = 1f
                 pill.scaleX = 1f
@@ -490,15 +502,7 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     combine(viewModel.isMicMuted, viewModel.conversationState, viewModel.isSessionOn) { isMuted, state, isOn ->
                         Triple(isMuted, state, isOn)
-                    }.collect { (isMuted, state, isOn) ->
-                        val tvAccent = android.util.TypedValue()
-                        theme.resolveAttribute(R.attr.themeAccent, tvAccent, true)
-                        val accentColor = if (tvAccent.data != 0) tvAccent.data else ContextCompat.getColor(this@MainActivity, R.color.accent_sapphire)
-
-                        val tvMuted = android.util.TypedValue()
-                        theme.resolveAttribute(R.attr.themeTextMuted, tvMuted, true)
-                        val inactiveColor = if (tvMuted.data != 0) tvMuted.data else ContextCompat.getColor(this@MainActivity, R.color.text_subtle)
-
+                    }.distinctUntilChanged().collect { (isMuted, state, isOn) ->
                         if (!isOn) {
                             binding.ivTabMic.setImageResource(R.drawable.ic_mic_jarvis)
                             binding.ivTabMic.imageTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#94A3B8"))
@@ -525,9 +529,9 @@ class MainActivity : AppCompatActivity() {
                             binding.pillTabMic.alpha = 1f
                             if (state == ConversationState.LISTENING || state == ConversationState.SPEAKING) {
                                 binding.pillTabMic.animate()
-                                    .scaleX(1.08f)
-                                    .scaleY(1.08f)
-                                    .setDuration(300)
+                                    .scaleX(1.06f)
+                                    .scaleY(1.06f)
+                                    .setDuration(140)
                                     .start()
                             } else {
                                 binding.pillTabMic.animate().cancel()

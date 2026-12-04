@@ -78,7 +78,7 @@ if (isEmbedded) {
   document.body.style.background = "transparent";
 }
 
-const FOV=45, VIS=3.1, ORBIT=36, COUNT=6000;
+const FOV=45, VIS=3.1, ORBIT=24, COUNT=2200;
 const STATES={
   idle:     {scale:1.00,speed:.35,cyan:.35,purple:.45,bright:1.00,glow:.50,ring:.15,wob:0},
   listening:{scale:1.05,speed:.85,cyan:1.00,purple:.25,bright:1.12,glow:.95,ring:.35,wob:0},
@@ -90,7 +90,7 @@ const $=s=>document.querySelector(s);
 const stage=$("#stage"),canvas=$("#c"),shadowEl=$("#shadow");
 
 let renderer;
-try{renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true,powerPreference:"high-performance"});}
+try{renderer=new THREE.WebGLRenderer({canvas,antialias:false,alpha:true,powerPreference:"high-performance"});}
 catch(e){$("#err").style.display="block";stage.style.display="none";return;}
 renderer.setClearColor(0x000000,0);
 const scene=new THREE.Scene();
@@ -149,7 +149,7 @@ void main(){vec2 c=vUv-.5;float d=length(c)*2.,a=atan(c.y,c.x);
   glow=new THREE.Mesh(new THREE.PlaneGeometry(VIS,VIS),glowMat);glow.position.z=-.05;glow.renderOrder=-2;scene.add(glow);
 }
 function createRing(r0,r1,segs,seed,alpha){
-  const m=new THREE.Mesh(new THREE.RingGeometry(r0,r1,128,1),new THREE.ShaderMaterial({
+  const m=new THREE.Mesh(new THREE.RingGeometry(r0,r1,64,1),new THREE.ShaderMaterial({
     vertexShader:"varying vec2 vP;void main(){vP=position.xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
     fragmentShader:`varying vec2 vP;uniform float uAlpha,uSeed,uSegs;uniform vec3 uA,uB,uC;
 void main(){float a=atan(vP.y,vP.x);
@@ -353,7 +353,7 @@ function updateParticles(dt){
 
 /* ---------- Resize / loop ---------- */
 function handleResize(){
-  const w=Math.max(stage.clientWidth,1),h=Math.max(stage.clientHeight,1),pr=Math.min(window.devicePixelRatio,1.5);
+  const w=Math.max(stage.clientWidth,1),h=Math.max(stage.clientHeight,1),pr=Math.min(window.devicePixelRatio,1.25);
   renderer.setPixelRatio(pr);renderer.setSize(w,h,false);
   camera.aspect=w/h;
   const visH=VIS/Math.min(1,w/h),tan=Math.tan(THREE.MathUtils.degToRad(FOV/2));
@@ -361,15 +361,19 @@ function handleResize(){
   pxPerUnit=h/visH;U.uPx.value=h*pr/(2*tan);
   shadowEl.style.top=Math.round(h/2+pxPerUnit*1.2)+"px";
 }
-let last=performance.now();
+let last=performance.now(),rafRunning=false;
 const MIN_FRAME_MS=1000/30; /* 30 fps is enough for the orb and roughly halves GPU load and heat */
 function animate(now){
+  if(document.hidden){rafRunning=false;return;}
   requestAnimationFrame(animate);
-  if(document.hidden) return;
   if(now-last<MIN_FRAME_MS-1) return;
   const dt=Math.min((now-last)/1000,.05);last=now;
   updateOrb(dt);updateParticles(dt);renderer.render(scene,camera);
 }
+function ensureAnimating(){
+  if(!document.hidden&&!rafRunning){rafRunning=true;last=performance.now();requestAnimationFrame(animate);}
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden) ensureAnimating();});
 
 document.querySelectorAll("[data-s]").forEach(b=>b.addEventListener("click",()=>setOrbState(b.dataset.s)));
 document.querySelectorAll("[data-t]").forEach(b=>b.addEventListener("click",()=>applyTheme(b.dataset.t)));
@@ -400,7 +404,7 @@ window.JarvisOrb={
 handleResize();
 applyTheme("light");
 setOrbState("idle");
-requestAnimationFrame(animate);
+ensureAnimating();
 })();
 </script>
 </body>

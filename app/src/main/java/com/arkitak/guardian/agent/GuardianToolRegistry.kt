@@ -207,8 +207,11 @@ object GuardianToolRegistry {
                 "enabled" to prop("BOOLEAN", "Enable (true) or disable (false) Strike Mode. Disabling requires confirmed=true."),
                 "daily_limit_minutes" to prop("INTEGER", "Daily screen-time budget in minutes (30-720, default 300 = 5h)."),
                 "restricted_categories" to prop("STRING", "Comma-separated categories to restrict at 100%: SOCIAL_MEDIA, ENTERTAINMENT, GAMING, CUSTOM_RESTRICTED, COMMUNICATION, PRODUCTIVITY."),
+                "addiction_monitoring_enabled" to prop("BOOLEAN", "Enable daily per-app addiction analysis and unbypassable health locks (default true)."),
+                "per_app_addiction_minutes" to prop("INTEGER", "Single-app daily minutes threshold before enforcing an unbypassable Strike Health Lock (15-480, default 90)."),
+                "per_app_lock_hours" to prop("INTEGER", "Hours an addicted app stays unbypassably locked once triggered (1-72, default 12)."),
                 "force_immediate_strike" to prop("BOOLEAN", "Set true to immediately enforce Strike Mode restrictions."),
-                "grant_emergency_exception" to prop("BOOLEAN", "Set true to grant a temporary respectful emergency/sick exemption."),
+                "grant_emergency_exception" to prop("BOOLEAN", "Set true to grant a temporary respectful emergency/sick exemption for general Strike categories (does NOT unlock unbypassable addiction locks)."),
                 "exception_minutes" to prop("INTEGER", "Duration in minutes for emergency exception (5-720, default 60)."),
                 "reason" to prop("STRING", "Reason logged in strike_events & audit log."),
                 "confirmed" to prop("BOOLEAN", "Required true when disabling Strike Mode or activating immediate strict restrictions."),
@@ -452,6 +455,15 @@ object GuardianToolRegistry {
                     .put("launchLimitPerDay", r.launchLimitPerDay)
                     .put("cooldownSeconds", r.cooldownSeconds)
                     .put("strictLocked", r.strictLocked)
+                    .put("addictionLocked", r.addictionLocked)
+                    .put("unbypassableUntilMs", r.unbypassableUntilMs)
+                    .put(
+                        "unbypassableRemainingMinutes",
+                        if (r.addictionLocked && r.unbypassableUntilMs > nowMs) {
+                            ((r.unbypassableUntilMs - nowMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+                        } else 0
+                    )
+                    .put("lockReasonType", r.lockReasonType)
                     .put("reason", r.reason)
             )
         }
@@ -556,27 +568,78 @@ object GuardianToolRegistry {
             return JSONObject().put("success", true).put("unblockedCount", 0).put("message", "No matching blocked apps found.")
         }
 
-        val anyStrictRule = targets.any { (pkg, _) -> repo.getCachedAppRule(pkg)?.strictLocked == true }
+        val nowMs = System.currentTimeMillis()
+        val unbypassableRules = targets.mapNotNull { (pkg, label) ->
+            repo.isUnbypassableLockActive(pkg, nowMs)?.let { rule ->
+                val remMin = ((rule.unbypassableUntilMs - nowMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+                Triple(pkg, label, remMin)
+            }
+        }
+        val unbypassablePkgs = unbypassableRules.map { it.first }.toSet()
+        val deniedJson = JSONArray().apply {
+            unbypassableRules.forEach { (pkg, label, remMin) ->
+                val rule = repo.isUnbypassableLockActive(pkg, nowMs)
+                put(
+                    JSONObject()
+                        .put("packageName", pkg)
+                        .put("appLabel", label)
+                        .put("remainingMinutes", remMin)
+                        .put("lockedUntilMs", rule?.unbypassableUntilMs ?: 0L)
+                        .put("reason", rule?.reason.orEmpty())
+                )
+            }
+        }
+
+        // If every requested target (or the specific requested app) is under Strike Addiction Health Lock,
+        // refuse unconditionally even when confirmed=true and PIN is provided.
+        val eligibleTargets = targets.filterNot { (pkg, _) -> pkg in unbypassablePkgs }
+        if (eligibleTargets.isEmpty() && unbypassableRules.isNotEmpty()) {
+            val summary = unbypassableRules.joinToString { (_, label, remMin) ->
+                val hrs = remMin / 60
+                val mins = remMin % 60
+                val remStr = if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
+                "$label ($remStr remaining)"
+            }
+            return JSONObject()
+                .put("success", false)
+                .put("unbypassable_lock", true)
+                .put("deniedUnbypassable", deniedJson)
+                .put(
+                    "message",
+                    "UNBLOCK REFUSED: ARKITAK Strike Addiction Protection locked $summary to protect your physical and mental health. Even on explicit request or with Guardian PIN, ARKITAK Guardian cannot unblock it until the lock expires."
+                )
+        }
+
+        val anyStrictRule = eligibleTargets.any { (pkg, _) -> repo.getCachedAppRule(pkg)?.strictLocked == true }
         val gate = StrictModeController.checkMutationAllowed(ctx, isStrictRule = anyStrictRule, pin = pin)
         if (!gate.allowed) {
             return JSONObject()
                 .put("success", false)
                 .put("requires_pin", gate.requiresPin)
                 .put("remainingDelaySeconds", gate.remainingDelaySeconds)
+                .put("deniedUnbypassable", deniedJson)
                 .put("message", gate.message)
         }
 
         val unblocked = mutableListOf<String>()
-        targets.forEach { (pkg, label) ->
-            if (repo.unblockApp(pkg, reason)) {
+        eligibleTargets.forEach { (pkg, label) ->
+            if (repo.unblockApp(pkg, reason, nowMs = nowMs)) {
                 unblocked += "$label ($pkg)"
             }
         }
+        val deniedNote = if (unbypassableRules.isNotEmpty()) {
+            " Skipped unbypassable Strike Addiction locks: ${unbypassableRules.joinToString { it.second }}."
+        } else ""
         return JSONObject()
-            .put("success", true)
+            .put("success", unbypassableRules.isEmpty() || unblocked.isNotEmpty())
             .put("unblockedCount", unblocked.size)
             .put("unblocked", JSONArray(unblocked))
-            .put("message", if (unblocked.isEmpty()) "Target app was not blocked." else "Unblocked ${unblocked.joinToString()}.")
+            .put("unbypassable_lock", unbypassableRules.isNotEmpty())
+            .put("deniedUnbypassable", deniedJson)
+            .put(
+                "message",
+                (if (unblocked.isEmpty()) "Target app was not blocked." else "Unblocked ${unblocked.joinToString()}.") + deniedNote
+            )
     }
 
     private suspend fun handleGetFocusStatus(ctx: Context): JSONObject {
@@ -642,9 +705,12 @@ object GuardianToolRegistry {
         if (grantEx) {
             val mins = args.optInt("exception_minutes", 60).coerceIn(5, 720)
             val status = StrikeModeEngine.grantEmergencyException(ctx, durationMinutes = mins, reason = reason)
+            val addictionNote = if (status.activeAddictionLocksCount > 0) {
+                " Note: ${status.activeAddictionLocksCount} unbypassable addiction health lock(s) (${status.addictedAppsDetected.joinToString()}) remain locked until expiry."
+            } else ""
             return status.toJson()
                 .put("success", true)
-                .put("message", "Emergency exception granted for ${mins}m ($reason).")
+                .put("message", "Emergency exception granted for ${mins}m ($reason).$addictionNote")
         }
 
         val enabled = if (args.has("enabled")) args.optBoolean("enabled", true) else true
@@ -673,6 +739,9 @@ object GuardianToolRegistry {
                 .toSet()
         } else null
         val forceImmediate = args.optBoolean("force_immediate_strike", false)
+        val addictionMon = if (args.has("addiction_monitoring_enabled")) args.optBoolean("addiction_monitoring_enabled", true) else null
+        val perAppAddictionMin = if (args.has("per_app_addiction_minutes")) args.optInt("per_app_addiction_minutes", 90).coerceIn(15, 480) else null
+        val perAppLockHours = if (args.has("per_app_lock_hours")) args.optInt("per_app_lock_hours", 12).coerceIn(1, 72) else null
 
         val status = StrikeModeEngine.activateStrikeMode(
             context = ctx,
@@ -680,13 +749,16 @@ object GuardianToolRegistry {
             dailyLimitMinutes = limit,
             restrictedCategories = cats,
             forceImmediateStrike = forceImmediate,
+            addictionMonitoringEnabled = addictionMon,
+            perAppAddictionMinutes = perAppAddictionMin,
+            perAppLockHours = perAppLockHours,
             reason = reason
         )
         return status.toJson()
             .put("success", true)
             .put(
                 "message",
-                "Strike Mode ${if (status.enabled) "enabled" else "disabled"}: ${status.todayScreenTimeMinutes}m/${status.dailyLimitMinutes}m (${status.usagePercent}%), stage=${status.stage.label}, enforcedNow=${status.enforcedNow}."
+                "Strike Mode ${if (status.enabled) "enabled" else "disabled"}: ${status.todayScreenTimeMinutes}m/${status.dailyLimitMinutes}m (${status.usagePercent}%), stage=${status.stage.label}, enforcedNow=${status.enforcedNow}, activeAddictionLocks=${status.activeAddictionLocksCount}."
             )
     }
 
@@ -709,7 +781,7 @@ object GuardianToolRegistry {
             .put("recentEvents", eventsArr)
             .put(
                 "message",
-                "Strike Mode ${if (status.enabled) "ON" else "OFF"}: ${status.todayScreenTimeMinutes}m / ${status.dailyLimitMinutes}m (${status.usagePercent}%), stage=${status.stage.label}, enforcedNow=${status.enforcedNow}."
+                "Strike Mode ${if (status.enabled) "ON" else "OFF"}: ${status.todayScreenTimeMinutes}m / ${status.dailyLimitMinutes}m (${status.usagePercent}%), stage=${status.stage.label}, enforcedNow=${status.enforcedNow}, activeAddictionLocks=${status.activeAddictionLocksCount} (${status.addictedAppsDetected.joinToString().ifBlank { "none" }})."
             )
     }
 

@@ -2,13 +2,19 @@ package com.arkitak.guardian
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.arkitak.guardian.agent.GuardianToolRegistry
 import com.arkitak.guardian.analytics.GuardianStatsEngine
+import com.arkitak.guardian.blocker.AppBlocker
 import com.arkitak.guardian.core.GuardianConstants
 import com.arkitak.guardian.data.GuardianAppCategory
 import com.arkitak.guardian.data.GuardianRepository
+import com.arkitak.guardian.data.ScheduleRecurrence
+import com.arkitak.guardian.data.ScheduleRuleEntity
 import com.arkitak.guardian.data.StrikeStage
+import com.arkitak.guardian.security.StrictModeController
 import com.arkitak.guardian.strike.StrikeModeEngine
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,14 +35,18 @@ class StrikeModeEngineTest {
     fun setUp() = runBlocking {
         context = ApplicationProvider.getApplicationContext()
         StrikeModeEngine.todayMinutesOverrideForTest = null
+        AppBlocker.packageMinutesOverrideForTest = null
         StrikeModeEngine.setTodayMinutesCache(0)
+        StrictModeController.clearUnlockRequest(context)
         GuardianRepository.resetAllForTest(context)
     }
 
     @After
     fun tearDown() = runBlocking {
         StrikeModeEngine.todayMinutesOverrideForTest = null
+        AppBlocker.packageMinutesOverrideForTest = null
         StrikeModeEngine.setTodayMinutesCache(0)
+        StrictModeController.clearUnlockRequest(context)
         GuardianRepository.resetAllForTest(context)
     }
 
@@ -132,5 +142,85 @@ class StrikeModeEngineTest {
         assertEquals(StrikeStage.STRIKE_ENFORCED_100, summary.strikeStatus.stage)
         assertTrue(summary.strikeStatus.enforcedNow)
         assertTrue(summary.strikeStatus.restrictedCategories.isEmpty())
+    }
+
+    @Test
+    fun dailyPerAppAddictionTriggersUnbypassableHealthLockUntilExpiry() = runBlocking {
+        val now = System.currentTimeMillis()
+        val repo = GuardianRepository.getInstance(context)
+        StrictModeController.setPin(context, "9876")
+        repo.dataStore.markPinVerifiedForSession(durationMs = 60_000L, nowMs = now)
+
+        StrikeModeEngine.todayMinutesOverrideForTest = 120
+        AppBlocker.packageMinutesOverrideForTest = { pkg ->
+            if (pkg == "com.instagram.android") 95 else 10
+        }
+
+        val status = StrikeModeEngine.activateStrikeMode(
+            context = context,
+            enabled = true,
+            dailyLimitMinutes = 300,
+            addictionMonitoringEnabled = true,
+            perAppAddictionMinutes = 90,
+            perAppLockHours = 6,
+            reason = "Enable health addiction protection",
+            nowMs = now
+        )
+        assertEquals(1, status.activeAddictionLocksCount)
+        assertTrue(status.addictedAppsDetected.any { it.contains("com.instagram.android") })
+
+        val decision = AppBlocker.evaluateApp(context, "com.instagram.android", nowMs = now + 1_000L)
+        assertTrue(decision.blocked)
+        assertTrue(decision.unbypassable)
+        assertEquals("STRIKE_ADDICTION_LOCK", decision.source)
+        assertTrue(decision.unbypassableUntilMs > now)
+
+        // Cannot bypass via allowlist
+        assertFalse(repo.setAllowlisted("com.instagram.android", allow = true, reason = "Try allowlist", nowMs = now + 2_000L))
+        assertTrue(AppBlocker.evaluateApp(context, "com.instagram.android", nowMs = now + 2_000L).blocked)
+
+        // Cannot bypass via CHEAT schedule
+        repo.upsertScheduleRule(
+            ScheduleRuleEntity(
+                id = "cheat_ig_test",
+                title = "Cheat Window",
+                domainType = "APP",
+                targetsCsv = "com.instagram.android",
+                ruleType = "CHEAT",
+                recurrence = ScheduleRecurrence.DAILY.name,
+                startMinute = 0,
+                endMinute = 1439,
+                selectedDaysCsv = "1,2,3,4,5,6,7",
+                isEnabled = true
+            )
+        )
+        assertTrue(AppBlocker.evaluateApp(context, "com.instagram.android", nowMs = now + 3_000L).blocked)
+
+        // Cannot bypass via Emergency Exception
+        StrikeModeEngine.grantEmergencyException(context, durationMinutes = 30, reason = "Try bypass", nowMs = now + 4_000L)
+        assertTrue(AppBlocker.evaluateApp(context, "com.instagram.android", nowMs = now + 4_500L).blocked)
+
+        // Cannot bypass via Repository.unblockApp
+        assertFalse(repo.unblockApp("com.instagram.android", reason = "User wants unlock", nowMs = now + 5_000L))
+        assertTrue(AppBlocker.evaluateApp(context, "com.instagram.android", nowMs = now + 5_000L).blocked)
+
+        // Cannot bypass via ARKITAK Guardian AI unblock tool even with confirmed=true and valid PIN
+        val toolResult = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_UNBLOCK_APP,
+            context,
+            JSONObject()
+                .put("package_name", "com.instagram.android")
+                .put("confirmed", true)
+                .put("pin", "9876")
+                .put("reason", "Please unlock Instagram")
+        )
+        assertFalse(toolResult.optBoolean("success", true))
+        assertTrue(toolResult.optBoolean("unbypassable_lock", false))
+        assertTrue(AppBlocker.evaluateApp(context, "com.instagram.android", nowMs = now + 6_000L).blocked)
+
+        // Once the unbypassable health lock timer expires, blocking clears and unblock succeeds
+        val afterExpiry = decision.unbypassableUntilMs + 1_000L
+        assertFalse(AppBlocker.evaluateApp(context, "com.instagram.android", nowMs = afterExpiry).blocked)
+        assertTrue(repo.unblockApp("com.instagram.android", reason = "Expired health lock cleanup", nowMs = afterExpiry))
     }
 }

@@ -2,11 +2,15 @@ package com.jarvis.assistant.panic
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -48,7 +52,10 @@ class PanicLockActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
-        window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_SECURE
+        )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
@@ -67,6 +74,7 @@ class PanicLockActivity : ComponentActivity() {
         }
         screenView = view
         setContentView(view.root)
+        applySystemGestureExclusion(view.root)
 
         if (com.jarvis.assistant.admin.DeviceOwnerManager.suppressionMode(this) ==
             com.jarvis.assistant.admin.PanicSuppressionMode.LOCK_TASK &&
@@ -99,9 +107,39 @@ class PanicLockActivity : ComponentActivity() {
         }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (PanicController.isArmed(this) &&
+            !PanicController.isEmergencyWindowActive() &&
+            PanicPolicy.isSuppressedHardwareKey(event.keyCode)
+        ) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applyEdgeToEdgeFullscreen()
+    }
+
+    private fun applySystemGestureExclusion(target: View) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val edgePx = (48f * resources.displayMetrics.density).toInt().coerceAtLeast(64)
+        val updateRects = { v: View ->
+            val w = v.width
+            val h = v.height
+            if (w > 0 && h > 0) {
+                ViewCompat.setSystemGestureExclusionRects(
+                    v,
+                    listOf(
+                        Rect(0, 0, edgePx.coerceAtMost(w), h),
+                        Rect((w - edgePx).coerceAtLeast(0), 0, w, h)
+                    )
+                )
+            }
+        }
+        target.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> updateRects(v) }
+        updateRects(target)
     }
 
     private fun applyEdgeToEdgeFullscreen() {

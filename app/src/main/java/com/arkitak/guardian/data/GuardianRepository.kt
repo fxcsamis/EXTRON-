@@ -144,6 +144,22 @@ class GuardianRepository private constructor(private val context: Context) {
 
     fun getCachedSchedules(): Collection<ScheduleRuleEntity> = scheduleRulesCache.values
 
+    suspend fun isUnbypassableLockActive(
+        packageName: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): AppBlockRuleEntity? {
+        val cleanPkg = packageName.trim()
+        val rule = db.appRuleDao().getByPackage(cleanPkg)
+            ?: appRulesCache[cleanPkg]
+            ?: return null
+        val notExpired = rule.blockedUntilMs == 0L || rule.blockedUntilMs > nowMs
+        return if (rule.isBlocked && rule.addictionLocked && rule.unbypassableUntilMs > nowMs && notExpired) {
+            rule
+        } else {
+            null
+        }
+    }
+
     suspend fun blockApp(
         packageName: String,
         appLabel: String? = null,
@@ -152,29 +168,52 @@ class GuardianRepository private constructor(private val context: Context) {
         launchLimitPerDay: Int = 0,
         cooldownSeconds: Int = 0,
         strictLocked: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+        unbypassableMinutes: Int = 0,
+        addictionLocked: Boolean = false,
+        lockReasonType: String = "",
         reason: String = "Blocked via Arkitak Guardian"
     ): AppBlockRuleEntity {
         val cleanPkg = packageName.trim()
         val label = appLabel?.takeIf { it.isNotBlank() } ?: resolveAppLabel(cleanPkg)
-        val now = System.currentTimeMillis()
-        val until = if (durationMinutes > 0) now + durationMinutes * 60_000L else 0L
+        val reqUntil = if (durationMinutes > 0) nowMs + durationMinutes * 60_000L else 0L
+        val reqUnbypassableUntil = if (unbypassableMinutes > 0) nowMs + unbypassableMinutes * 60_000L else 0L
         val rule = cacheSyncMutex.withLock {
             val existing = db.appRuleDao().getByPackage(cleanPkg)
+            val existingUnbypassableActive = existing != null && existing.addictionLocked && existing.unbypassableUntilMs > nowMs
+            val effectiveAddictionLocked = addictionLocked || existingUnbypassableActive
+            val effectiveUnbypassableUntil = maxOf(
+                if (existingUnbypassableActive) existing!!.unbypassableUntilMs else 0L,
+                reqUnbypassableUntil
+            )
+            val baseUntil = when {
+                reqUntil > 0L && effectiveUnbypassableUntil > 0L -> maxOf(reqUntil, effectiveUnbypassableUntil)
+                effectiveUnbypassableUntil > 0L && durationMinutes == 0 -> effectiveUnbypassableUntil
+                else -> reqUntil
+            }
+            val effectiveReasonType = when {
+                lockReasonType.isNotBlank() -> lockReasonType
+                existingUnbypassableActive -> existing?.lockReasonType.orEmpty()
+                else -> ""
+            }
             val built = AppBlockRuleEntity(
                 packageName = cleanPkg,
                 appLabel = label,
                 category = existing?.category ?: AppCategoryClassifier.classify(cleanPkg, label).name,
                 isBlocked = true,
-                blockedUntilMs = until,
+                blockedUntilMs = baseUntil,
                 dailyLimitMinutes = if (dailyLimitMinutes > 0) dailyLimitMinutes else (existing?.dailyLimitMinutes ?: 0),
                 launchLimitPerDay = if (launchLimitPerDay > 0) launchLimitPerDay else (existing?.launchLimitPerDay ?: 0),
                 cooldownSeconds = if (cooldownSeconds > 0) cooldownSeconds else (existing?.cooldownSeconds ?: 0),
                 scheduleStartMinute = existing?.scheduleStartMinute ?: -1,
                 scheduleEndMinute = existing?.scheduleEndMinute ?: -1,
                 scheduleDaysCsv = existing?.scheduleDaysCsv ?: "",
-                strictLocked = strictLocked || (existing?.strictLocked ?: false),
+                strictLocked = strictLocked || effectiveAddictionLocked || (existing?.strictLocked ?: false),
+                unbypassableUntilMs = effectiveUnbypassableUntil,
+                addictionLocked = effectiveAddictionLocked,
+                lockReasonType = effectiveReasonType,
                 reason = reason,
-                updatedAtMs = now
+                updatedAtMs = nowMs
             )
             db.appRuleDao().upsert(built)
             appRulesCache = appRulesCache + (cleanPkg to built)
@@ -182,27 +221,38 @@ class GuardianRepository private constructor(private val context: Context) {
         }
         GuardianAuditLogger.logBlocking(
             appCtx,
-            domainType = "APP",
+            domainType = if (rule.addictionLocked) "STRIKE_MODE" else "APP",
             target = cleanPkg,
-            action = "BLOCK_ADDED",
+            action = if (rule.addictionLocked) "ADDICTION_LOCK_ADDED" else "BLOCK_ADDED",
             source = "REPOSITORY",
-            details = "label=$label, durationMin=$durationMinutes, reason=$reason"
+            details = "label=$label, durationMin=$durationMinutes, unbypassableMin=$unbypassableMinutes, reason=$reason"
         )
         return rule
     }
 
-    suspend fun unblockApp(packageName: String, reason: String = "Unblocked by user"): Boolean {
+    suspend fun unblockApp(
+        packageName: String,
+        reason: String = "Unblocked by user",
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
         val cleanPkg = packageName.trim()
+        var deniedByAddictionLock = false
         val existed = cacheSyncMutex.withLock {
             val existing = db.appRuleDao().getByPackage(cleanPkg)
-            if (existing != null) {
+            if (existing != null && existing.isBlocked && existing.addictionLocked && existing.unbypassableUntilMs > nowMs) {
+                deniedByAddictionLock = true
+                false
+            } else if (existing != null) {
                 if (existing.dailyLimitMinutes > 0 || existing.launchLimitPerDay > 0) {
                     val updated = existing.copy(
                         isBlocked = false,
                         blockedUntilMs = 0L,
                         strictLocked = false,
+                        unbypassableUntilMs = 0L,
+                        addictionLocked = false,
+                        lockReasonType = "",
                         reason = reason,
-                        updatedAtMs = System.currentTimeMillis()
+                        updatedAtMs = nowMs
                     )
                     db.appRuleDao().upsert(updated)
                     appRulesCache = appRulesCache + (cleanPkg to updated)
@@ -210,10 +260,22 @@ class GuardianRepository private constructor(private val context: Context) {
                     db.appRuleDao().deleteByPackage(cleanPkg)
                     appRulesCache = appRulesCache - cleanPkg
                 }
+                true
             } else {
                 appRulesCache = appRulesCache - cleanPkg
+                false
             }
-            existing != null
+        }
+        if (deniedByAddictionLock) {
+            GuardianAuditLogger.logBlocking(
+                appCtx,
+                domainType = "STRIKE_MODE",
+                target = cleanPkg,
+                action = "UNBLOCK_DENIED_ADDICTION_LOCK",
+                source = "REPOSITORY",
+                details = "Refused unblock request ($reason): unbypassable Strike Addiction Protection still active"
+            )
+            return false
         }
         GuardianAuditLogger.logBlocking(
             appCtx,
@@ -251,8 +313,24 @@ class GuardianRepository private constructor(private val context: Context) {
         }
     }
 
-    suspend fun setAllowlisted(packageName: String, allow: Boolean, reason: String = "Allowlisted") {
+    suspend fun setAllowlisted(
+        packageName: String,
+        allow: Boolean,
+        reason: String = "Allowlisted",
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
         val cleanPkg = packageName.trim()
+        if (allow && isUnbypassableLockActive(cleanPkg, nowMs) != null) {
+            GuardianAuditLogger.logBlocking(
+                appCtx,
+                domainType = "STRIKE_MODE",
+                target = cleanPkg,
+                action = "ALLOWLIST_DENIED_ADDICTION_LOCK",
+                source = "REPOSITORY",
+                details = "Cannot allowlist an app under active Strike Addiction Protection"
+            )
+            return false
+        }
         cacheSyncMutex.withLock {
             if (allow) {
                 val item = AppAllowlistEntity(
@@ -268,6 +346,7 @@ class GuardianRepository private constructor(private val context: Context) {
                 allowlistCache = allowlistCache - cleanPkg
             }
         }
+        return true
     }
 
     suspend fun addWebsiteRule(
