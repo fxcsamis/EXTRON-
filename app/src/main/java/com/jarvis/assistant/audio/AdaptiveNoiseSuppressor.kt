@@ -23,9 +23,9 @@ class AdaptiveNoiseSuppressor(
     companion object {
         // ~95 Hz first-order high-pass filter at 16 kHz: strips wind, fan drone, table thumps, and DC offset.
         private const val HPF_ALPHA = 0.963f
-        private const val INITIAL_NOISE_FLOOR_RMS = 160f
-        private const val MIN_NOISE_FLOOR_RMS = 50f
-        private const val MAX_NOISE_FLOOR_RMS = 620f
+        private const val INITIAL_NOISE_FLOOR_RMS = 115f
+        private const val MIN_NOISE_FLOOR_RMS = 45f
+        private const val MAX_NOISE_FLOOR_RMS = 580f
         private const val SUPPRESSED_GAIN = 0.04f // -28 dB background noise attenuation
         private const val HANGOVER_FRAMES = 28    // 28 * 20ms = 560ms hangover for natural inter-word gaps
     }
@@ -116,18 +116,18 @@ class AdaptiveNoiseSuppressor(
         val frameRms = sqrt(sumSquares / sampleCount).toFloat()
         val rawFreq = AudioUtils.analyzeFrequency(hpfBytes, safeLen, sampleRate)
 
-        // Human voice occupies 80-1600 Hz ZCR range with meaningful mid-band formant energy.
-        val hasVocalFormants = (rawFreq.mid >= 0.020f && rawFreq.mid >= rawFreq.bass * 0.45f) ||
-            (rawFreq.pitchHz in 115f..1500f && rawFreq.amplitude >= 0.06f && rawFreq.mid >= rawFreq.bass * 0.40f)
-        val strongDirectSpeech = frameRms > maxOf(340f, noiseFloorRms * 2.8f)
+        // Human voice occupies 85-1650 Hz ZCR range with meaningful mid-band formant energy.
+        val hasVocalFormants = (rawFreq.mid >= 0.014f && rawFreq.mid >= rawFreq.bass * 0.40f) ||
+            (rawFreq.pitchHz in 105f..1650f && rawFreq.amplitude >= 0.04f && rawFreq.mid >= rawFreq.bass * 0.35f)
+        val strongDirectSpeech = frameRms > maxOf(280f, noiseFloorRms * 2.4f)
 
-        val openThreshold = maxOf(190f, noiseFloorRms * 2.25f)
-        val holdThreshold = maxOf(130f, noiseFloorRms * 1.60f)
+        val openThreshold = maxOf(145f, noiseFloorRms * 1.85f)
+        val holdThreshold = maxOf(95f, noiseFloorRms * 1.35f)
 
         val frameHasSpeech = if (!isGateOpen) {
             frameRms > openThreshold && (hasVocalFormants || strongDirectSpeech)
         } else {
-            frameRms > holdThreshold || (hasVocalFormants && frameRms > noiseFloorRms * 1.35f)
+            frameRms > holdThreshold || (hasVocalFormants && frameRms > noiseFloorRms * 1.20f)
         }
 
         if (frameHasSpeech) {

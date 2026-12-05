@@ -11,7 +11,7 @@ import com.arkitak.guardian.data.GuardianRepository
 import com.arkitak.guardian.website.WebsiteBlockerDetector
 import java.util.Locale
 
-object ReelBlocker : BaseBlocker(defaultCooldownMs = 850L) {
+object ReelBlocker : BaseBlocker(defaultCooldownMs = 2_400L) {
 
     data class ReelDetection(
         val detected: Boolean,
@@ -53,9 +53,7 @@ object ReelBlocker : BaseBlocker(defaultCooldownMs = 850L) {
         "reel_watch_fragment_root",
         "reel_watch_container",
         "reel_progress_bar",
-        "reel_pivot_button",
-        "shorts_player_view_container",
-        "shorts_pivot_button"
+        "shorts_player_view_container"
     )
 
     private val FB_REELS_VIEW_IDS = listOf(
@@ -154,9 +152,13 @@ object ReelBlocker : BaseBlocker(defaultCooldownMs = 850L) {
                         ReelDetection(true, "YouTube", "youtube_shorts")
                     } else {
                         val scan = scanTreeMarkers(root, maxDepth = 18, maxNodes = 260)
-                        val isYtShorts = scan.matchesAnyIdSubstring(YT_SHORTS_ID_MARKERS) ||
-                            scan.selectedTabEquals("shorts") ||
-                            scan.looksLikeYouTubeShortsPlayer()
+                        val isExplicitShortsPlayer = scan.matchesAnyIdSubstring(YT_SHORTS_ID_MARKERS) ||
+                            scan.selectedTabEquals("shorts")
+                        val isYtShorts = if (scan.hasRegularWatchPlayer && !isExplicitShortsPlayer) {
+                            false
+                        } else {
+                            isExplicitShortsPlayer || scan.looksLikeYouTubeShortsPlayer()
+                        }
                         if (isYtShorts) {
                             ReelDetection(true, "YouTube", "youtube_shorts")
                         } else {

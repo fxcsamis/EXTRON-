@@ -254,7 +254,7 @@ object ArkitakToolCatalog {
             n in setOf("file_manager", "memory_storage", "send_file_to_telegram") -> perms += "MANAGE_EXTERNAL_STORAGE"
             n == "read_unread_messages" || n == "notifications_list" -> perms += "BIND_NOTIFICATION_LISTENER_SERVICE"
             n == "life_activity_monitor" || n in setOf("guardian_get_dashboard", "guardian_get_daily_screen_time", "guardian_get_app_usage", "guardian_get_usage_report", "guardian_get_strike_mode_status") -> perms += "PACKAGE_USAGE_STATS"
-            n in setOf("guardian_block_app", "guardian_start_focus", "guardian_activate_strike_mode", "guardian_add_website_rule") -> perms += "BIND_ACCESSIBILITY_SERVICE"
+            n in setOf("guardian_block_app", "guardian_configure_app_blocker", "guardian_configure_protection", "guardian_configure_reels_blocker", "guardian_start_focus", "guardian_activate_strike_mode", "guardian_add_website_rule") -> perms += "BIND_ACCESSIBILITY_SERVICE"
             n == "voice_auth_status" -> perms += "RECORD_AUDIO"
             n in setOf("gaming_monitor_control", "gaming_overlay_config", "gaming_gesture_lock") -> perms += "SYSTEM_ALERT_WINDOW"
             d.contains("overlay") || n == "open_chat_window" -> perms += "SYSTEM_ALERT_WINDOW"
@@ -271,7 +271,7 @@ object ArkitakToolCatalog {
             "click_ui_element", "type_text", "scroll_screen", "press_key", "inspect_screen",
             "browse_and_extract", "open_facebook_story", "check_messenger_unread",
             "youtube_accessibility_action", "unlock_phone", "unlock_app",
-            "guardian_block_app", "guardian_start_focus", "guardian_activate_strike_mode"
+            "guardian_block_app", "guardian_configure_app_blocker", "guardian_configure_protection", "guardian_configure_reels_blocker", "guardian_start_focus", "guardian_activate_strike_mode"
         )
         val needsNetwork = n in setOf(
             "open_website", "search_in_chrome", "builtin_chrome_search", "browse_and_extract",

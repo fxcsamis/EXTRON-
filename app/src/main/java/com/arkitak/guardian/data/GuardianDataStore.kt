@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 object GuardianKeys {
     val MONITORING_ENABLED = booleanPreferencesKey("monitoring_enabled")
     val APP_BLOCKER_ENABLED = booleanPreferencesKey("app_blocker_enabled")
+    val APP_BLOCK_DIRECT_BACK = booleanPreferencesKey("app_block_direct_back")
     val WEBSITE_BLOCKER_ENABLED = booleanPreferencesKey("website_blocker_enabled")
     val KEYWORD_FILTER_ENABLED = booleanPreferencesKey("keyword_filter_enabled")
     val DNS_VPN_ENABLED = booleanPreferencesKey("dns_vpn_enabled")
@@ -74,13 +75,14 @@ object GuardianKeys {
 data class GuardianSettingsSnapshot(
     val monitoringEnabled: Boolean = true,
     val appBlockerEnabled: Boolean = true,
+    val appBlockDirectBack: Boolean = true,
     val websiteBlockerEnabled: Boolean = true,
     val keywordFilterEnabled: Boolean = true,
     val dnsVpnEnabled: Boolean = false,
     val adultPackEnabled: Boolean = true,
     val safeSearchEnforced: Boolean = true,
     val reelsBlockerEnabled: Boolean = true,
-    val reelsResponseMode: Int = GuardianConstants.RESPONSE_PAUSE_MINDFUL,
+    val reelsResponseMode: Int = GuardianConstants.RESPONSE_BACK,
     val reelsYoutubeEnabled: Boolean = true,
     val reelsInstagramEnabled: Boolean = true,
     val reelsTiktokEnabled: Boolean = true,
@@ -171,13 +173,14 @@ class GuardianDataStore(private val context: Context) {
         return GuardianSettingsSnapshot(
             monitoringEnabled = hotSp.getBoolean("monitoring_enabled", true),
             appBlockerEnabled = hotSp.getBoolean("app_blocker_enabled", true),
+            appBlockDirectBack = hotSp.getBoolean("app_block_direct_back", true),
             websiteBlockerEnabled = hotSp.getBoolean("website_blocker_enabled", true),
             keywordFilterEnabled = hotSp.getBoolean("keyword_filter_enabled", true),
             dnsVpnEnabled = hotSp.getBoolean("dns_vpn_enabled", false),
             adultPackEnabled = hotSp.getBoolean("adult_pack_enabled", true),
             safeSearchEnforced = hotSp.getBoolean("safe_search_enforced", true),
             reelsBlockerEnabled = hotSp.getBoolean("reels_blocker_enabled", true),
-            reelsResponseMode = hotSp.getInt("reels_response_mode", GuardianConstants.RESPONSE_PAUSE_MINDFUL),
+            reelsResponseMode = hotSp.getInt("reels_response_mode", GuardianConstants.RESPONSE_BACK),
             reelsYoutubeEnabled = hotSp.getBoolean("reels_youtube_enabled", true),
             reelsInstagramEnabled = hotSp.getBoolean("reels_instagram_enabled", true),
             reelsTiktokEnabled = hotSp.getBoolean("reels_tiktok_enabled", true),
@@ -271,13 +274,14 @@ class GuardianDataStore(private val context: Context) {
     private fun fromPrefs(p: Preferences): GuardianSettingsSnapshot = GuardianSettingsSnapshot(
         monitoringEnabled = p[GuardianKeys.MONITORING_ENABLED] ?: true,
         appBlockerEnabled = p[GuardianKeys.APP_BLOCKER_ENABLED] ?: true,
+        appBlockDirectBack = p[GuardianKeys.APP_BLOCK_DIRECT_BACK] ?: true,
         websiteBlockerEnabled = p[GuardianKeys.WEBSITE_BLOCKER_ENABLED] ?: true,
         keywordFilterEnabled = p[GuardianKeys.KEYWORD_FILTER_ENABLED] ?: true,
         dnsVpnEnabled = p[GuardianKeys.DNS_VPN_ENABLED] ?: false,
         adultPackEnabled = p[GuardianKeys.ADULT_PACK_ENABLED] ?: true,
         safeSearchEnforced = p[GuardianKeys.SAFE_SEARCH_ENFORCED] ?: true,
         reelsBlockerEnabled = p[GuardianKeys.REELS_BLOCKER_ENABLED] ?: true,
-        reelsResponseMode = p[GuardianKeys.REELS_RESPONSE_MODE] ?: GuardianConstants.RESPONSE_PAUSE_MINDFUL,
+        reelsResponseMode = p[GuardianKeys.REELS_RESPONSE_MODE] ?: GuardianConstants.RESPONSE_BACK,
         reelsYoutubeEnabled = p[GuardianKeys.REELS_YOUTUBE_ENABLED] ?: true,
         reelsInstagramEnabled = p[GuardianKeys.REELS_INSTAGRAM_ENABLED] ?: true,
         reelsTiktokEnabled = p[GuardianKeys.REELS_TIKTOK_ENABLED] ?: true,
@@ -321,6 +325,7 @@ class GuardianDataStore(private val context: Context) {
         val editor = hotSp.edit()
             .putBoolean("monitoring_enabled", s.monitoringEnabled)
             .putBoolean("app_blocker_enabled", s.appBlockerEnabled)
+            .putBoolean("app_block_direct_back", s.appBlockDirectBack)
             .putBoolean("website_blocker_enabled", s.websiteBlockerEnabled)
             .putBoolean("keyword_filter_enabled", s.keywordFilterEnabled)
             .putBoolean("dns_vpn_enabled", s.dnsVpnEnabled)

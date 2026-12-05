@@ -40,6 +40,7 @@ class GuardianPipelineAndOverlayTest {
         shadowOf(Looper.getMainLooper()).idle()
         GuardianAccessibilityPipeline.resetForTest()
         ReelBlocker.clearAllCooldowns()
+        AppBlocker.clockOverrideMs = null
         AppBlocker.clearAllCooldowns()
         GuardianRepository.resetAllForTest(context)
     }
@@ -51,6 +52,7 @@ class GuardianPipelineAndOverlayTest {
         shadowOf(Looper.getMainLooper()).idle()
         GuardianAccessibilityPipeline.resetForTest()
         ReelBlocker.clearAllCooldowns()
+        AppBlocker.clockOverrideMs = null
         AppBlocker.clearAllCooldowns()
         GuardianRepository.resetAllForTest(context)
     }
@@ -99,7 +101,7 @@ class GuardianPipelineAndOverlayTest {
     }
 
     @Test
-    fun accessibilityPipelineInterceptsYouTubeShortsClickAndTikTokLaunchWithOverlayUnderDefaultMode() = runBlocking {
+    fun accessibilityPipelinePerformsSingleStepBackWithoutOverlayForReelsUnderDefaultMode() = runBlocking {
         val repo = GuardianRepository.getInstance(context)
         repo.warmCaches()
         ShadowSettings.setCanDrawOverlays(true)
@@ -107,7 +109,7 @@ class GuardianPipelineAndOverlayTest {
         var backCalled = 0
         var homeCalled = 0
 
-        // Simulate user tapping the Shorts tab in YouTube (TYPE_VIEW_CLICKED -> immediate trigger)
+        // Simulate user tapping into YouTube Shorts (TYPE_VIEW_CLICKED -> strict 1-step back, ZERO Paused overlay)
         val ytRoot = AccessibilityNodeInfo.obtain().apply { packageName = "com.google.android.youtube" }
         shadowOf(ytRoot).addChild(AccessibilityNodeInfo.obtain().apply {
             packageName = "com.google.android.youtube"
@@ -126,13 +128,25 @@ class GuardianPipelineAndOverlayTest {
         )
         shadowOf(Looper.getMainLooper()).idle()
 
-        assertTrue("Expected YouTube Shorts interception overlay", GuardianOverlayManager.isShowing())
-        assertEquals("REELS_MINDFUL_PAUSE", GuardianOverlayManager.lastShownSource)
-        assertTrue("Expected performBack on Mindful Pause", backCalled >= 1)
+        assertFalse("Reels Blocker must NEVER show Paused overlay", GuardianOverlayManager.isShowing())
+        assertEquals("Expected strictly 1 performBack call for YouTube Shorts", 1, backCalled)
+        assertEquals("Expected zero performHome calls so main app stays open", 0, homeCalled)
 
-        // Reset cooldown & overlay, then verify TikTok window launch triggers immediately too
-        GuardianOverlayManager.dismiss()
+        // Rapid follow-up window change in YouTube Shorts within cooldown must NOT fire repeated back gestures
+        GuardianAccessibilityPipeline.onAccessibilityEvent(
+            context = context,
+            packageName = "com.google.android.youtube",
+            className = "com.google.android.youtube.HomeActivity",
+            eventType = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            rootNode = ytRoot,
+            isHomeOrSystemCover = false,
+            performBack = { backCalled++ },
+            performHome = { homeCalled++ }
+        )
         shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Cooldown must prevent repeated back gestures", 1, backCalled)
+
+        // Reset cooldown & verify TikTok also gets clean 1-step back with zero overlay
         ReelBlocker.clearAllCooldowns()
         GuardianAccessibilityPipeline.resetForTest()
 
@@ -148,8 +162,97 @@ class GuardianPipelineAndOverlayTest {
         )
         shadowOf(Looper.getMainLooper()).idle()
 
-        assertTrue("Expected TikTok interception overlay", GuardianOverlayManager.isShowing())
-        assertEquals("YouTube" == GuardianOverlayManager.lastShownTargetName, false)
-        assertEquals("TikTok Reels/Shorts", GuardianOverlayManager.lastShownTargetName)
+        assertFalse("TikTok Reels Blocker must NEVER show Paused overlay", GuardianOverlayManager.isShowing())
+        assertEquals(2, backCalled)
+        assertEquals(0, homeCalled)
+    }
+
+    @Test
+    fun youtubeHomePivotButtonDoesNotFalseTriggerReelsLoop() = runBlocking {
+        val repo = GuardianRepository.getInstance(context)
+        repo.warmCaches()
+        ShadowSettings.setCanDrawOverlays(true)
+
+        var backCalled = 0
+        var homeCalled = 0
+
+        val homeRoot = AccessibilityNodeInfo.obtain().apply { packageName = "com.google.android.youtube" }
+        shadowOf(homeRoot).addChild(AccessibilityNodeInfo.obtain().apply {
+            packageName = "com.google.android.youtube"
+            viewIdResourceName = "com.google.android.youtube:id/shorts_pivot_button"
+        })
+
+        GuardianAccessibilityPipeline.onAccessibilityEvent(
+            context = context,
+            packageName = "com.google.android.youtube",
+            className = "com.google.android.youtube.HomeActivity",
+            eventType = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            rootNode = homeRoot,
+            isHomeOrSystemCover = false,
+            performBack = { backCalled++ },
+            performHome = { homeCalled++ }
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(0, backCalled)
+        assertEquals(0, homeCalled)
+        assertFalse(GuardianOverlayManager.isShowing())
+    }
+
+    @Test
+    fun appBlockerUsesDirectAutoBackByDefaultAndRestoresOverlayOnlyWhenDisabled() = runBlocking {
+        val repo = GuardianRepository.getInstance(context)
+        repo.warmCaches()
+        repo.blockApp("com.google.android.youtube", "YouTube")
+        ShadowSettings.setCanDrawOverlays(true)
+
+        var fakeClockMs = 10_000L
+        AppBlocker.clockOverrideMs = { fakeClockMs }
+
+        var backCalled = 0
+        var homeCalled = 0
+
+        val blocked = AppBlocker.interceptIfBlocked(
+            context = context,
+            packageName = "com.google.android.youtube",
+            performHome = { homeCalled++ },
+            performBack = { backCalled++ },
+            nowMs = fakeClockMs
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(blocked)
+        assertFalse("Direct Auto-Back default must NOT show Paused overlay", GuardianOverlayManager.isShowing())
+        assertEquals(1, backCalled)
+        assertEquals(0, homeCalled)
+
+        // If blocked app remains foregrounded past 1s cooldown (< 2.4s), escalates safely to Home
+        fakeClockMs = 11_300L
+        val escalated = AppBlocker.interceptIfBlocked(
+            context = context,
+            packageName = "com.google.android.youtube",
+            performHome = { homeCalled++ },
+            performBack = { backCalled++ },
+            nowMs = fakeClockMs
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(escalated)
+        assertEquals(1, homeCalled)
+        assertFalse(GuardianOverlayManager.isShowing())
+
+        // Toggling direct_back off restores optional Paused overlay
+        fakeClockMs = 20_000L
+        repo.dataStore.update { it[com.arkitak.guardian.data.GuardianKeys.APP_BLOCK_DIRECT_BACK] = false }
+        AppBlocker.clearAllCooldowns()
+        val withOverlay = AppBlocker.interceptIfBlocked(
+            context = context,
+            packageName = "com.google.android.youtube",
+            performHome = { homeCalled++ },
+            performBack = { backCalled++ },
+            nowMs = fakeClockMs
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(withOverlay)
+        assertTrue(GuardianOverlayManager.isShowing())
     }
 }

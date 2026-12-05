@@ -86,6 +86,8 @@ fun AppBlockerScreen(
     installedApps: List<InstalledAppItem>,
     appRules: List<AppBlockRuleEntity>,
     allowlist: List<AppAllowlistEntity>,
+    directBackEnabled: Boolean = true,
+    onToggleDirectBack: (Boolean) -> Unit = {},
     onBlockApp: (packageName: String, label: String, durationMin: Int, strict: Boolean) -> Unit,
     onUnblockApp: (packageName: String, strictLocked: Boolean) -> Unit,
     onSetQuota: (packageName: String, dailyMinutes: Int, launchLimit: Int, cooldownSec: Int) -> Unit,
@@ -147,6 +149,42 @@ fun AppBlockerScreen(
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                         )
                     }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Direct Auto-Back (No Paused Overlay)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (directBackEnabled) {
+                                "Blocked & Strike-locked apps step back automatically on tap without showing any Paused overlay."
+                            } else {
+                                "Shows the Paused overlay / block screen whenever you open a blocked app."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    GuardianToggleButton(
+                        checked = directBackEnabled,
+                        onCheckedChange = onToggleDirectBack,
+                        modifier = Modifier.testTag("app_block_direct_back_switch")
+                    )
                 }
             }
         }
@@ -329,7 +367,7 @@ fun ReelsBlockerScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (!accessibilityOk || !overlayOk) {
+        if (!accessibilityOk) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
@@ -340,33 +378,22 @@ fun ReelsBlockerScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                             Text(
-                                text = if (!accessibilityOk) "Accessibility Service Disabled" else "Display Over Apps Required",
+                                text = "Accessibility Service Disabled",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                         }
                         Text(
-                            text = buildString {
-                                if (!accessibilityOk) append("Accessibility Service must be enabled in Android Settings to detect Shorts, Reels & TikTok. ")
-                                if (!overlayOk) append("Display Over Other Apps permission lets Guardian show the full-screen Mindful Block overlay over MIUI/HyperOS apps.")
-                            },
+                            text = "Accessibility Service must be enabled in Android Settings to detect Shorts, Reels & TikTok and automatically perform a clean 1-step back (no overlay popup).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!accessibilityOk) {
-                                Button(
-                                    onClick = { runCatching { ctx.startActivity(PermissionHelper.accessibilitySettingsIntent()) } },
-                                    shape = RoundedCornerShape(12.dp)
-                                ) { Text("Enable Accessibility") }
-                            }
-                            if (!overlayOk) {
-                                OutlinedButton(
-                                    onClick = { runCatching { ctx.startActivity(PermissionHelper.overlaySettingsIntent(ctx)) } },
-                                    shape = RoundedCornerShape(12.dp)
-                                ) { Text("Allow Overlay") }
-                            }
+                            Button(
+                                onClick = { runCatching { ctx.startActivity(PermissionHelper.accessibilitySettingsIntent()) } },
+                                shape = RoundedCornerShape(12.dp)
+                            ) { Text("Enable Accessibility") }
                             TextButton(onClick = onOpenSecurity) { Text("All Permissions") }
                         }
                     }
@@ -427,20 +454,28 @@ fun ReelsBlockerScreen(
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     GuardianSectionLabel("INTERCEPTION RESPONSE")
                     val modes = listOf(
-                        GuardianConstants.RESPONSE_PAUSE_MINDFUL to "Mindful Pause",
-                        GuardianConstants.RESPONSE_HARD_BLOCK to "Hard Block",
+                        GuardianConstants.RESPONSE_BACK to "1-Step Back (No Overlay)",
                         GuardianConstants.RESPONSE_HOME_FEED_REDIRECT to "Home Feed",
-                        GuardianConstants.RESPONSE_BACK to "Navigate Back"
+                        GuardianConstants.RESPONSE_HARD_BLOCK to "Hard Block"
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         modes.forEach { (mode, label) ->
+                            val isSelected = settings.reelsResponseMode == mode ||
+                                (mode == GuardianConstants.RESPONSE_BACK &&
+                                    settings.reelsResponseMode == GuardianConstants.RESPONSE_PAUSE_MINDFUL)
                             FilterChip(
-                                selected = settings.reelsResponseMode == mode,
+                                selected = isSelected,
                                 onClick = { onUpdate { it[GuardianKeys.REELS_RESPONSE_MODE] = mode } },
-                                label = { Text(label) }
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("reels_mode_chip_$mode")
                             )
                         }
                     }
+                    Text(
+                        text = "Reels Blocker never shows a Paused overlay — it steps back once cleanly without exiting the app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

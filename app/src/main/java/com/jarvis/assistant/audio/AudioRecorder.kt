@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 class AudioRecorder(
+    private val preferCommunicationSource: () -> Boolean = { false },
     private val onAudioChunk: (chunk: ByteArray, amplitude: Float, frequencyData: AudioFrequencyData) -> Unit
 ) {
     companion object {
@@ -59,14 +60,25 @@ class AudioRecorder(
             // for a few milliseconds while Android tears it down; opening a new AudioRecord right then
             // can fail with no error, just an uninitialized record. Retry briefly instead of giving up once.
             var record: AudioRecord? = null
-            var activeAudioSource = MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            var activeAudioSource = MediaRecorder.AudioSource.MIC
             var lastFailure = "unknown"
-            val candidateSources = listOf(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                MediaRecorder.AudioSource.MIC
-            )
+            // Match HeadsetAudioRouter's AudioManager mode: VOICE_COMMUNICATION is reserved for active headset/VoIP routing;
+            // on loudspeaker (MODE_NORMAL) VOICE_RECOGNITION / MIC avoids aggressive VoIP uplink gating on many OEMs.
+            val candidateSources = if (preferCommunicationSource()) {
+                listOf(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC
+                )
+            } else {
+                listOf(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                )
+            }
             outer@ for (source in candidateSources) {
-                val maxAttempts = if (source == MediaRecorder.AudioSource.VOICE_COMMUNICATION) 3 else 2
+                val maxAttempts = if (source == candidateSources.first()) 3 else 2
                 for (attempt in 1..maxAttempts) {
                     val candidate = try {
                         AudioRecord(
@@ -97,6 +109,7 @@ class AudioRecorder(
                 Log.e(TAG, "AudioRecord initialization failed after retries: $lastFailure")
                 return false
             }
+            Log.i(TAG, "AudioRecord initialized using source=$activeAudioSource (headsetPref=${preferCommunicationSource()})")
 
             val sessionId = record.audioSessionId
             if (AcousticEchoCanceler.isAvailable()) {
@@ -124,10 +137,10 @@ class AudioRecorder(
             if (AutomaticGainControl.isAvailable()) {
                 try {
                     automaticGainControl = AutomaticGainControl.create(sessionId)?.apply {
-                        // Disable hardware AGC when software noise cancellation is active so it doesn't pump room noise in pauses
-                        enabled = !softwareNoiseSuppressor.enabled
+                        // Keep hardware AGC enabled so soft / normal distance speech reaches Gemini Live cleanly
+                        enabled = true
                     }
-                    Log.i(TAG, "Hardware AutomaticGainControl configured (enabled=${!softwareNoiseSuppressor.enabled}) on session $sessionId")
+                    Log.i(TAG, "Hardware AutomaticGainControl enabled on session $sessionId")
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to configure AutomaticGainControl: ${e.message}")
                 }

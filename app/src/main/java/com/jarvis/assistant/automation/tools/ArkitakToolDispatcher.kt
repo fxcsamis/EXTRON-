@@ -40,6 +40,7 @@ import com.jarvis.assistant.longmem.LongMemory
 import com.jarvis.assistant.longmem.LongMemoryTools
 import com.jarvis.assistant.offline.ChatWindowActivity
 import com.jarvis.assistant.offline.OfflineMode
+import com.jarvis.assistant.offline.SleepMode
 import com.jarvis.assistant.panic.PanicController
 import com.jarvis.assistant.powerguard.PowerGuard
 import com.jarvis.assistant.remote.TelegramRemote
@@ -114,6 +115,7 @@ object ArkitakToolDispatcher {
         fun abandonAudioDuckFocus() {}
         fun scheduleDelayedRestart(delayMs: Long) {}
         fun scheduleDelayedFullStop(delayMs: Long) {}
+        fun scheduleDelayedEnterSleep(delayMs: Long, durationMs: Long = 0L) {}
         fun minimizeToHomeAndStandby(): Boolean = false
         fun currentTurnUserText(): String = ""
         fun isAutonomousTaskRunning(): Boolean = false
@@ -305,6 +307,53 @@ object ArkitakToolDispatcher {
                     result.put("success", true)
                     result.put("message", "Offline text-only mode active until $at ($minutes minutes). Voice switches off briefly.")
                     hooks.scheduleDelayedFullStop(7_000L)
+                }
+            }
+
+            "sleep_mode" -> {
+                val act = args.optString("action", "on").trim().lowercase(Locale.ROOT)
+                when (act) {
+                    "off", "wake", "disable" -> {
+                        val wakeToVoice = origin == Origin.LIVE_VOICE && !hooks.isSilentTask()
+                        SleepMode.wake(appCtx, startVoice = wakeToVoice)
+                        result.put("success", true)
+                        result.put("sleeping", false)
+                        result.put("message", "Sleep Mode turned OFF; ARKITAK is awake.")
+                    }
+                    "status" -> {
+                        val on = SleepMode.isSleeping(appCtx)
+                        result.put("success", true)
+                        result.put("sleeping", on)
+                        result.put(
+                            "message",
+                            if (on) "Sleep Mode is ON (${SleepMode.untilText(appCtx)}). Mic & avatar off; Telegram & core engines active."
+                            else "Sleep Mode is OFF."
+                        )
+                    }
+                    else -> {
+                        val minutes = args.optInt("minutes", 0).coerceIn(0, 7 * 24 * 60)
+                        val durMs = if (minutes > 0) minutes * 60_000L else 0L
+                        val until = SleepMode.markSleepState(appCtx, durMs)
+                        val untilLabel = if (until > 0L) {
+                            SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(until))
+                        } else {
+                            "manually woken"
+                        }
+                        if (origin == Origin.LIVE_VOICE) {
+                            hooks.scheduleDelayedEnterSleep(
+                                delayMs = if (hooks.isSilentTask()) 200L else 4_500L,
+                                durationMs = durMs
+                            )
+                        } else {
+                            SleepMode.enter(appCtx, durMs)
+                        }
+                        result.put("success", true)
+                        result.put("sleeping", true)
+                        result.put(
+                            "message",
+                            "Sleep Mode active ($untilLabel). Mic, floating avatar & heavy background drains are OFF; Telegram remote & core engines remain running for instant tasks."
+                        )
+                    }
                 }
             }
 

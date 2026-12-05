@@ -477,6 +477,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".offline.SleepWakeReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".terminal.TermuxResultReceiver"
             android:exported="false" />
 

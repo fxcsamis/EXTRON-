@@ -44,8 +44,9 @@ ARKITAK অফলাইন কমান্ড (LLM/ইন্টারনেট �
 • ring — ফোন খুঁজতে জোরে বাজবে, ring stop
 • open <অ্যাপের নাম>
 • chat window — টেক্সট চ্যাট উইন্ডো
-• offline 2 ghonta / offline 30 min — ভয়েস বন্ধ, শুধু টেক্সট
+• offline 2 ghonta / offline 30 min — ভয়েস ও AI বন্ধ, শুধু লোকাল ও SMS
 • offline off
+• sleep / sleep 30 min / sleep off — শুধু mic ও avatar বন্ধ, Telegram/ইঞ্জিন চালু থাকবে
 • sms on <password> / sms off — চ্যাট উইন্ডো থেকে (password: ইংরেজি অক্ষর+সংখ্যা, কমপক্ষে ৬, যেমন akt705645)
 • sms owner <আপনার নম্বর> / sms owner off — শুধু ওই নম্বরের SMS মানবে
 SMS দিয়ে: ARK <password> <কমান্ড>   যেমন: ARK akt705645 battery
@@ -90,6 +91,7 @@ SMS দিয়ে: ARK <password> <কমান্ড>   যেমন: ARK akt
             return try { com.jarvis.assistant.selfimprove.SelfImprove.summaryText(c) } catch (e: Exception) { "Review পড়া গেল না: ${e.message}" }
         }
         gamingCmd(c, t, viaSms)?.let { return it }
+        sleepCmd(c, t)?.let { return it }
         offlineCmd(c, t)?.let { return it }
         smsCmd(c, t, activity, viaSms)?.let { return it }
 
@@ -219,6 +221,38 @@ SMS দিয়ে: ARK <password> <কমান্ড>   যেমন: ARK akt
     }
 
     // ---------------------------------------------------------------- offline mode / sms settings
+
+    private fun sleepCmd(c: Context, t: String): String? {
+        val isSleepQuery = t == "sleep" || t.startsWith("sleep ") || t.contains("sleep mode") || t.contains("স্লিপ")
+        if (!isSleepQuery) return null
+        if (has(t, "status", "স্ট্যাটাস")) {
+            return if (SleepMode.isSleeping(c)) {
+                "Sleep mode চালু (${SleepMode.untilText(c)} পর্যন্ত) — mic ও avatar বন্ধ; Telegram ও ইঞ্জিন সচল।"
+            } else {
+                "Sleep mode এখন বন্ধ।"
+            }
+        }
+        if (has(t, "off", "stop", "end", "cancel", "wake", "bondho", "শেষ", "বন্ধ", "জাগাও")) {
+            if (!SleepMode.isSleeping(c)) return "Sleep mode এখন চালু নেই।"
+            SleepMode.wake(c, startVoice = true)
+            return "Sleep mode শেষ — ARKITAK জেগে উঠেছে।"
+        }
+        val m = Regex("(\\d+)\\s*(ঘণ্টা|ঘন্টা|ghonta|ghanta|hours?|hrs?|h|মিনিট|minutes?|mins?|m)").find(t)
+        if (m != null) {
+            val n = m.groupValues[1].toLongOrNull() ?: return "সংখ্যাটা বুঝিনি।"
+            val unit = m.groupValues[2]
+            val isHour = unit.startsWith("h") || unit.startsWith("g") || unit.startsWith("ঘ")
+            val minutes = (if (isHour) n * 60 else n).coerceIn(1L, 7L * 24 * 60)
+            SleepMode.enter(c, minutes * 60_000L)
+            return "Sleep mode চালু — ${SleepMode.untilText(c)} পর্যন্ত ($minutes মিনিট)। শুধু mic ও avatar বন্ধ; Telegram ও সব মূল ইঞ্জিন চালু আছে। জাগাতে: sleep off"
+        }
+        val rest = t.removePrefix("sleep").trim()
+        if (rest.isEmpty() || rest in setOf("on", "mode", "mode on", "start", "চালু", "অন", "মোড") || t.contains("sleep mode") || t.contains("স্লিপ")) {
+            SleepMode.enter(c, 0L)
+            return "Sleep mode চালু — শুধু mic, avatar ও ভারী ব্যাকগ্রাউন্ড লোড বন্ধ; Telegram ও সব মূল ইঞ্জিন চালু আছে। জাগাতে: sleep off"
+        }
+        return null
+    }
 
     private fun offlineCmd(c: Context, t: String): String? {
         if (!(t.contains("offline") || t.contains("অফলাইন"))) return null
@@ -407,6 +441,7 @@ SMS দিয়ে: ARK <password> <কমান্ড>   যেমন: ARK akt
 
     private fun status(c: Context): String {
         val lines = mutableListOf(battery(c), storage(c), network(c), timeNow(), device())
+        lines += if (SleepMode.isSleeping(c)) "Sleep mode: চালু (${SleepMode.untilText(c)} — mic/avatar বন্ধ, Telegram চালু)" else "Sleep mode: বন্ধ"
         lines += if (OfflineMode.isOffline(c)) "Offline mode: চালু (${OfflineMode.untilText(c)} পর্যন্ত)" else "Offline mode: বন্ধ"
         lines += if (OfflineMode.smsEnabled(c)) "SMS কমান্ড: চালু" else "SMS কমান্ড: বন্ধ"
         return lines.joinToString("\n")

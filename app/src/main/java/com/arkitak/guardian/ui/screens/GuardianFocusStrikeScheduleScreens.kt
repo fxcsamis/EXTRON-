@@ -364,6 +364,7 @@ fun StrikeModeScreen(
     settings: GuardianSettingsSnapshot,
     strikeEvents: List<StrikeEventEntity>,
     onToggleStrike: (Boolean) -> Unit,
+    onToggleDirectBack: (Boolean) -> Unit = {},
     onUpdateLimit: (Int) -> Unit,
     onToggleCategory: (GuardianAppCategory, Boolean) -> Unit,
     onGrantEmergency: (Int, String) -> Unit,
@@ -474,6 +475,42 @@ fun StrikeModeScreen(
                         valueRange = 60f..600f,
                         steps = 17,
                         modifier = Modifier.testTag("strike_limit_slider")
+                    )
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Direct Auto-Back (No Paused Overlay)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (settings.appBlockDirectBack) {
+                                "Strike-locked & blocked apps step back automatically on tap without showing any Paused popup."
+                            } else {
+                                "Shows the Paused overlay / lock screen when a Strike-locked app is opened."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    GuardianToggleButton(
+                        checked = settings.appBlockDirectBack,
+                        onCheckedChange = onToggleDirectBack,
+                        modifier = Modifier.testTag("strike_direct_back_switch")
                     )
                 }
             }

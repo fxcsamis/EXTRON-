@@ -111,9 +111,21 @@ object ChatOverlay {
             val header = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val title = TextView(ctx).apply { text = "ARKITAK"; setTextColor(Color.WHITE); textSize = 14f; setTypeface(typeface, Typeface.BOLD) }
             val offline = OfflineMode.isOffline(ctx)
+            val sleeping = !offline && SleepMode.isSleeping(ctx)
             val mode = TextView(ctx).apply {
-                text = if (offline) "● Offline mode" else "● Online"
-                setTextColor(if (offline) 0xFFFFB86B.toInt() else 0xFF6FE0B0.toInt()); textSize = 11f
+                text = when {
+                    offline -> "● Offline mode"
+                    sleeping -> "● Sleep mode"
+                    else -> "● Online"
+                }
+                setTextColor(
+                    when {
+                        offline -> 0xFFFFB86B.toInt()
+                        sleeping -> 0xFF38BDF8.toInt()
+                        else -> 0xFF6FE0B0.toInt()
+                    }
+                )
+                textSize = 11f
                 setPadding(dp(10), 0, 0, 0)
             }
             val close = TextView(ctx).apply {

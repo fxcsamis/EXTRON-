@@ -79,9 +79,21 @@ class ChatWindowActivity : Activity() {
             text = "ARKITAK"
             setTextColor(Color.WHITE); textSize = 14f; setTypeface(typeface, Typeface.BOLD)
         }
+        val offline = OfflineMode.isOffline(this@ChatWindowActivity)
+        val sleeping = !offline && SleepMode.isSleeping(this@ChatWindowActivity)
         val mode = TextView(this).apply {
-            text = if (OfflineMode.isOffline(this@ChatWindowActivity)) "● Offline mode" else "● Online"
-            setTextColor(if (OfflineMode.isOffline(this@ChatWindowActivity)) 0xFFFFB86B.toInt() else 0xFF6FE0B0.toInt())
+            text = when {
+                offline -> "● Offline mode"
+                sleeping -> "● Sleep mode"
+                else -> "● Online"
+            }
+            setTextColor(
+                when {
+                    offline -> 0xFFFFB86B.toInt()
+                    sleeping -> 0xFF38BDF8.toInt()
+                    else -> 0xFF6FE0B0.toInt()
+                }
+            )
             textSize = 11f
             setPadding(dp(10), 0, 0, 0)
         }

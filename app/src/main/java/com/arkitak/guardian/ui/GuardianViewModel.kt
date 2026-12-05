@@ -303,6 +303,21 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setAppBlockDirectBack(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.dataStore.update { it[GuardianKeys.APP_BLOCK_DIRECT_BACK] = enabled }
+            if (enabled) com.arkitak.guardian.blocker.GuardianOverlayManager.dismiss()
+            _uiState.value = _uiState.value.copy(
+                statusBanner = if (enabled) {
+                    "Direct Auto-Back enabled — no Paused overlay on blocked apps."
+                } else {
+                    "Mindful Pause overlay enabled for blocked apps."
+                }
+            )
+            refreshSecurityStatusOnly()
+        }
+    }
+
     fun unblockApp(packageName: String, strictLocked: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             val nowMs = System.currentTimeMillis()

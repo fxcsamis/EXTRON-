@@ -110,4 +110,26 @@ class AdaptiveNoiseSuppressorTest {
         assertEquals(1.0f, out.gain, 0.001f)
         assertEquals(rms(input), rms(out.pcm), 1.0f)
     }
+
+    @Test
+    fun softConversationalSpeechOpensGateAfterQuietNoiseFloor() {
+        val suppressor = AdaptiveNoiseSuppressor()
+        for (f in 0 until 20) {
+            suppressor.process(generateFrame(freqHz = 70.0, amplitude = 110.0, frameIndex = f))
+        }
+        lateinit var out: AdaptiveNoiseSuppressor.ProcessedFrame
+        for (f in 20..26) {
+            out = suppressor.process(
+                generateFrame(
+                    freqHz = 320.0,
+                    amplitude = 340.0,
+                    harmonicFreqHz = 640.0,
+                    harmonicAmp = 180.0,
+                    frameIndex = f
+                )
+            )
+        }
+        assertTrue("Soft speech should open adaptive gate", out.isSpeechActive)
+        assertTrue("Soft speech gain should stay clear, was=${out.gain}", out.gain >= 0.75f)
+    }
 }

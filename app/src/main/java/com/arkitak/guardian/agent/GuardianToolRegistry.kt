@@ -9,6 +9,7 @@ import com.arkitak.guardian.core.GuardianAuditLogger
 import com.arkitak.guardian.core.GuardianConstants
 import com.arkitak.guardian.core.TimeTools
 import com.arkitak.guardian.data.GuardianAppCategory
+import com.arkitak.guardian.data.GuardianKeys
 import com.arkitak.guardian.data.GuardianRepository
 import com.arkitak.guardian.data.PreloadedPacks
 import com.arkitak.guardian.data.ToolRiskTier
@@ -27,7 +28,7 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Typed Agent Tool Registry for ARKITAK GUARDIAN (18 tools).
+ * Typed Agent Tool Registry for ARKITAK GUARDIAN (21 tools).
  *
  * Enforces input validation, risk-tier categorization, explicit confirmation + Strict Mode PIN
  * gates for restrictive/destructive mutations, structured JSON responses, and audit logging.
@@ -40,6 +41,8 @@ object GuardianToolRegistry {
     const val TOOL_GET_BLOCKED_APPS = "guardian_get_blocked_apps"
     const val TOOL_BLOCK_APP = "guardian_block_app"
     const val TOOL_UNBLOCK_APP = "guardian_unblock_app"
+    const val TOOL_CONFIGURE_APP_BLOCKER = "guardian_configure_app_blocker"
+    const val TOOL_CONFIGURE_PROTECTION = "guardian_configure_protection"
     const val TOOL_GET_FOCUS_STATUS = "guardian_get_focus_status"
     const val TOOL_START_FOCUS = "guardian_start_focus"
     const val TOOL_END_FOCUS = "guardian_end_focus"
@@ -61,6 +64,8 @@ object GuardianToolRegistry {
         TOOL_GET_BLOCKED_APPS,
         TOOL_BLOCK_APP,
         TOOL_UNBLOCK_APP,
+        TOOL_CONFIGURE_APP_BLOCKER,
+        TOOL_CONFIGURE_PROTECTION,
         TOOL_GET_FOCUS_STATUS,
         TOOL_START_FOCUS,
         TOOL_END_FOCUS,
@@ -83,6 +88,8 @@ object GuardianToolRegistry {
         TOOL_GET_BLOCKED_APPS to ToolRiskTier.READ_ONLY,
         TOOL_BLOCK_APP to ToolRiskTier.RESTRICTIVE,
         TOOL_UNBLOCK_APP to ToolRiskTier.SECURITY_SENSITIVE,
+        TOOL_CONFIGURE_APP_BLOCKER to ToolRiskTier.RESTRICTIVE,
+        TOOL_CONFIGURE_PROTECTION to ToolRiskTier.RESTRICTIVE,
         TOOL_GET_FOCUS_STATUS to ToolRiskTier.READ_ONLY,
         TOOL_START_FOCUS to ToolRiskTier.RESTRICTIVE,
         TOOL_END_FOCUS to ToolRiskTier.SECURITY_SENSITIVE,
@@ -146,7 +153,7 @@ object GuardianToolRegistry {
         ),
         decl(
             TOOL_BLOCK_APP,
-            "Block a specific app (or set daily quota/launch limit) in Arkitak Guardian. Blocks strictly inside the targeted app using GuardianBlockActivity without sticky overlays.",
+            "Block a specific app (or set daily quota/launch limit) in Arkitak Guardian. Uses Direct Auto-Back (zero Paused overlay) by default when direct_back_mode=true, or shows the Paused overlay when direct_back_mode=false.",
             mapOf(
                 "app_name" to prop("STRING", "Human-readable app name such as YouTube, TikTok, Instagram, Facebook, Chrome."),
                 "package_name" to prop("STRING", "Exact Android package name (e.g., com.google.android.youtube)."),
@@ -155,6 +162,7 @@ object GuardianToolRegistry {
                 "launch_limit_per_day" to prop("INTEGER", "Optional daily app launch cap."),
                 "cooldown_seconds" to prop("INTEGER", "Optional re-entry cooldown in seconds."),
                 "strict_locked" to prop("BOOLEAN", "If true, requires Guardian PIN / delay to unblock."),
+                "direct_back_mode" to prop("BOOLEAN", "Optional. true = auto-Back without showing Paused overlay; false = show Paused overlay."),
                 "reason" to prop("STRING", "Optional reason recorded in audit logs.")
             ),
             emptyList()
@@ -171,6 +179,40 @@ object GuardianToolRegistry {
                 "reason" to prop("STRING", "Optional reason for unblocking.")
             ),
             listOf("confirmed")
+        ),
+        decl(
+            TOOL_CONFIGURE_APP_BLOCKER,
+            "Configure Arkitak Guardian App Blocker globally or for a specific app: enable/disable App Blocker, switch direct_back_mode (true = direct auto-Back with NO Paused overlay, false = Paused overlay), update quotas/launch limits/cooldowns, or allowlist an app (never bypasses Strike Addiction Health Locks).",
+            mapOf(
+                "enabled" to prop("BOOLEAN", "Enable (true) or disable (false) App Blocker engine. Disabling requires confirmed=true."),
+                "direct_back_mode" to prop("BOOLEAN", "true = blocked & Strike-locked apps step back automatically with zero Paused overlay; false = show Paused overlay."),
+                "app_name" to prop("STRING", "Optional app name for quota/allowlist changes."),
+                "package_name" to prop("STRING", "Optional exact Android package name."),
+                "daily_limit_minutes" to prop("INTEGER", "Optional daily quota in minutes (0 = off)."),
+                "launch_limit_per_day" to prop("INTEGER", "Optional max launches per day (0 = off)."),
+                "cooldown_seconds" to prop("INTEGER", "Optional cooldown in seconds (0 = off)."),
+                "allowlist" to prop("BOOLEAN", "Optional true to allowlist / false to un-allowlist target app (refused if Strike Addiction Health Lock is active)."),
+                "confirmed" to prop("BOOLEAN", "Must be true when disabling App Blocker or allowlisting an app."),
+                "pin" to prop("STRING", "Guardian PIN if Strict Mode is enabled.")
+            ),
+            emptyList()
+        ),
+        decl(
+            TOOL_CONFIGURE_PROTECTION,
+            "Configure Arkitak Guardian global protection layers: master monitoring, Website Blocker, Adult Pack, Family-Safe DNS (1.1.1.3), Search Keyword Filter, custom blocked keywords, and Direct Auto-Back mode.",
+            mapOf(
+                "monitoring_enabled" to prop("BOOLEAN", "Enable/disable master Guardian monitoring. Disabling requires confirmed=true."),
+                "website_blocker_enabled" to prop("BOOLEAN", "Enable/disable browser Website Blocker. Disabling requires confirmed=true."),
+                "adult_pack_enabled" to prop("BOOLEAN", "Enable/disable adult domain & keyword pack. Disabling requires confirmed=true."),
+                "safe_search_enforced" to prop("BOOLEAN", "Enable/disable family-safe DNS (1.1.1.3) & SafeSearch."),
+                "keyword_filter_enabled" to prop("BOOLEAN", "Enable/disable search Keyword Shield. Disabling requires confirmed=true."),
+                "add_keyword" to prop("STRING", "Optional blocked search keyword to add."),
+                "remove_keyword" to prop("STRING", "Optional blocked search keyword to remove (requires confirmed=true)."),
+                "direct_back_mode" to prop("BOOLEAN", "Optional. true = auto-Back without Paused overlay; false = Paused overlay."),
+                "confirmed" to prop("BOOLEAN", "Required true when disabling any protection shield or removing a keyword."),
+                "pin" to prop("STRING", "Guardian PIN if Strict Mode is enabled.")
+            ),
+            emptyList()
         ),
         decl(
             TOOL_GET_FOCUS_STATUS,
@@ -211,6 +253,7 @@ object GuardianToolRegistry {
                 "per_app_addiction_minutes" to prop("INTEGER", "Single-app daily minutes threshold before enforcing an unbypassable Strike Health Lock (15-480, default 90)."),
                 "per_app_lock_hours" to prop("INTEGER", "Hours an addicted app stays unbypassably locked once triggered (1-72, default 12)."),
                 "force_immediate_strike" to prop("BOOLEAN", "Set true to immediately enforce Strike Mode restrictions."),
+                "direct_back_mode" to prop("BOOLEAN", "Optional. true = blocked/Strike-locked apps step back automatically with NO Paused overlay; false = show Paused overlay."),
                 "grant_emergency_exception" to prop("BOOLEAN", "Set true to grant a temporary respectful emergency/sick exemption for general Strike categories (does NOT unlock unbypassable addiction locks)."),
                 "exception_minutes" to prop("INTEGER", "Duration in minutes for emergency exception (5-720, default 60)."),
                 "reason" to prop("STRING", "Reason logged in strike_events & audit log."),
@@ -259,10 +302,10 @@ object GuardianToolRegistry {
         ),
         decl(
             TOOL_CONFIGURE_REELS_BLOCKER,
-            "Enable or configure Reels & Shorts Blocker (YouTube Shorts, TikTok, Instagram Reels, Facebook Reels, Snapchat Spotlight, browser shorts) and response mode (mindful_pause, hard_block, home_feed, back). Always report Accessibility/Overlay readiness honestly.",
+            "Enable, disable, or customize Reels & Shorts Blocker (YouTube Shorts, TikTok, Instagram Reels, Facebook Reels, Snapchat Spotlight, browser shorts) and response mode (direct_back / back = clean 1-step Back with NO Paused overlay, home_feed, hard_block). Always report Accessibility readiness honestly.",
             mapOf(
                 "enabled" to prop("BOOLEAN", "Enable (true) or disable (false) master Reels & Shorts Blocker."),
-                "response_mode" to prop("STRING", "Response mode: 'mindful_pause' (overlay + block screen), 'hard_block' (home + overlay), 'home_feed', or 'back'."),
+                "response_mode" to prop("STRING", "Response mode: 'direct_back' or 'back' (default, 1-step Back with NO Paused overlay), 'home_feed', or 'hard_block'."),
                 "youtube_shorts" to prop("BOOLEAN", "Block YouTube Shorts."),
                 "instagram_reels" to prop("BOOLEAN", "Block Instagram Reels."),
                 "tiktok" to prop("BOOLEAN", "Block TikTok short-video feed."),
@@ -320,6 +363,8 @@ object GuardianToolRegistry {
                 TOOL_GET_BLOCKED_APPS -> handleGetBlockedApps(app)
                 TOOL_BLOCK_APP -> handleBlockApp(app, args)
                 TOOL_UNBLOCK_APP -> handleUnblockApp(app, args)
+                TOOL_CONFIGURE_APP_BLOCKER -> handleConfigureAppBlocker(app, args)
+                TOOL_CONFIGURE_PROTECTION -> handleConfigureProtection(app, args)
                 TOOL_GET_FOCUS_STATUS -> handleGetFocusStatus(app)
                 TOOL_START_FOCUS -> handleStartFocus(app, args)
                 TOOL_END_FOCUS -> handleEndFocus(app, args)
@@ -364,12 +409,14 @@ object GuardianToolRegistry {
                     .put("category", a.category.name)
             )
         }
+        val directBack = GuardianRepository.getInstance(ctx).dataStore.getSnapshot().appBlockDirectBack
         return summary.toJson()
             .put("success", true)
+            .put("appBlockDirectBack", directBack)
             .put("topAppsPreview", topArr)
             .put(
                 "message",
-                "Guardian Shield Score ${summary.shieldScore}/100. Screen time ${summary.todayScreenTimeMinutes}m/${summary.dailyLimitMinutes}m, blocked ${summary.blockedAppsCount} app(s), Reels intercepted today=${summary.reelsBlockedToday}, Strike=${summary.strikeStatus.stage.label}, Focus=${if (summary.focusStatus.isActive) summary.focusStatus.profileName else "Idle"}."
+                "Guardian Shield Score ${summary.shieldScore}/100. Screen time ${summary.todayScreenTimeMinutes}m/${summary.dailyLimitMinutes}m, blocked ${summary.blockedAppsCount} app(s) (directBack=$directBack), Reels intercepted today=${summary.reelsBlockedToday}, Strike=${summary.strikeStatus.stage.label}, Focus=${if (summary.focusStatus.isActive) summary.focusStatus.profileName else "Idle"}."
             )
     }
 
@@ -470,16 +517,19 @@ object GuardianToolRegistry {
         val allowArr = JSONArray().apply {
             allow.forEach { put(JSONObject().put("packageName", it.packageName).put("appLabel", it.appLabel)) }
         }
+        val snap = repo.dataStore.getSnapshot()
         return JSONObject()
             .put("success", true)
+            .put("appBlockerEnabled", snap.appBlockerEnabled)
+            .put("appBlockDirectBack", snap.appBlockDirectBack)
             .put("blockedCount", activeRules.count { it.isBlocked })
             .put("rulesCount", activeRules.size)
             .put("blockedApps", blockedArr)
             .put("allowlist", allowArr)
             .put(
                 "message",
-                if (activeRules.isEmpty()) "No apps are currently blocked or quota-limited."
-                else "${activeRules.count { it.isBlocked }} blocked app(s), ${activeRules.size} total app rule(s)."
+                if (activeRules.isEmpty()) "No apps are currently blocked or quota-limited (directBack=${snap.appBlockDirectBack})."
+                else "${activeRules.count { it.isBlocked }} blocked app(s), ${activeRules.size} total app rule(s), directBack=${snap.appBlockDirectBack}."
             )
     }
 
@@ -531,12 +581,21 @@ object GuardianToolRegistry {
         if (blocked.isEmpty()) {
             return errorJson("Safety protection prevented blocking essential app(s): ${skippedEssential.joinToString()}.")
         }
+        if (args.has("direct_back_mode")) {
+            val directBack = args.optBoolean("direct_back_mode", true)
+            repo.dataStore.update { it[GuardianKeys.APP_BLOCK_DIRECT_BACK] = directBack }
+        }
+        val activeDirectBack = repo.dataStore.getSnapshot().appBlockDirectBack
         return JSONObject()
             .put("success", true)
             .put("blocked", JSONArray(blocked))
             .put("skippedEssential", JSONArray(skippedEssential))
             .put("durationMinutes", durationMin)
-            .put("message", "Blocked ${blocked.joinToString()} via Arkitak Guardian.")
+            .put("appBlockDirectBack", activeDirectBack)
+            .put(
+                "message",
+                "Blocked ${blocked.joinToString()} via Arkitak Guardian (mode=${if (activeDirectBack) "Direct Auto-Back (No Paused Overlay)" else "Paused Overlay"})."
+            )
     }
 
     private suspend fun handleUnblockApp(ctx: Context, args: JSONObject): JSONObject {
@@ -642,6 +701,193 @@ object GuardianToolRegistry {
             )
     }
 
+    private suspend fun handleConfigureAppBlocker(ctx: Context, args: JSONObject): JSONObject {
+        val repo = GuardianRepository.getInstance(ctx)
+        val disablingEngine = args.has("enabled") && !args.optBoolean("enabled", true)
+        val allowlistingApp = args.has("allowlist") && args.optBoolean("allowlist", false)
+        val confirmed = args.optBoolean("confirmed", false)
+
+        if ((disablingEngine || allowlistingApp) && !confirmed) {
+            return JSONObject()
+                .put("success", false)
+                .put("requires_confirmation", true)
+                .put(
+                    "message",
+                    if (disablingEngine) "Explicit confirmation required (confirmed=true) to disable App Blocker."
+                    else "Explicit confirmation required (confirmed=true) to allowlist an app."
+                )
+        }
+        if (disablingEngine || allowlistingApp) {
+            val pin = args.optString("pin", "").trim().ifBlank { null }
+            val gate = StrictModeController.checkMutationAllowed(ctx, isStrictRule = disablingEngine, pin = pin)
+            if (!gate.allowed) {
+                return JSONObject()
+                    .put("success", false)
+                    .put("requires_pin", gate.requiresPin)
+                    .put("remainingDelaySeconds", gate.remainingDelaySeconds)
+                    .put("message", gate.message)
+            }
+        }
+
+        val rawPkg = args.optString("package_name", "").trim()
+        val rawApp = args.optString("app_name", "").trim()
+        val targetQuery = rawPkg.ifBlank { rawApp }
+        val updatedApps = mutableListOf<String>()
+
+        if (targetQuery.isNotBlank()) {
+            val targets = if (rawPkg.contains('.')) {
+                listOf(rawPkg to repo.resolveAppLabel(rawPkg))
+            } else {
+                repo.resolveTargets(targetQuery)
+            }
+            if (targets.isEmpty()) {
+                return errorJson("Could not find an installed or known app matching '$targetQuery'.")
+            }
+
+            val hasQuotaUpdate = args.has("daily_limit_minutes") ||
+                args.has("launch_limit_per_day") ||
+                args.has("cooldown_seconds")
+
+            for ((pkg, label) in targets) {
+                if (args.has("allowlist")) {
+                    val allow = args.optBoolean("allowlist", false)
+                    if (allow && repo.isUnbypassableLockActive(pkg) != null) {
+                        return JSONObject()
+                            .put("success", false)
+                            .put("unbypassable_lock", true)
+                            .put(
+                                "message",
+                                "ALLOWLIST REFUSED: $label is under ARKITAK Strike Health Lock and cannot be allowlisted until expiry."
+                            )
+                    }
+                    repo.setAllowlisted(pkg, allow, reason = "Configured via Arkitak Agent")
+                }
+                if (hasQuotaUpdate) {
+                    val existing = repo.getCachedAppRule(pkg)
+                    val quota = if (args.has("daily_limit_minutes")) {
+                        args.optInt("daily_limit_minutes", 0).coerceIn(0, 1440)
+                    } else existing?.dailyLimitMinutes ?: 0
+                    val launches = if (args.has("launch_limit_per_day")) {
+                        args.optInt("launch_limit_per_day", 0).coerceIn(0, 500)
+                    } else existing?.launchLimitPerDay ?: 0
+                    val cooldown = if (args.has("cooldown_seconds")) {
+                        args.optInt("cooldown_seconds", 0).coerceIn(0, 3600)
+                    } else existing?.cooldownSeconds ?: 0
+                    repo.setAppQuotaAndLaunchLimit(pkg, quota, launches, cooldown)
+                }
+                updatedApps += "$label ($pkg)"
+            }
+        }
+
+        if (args.has("enabled") || args.has("direct_back_mode")) {
+            repo.dataStore.update { prefs ->
+                if (args.has("enabled")) {
+                    val en = args.optBoolean("enabled", true)
+                    prefs[GuardianKeys.APP_BLOCKER_ENABLED] = en
+                    if (en) prefs[GuardianKeys.MONITORING_ENABLED] = true
+                }
+                if (args.has("direct_back_mode")) {
+                    prefs[GuardianKeys.APP_BLOCK_DIRECT_BACK] = args.optBoolean("direct_back_mode", true)
+                }
+            }
+        }
+
+        val snap = repo.dataStore.getSnapshot()
+        return JSONObject()
+            .put("success", true)
+            .put("monitoringEnabled", snap.monitoringEnabled)
+            .put("appBlockerEnabled", snap.appBlockerEnabled)
+            .put("appBlockDirectBack", snap.appBlockDirectBack)
+            .put("updatedApps", JSONArray(updatedApps))
+            .put(
+                "message",
+                buildString {
+                    append("App Blocker=${if (snap.appBlockerEnabled) "ON" else "OFF"}, ")
+                    append("mode=${if (snap.appBlockDirectBack) "Direct Auto-Back (No Paused Overlay)" else "Paused Overlay"}")
+                    if (updatedApps.isNotEmpty()) append(", updated=${updatedApps.joinToString()}")
+                    append(".")
+                }
+            )
+    }
+
+    private suspend fun handleConfigureProtection(ctx: Context, args: JSONObject): JSONObject {
+        val repo = GuardianRepository.getInstance(ctx)
+        val disablingMaster = args.has("monitoring_enabled") && !args.optBoolean("monitoring_enabled", true)
+        val removeKw = args.optString("remove_keyword", "").trim()
+        val disablingAny = disablingMaster ||
+            (args.has("website_blocker_enabled") && !args.optBoolean("website_blocker_enabled", true)) ||
+            (args.has("adult_pack_enabled") && !args.optBoolean("adult_pack_enabled", true)) ||
+            (args.has("keyword_filter_enabled") && !args.optBoolean("keyword_filter_enabled", true)) ||
+            removeKw.isNotBlank()
+
+        if (disablingAny && !args.optBoolean("confirmed", false)) {
+            return JSONObject()
+                .put("success", false)
+                .put("requires_confirmation", true)
+                .put("message", "Explicit confirmation required (confirmed=true) to disable Guardian protection layers or remove keywords.")
+        }
+        if (disablingAny) {
+            val pin = args.optString("pin", "").trim().ifBlank { null }
+            val gate = StrictModeController.checkMutationAllowed(ctx, isStrictRule = disablingMaster, pin = pin)
+            if (!gate.allowed) {
+                return JSONObject()
+                    .put("success", false)
+                    .put("requires_pin", gate.requiresPin)
+                    .put("remainingDelaySeconds", gate.remainingDelaySeconds)
+                    .put("message", gate.message)
+            }
+        }
+
+        val addKw = args.optString("add_keyword", "").trim()
+        if (addKw.isNotBlank()) {
+            if (addKw.length < 2) {
+                return errorJson("Validation failed: keyword '$addKw' must be at least 2 characters.")
+            }
+            repo.addKeyword(addKw)
+        }
+        if (removeKw.isNotBlank()) {
+            repo.removeKeyword(removeKw)
+        }
+
+        repo.dataStore.update { prefs ->
+            if (args.has("monitoring_enabled")) {
+                prefs[GuardianKeys.MONITORING_ENABLED] = args.optBoolean("monitoring_enabled", true)
+            }
+            if (args.has("website_blocker_enabled")) {
+                prefs[GuardianKeys.WEBSITE_BLOCKER_ENABLED] = args.optBoolean("website_blocker_enabled", true)
+            }
+            if (args.has("adult_pack_enabled")) {
+                prefs[GuardianKeys.ADULT_PACK_ENABLED] = args.optBoolean("adult_pack_enabled", true)
+            }
+            if (args.has("safe_search_enforced")) {
+                prefs[GuardianKeys.SAFE_SEARCH_ENFORCED] = args.optBoolean("safe_search_enforced", true)
+            }
+            if (args.has("keyword_filter_enabled")) {
+                prefs[GuardianKeys.KEYWORD_FILTER_ENABLED] = args.optBoolean("keyword_filter_enabled", true)
+            }
+            if (args.has("direct_back_mode")) {
+                prefs[GuardianKeys.APP_BLOCK_DIRECT_BACK] = args.optBoolean("direct_back_mode", true)
+            }
+        }
+        repo.warmCaches()
+
+        val snap = repo.dataStore.getSnapshot()
+        return JSONObject()
+            .put("success", true)
+            .put("monitoringEnabled", snap.monitoringEnabled)
+            .put("websiteBlockerEnabled", snap.websiteBlockerEnabled)
+            .put("adultPackEnabled", snap.adultPackEnabled)
+            .put("safeSearchEnforced", snap.safeSearchEnforced)
+            .put("keywordFilterEnabled", snap.keywordFilterEnabled)
+            .put("appBlockDirectBack", snap.appBlockDirectBack)
+            .put("addedKeyword", addKw)
+            .put("removedKeyword", removeKw)
+            .put(
+                "message",
+                "Guardian protection updated: monitoring=${snap.monitoringEnabled}, website=${snap.websiteBlockerEnabled}, adultPack=${snap.adultPackEnabled}, safeSearch=${snap.safeSearchEnforced}, keywordFilter=${snap.keywordFilterEnabled}, directBack=${snap.appBlockDirectBack}."
+            )
+    }
+
     private suspend fun handleGetFocusStatus(ctx: Context): JSONObject {
         val state = FocusEngine.getStatus(ctx)
         val repo = GuardianRepository.getInstance(ctx)
@@ -743,6 +989,12 @@ object GuardianToolRegistry {
         val perAppAddictionMin = if (args.has("per_app_addiction_minutes")) args.optInt("per_app_addiction_minutes", 90).coerceIn(15, 480) else null
         val perAppLockHours = if (args.has("per_app_lock_hours")) args.optInt("per_app_lock_hours", 12).coerceIn(1, 72) else null
 
+        if (args.has("direct_back_mode")) {
+            val directBack = args.optBoolean("direct_back_mode", true)
+            GuardianRepository.getInstance(ctx).dataStore.update {
+                it[GuardianKeys.APP_BLOCK_DIRECT_BACK] = directBack
+            }
+        }
         val status = StrikeModeEngine.activateStrikeMode(
             context = ctx,
             enabled = enabled,
@@ -754,17 +1006,21 @@ object GuardianToolRegistry {
             perAppLockHours = perAppLockHours,
             reason = reason
         )
+        val directBack = GuardianRepository.getInstance(ctx).dataStore.getSnapshot().appBlockDirectBack
         return status.toJson()
             .put("success", true)
+            .put("appBlockDirectBack", directBack)
             .put(
                 "message",
-                "Strike Mode ${if (status.enabled) "enabled" else "disabled"}: ${status.todayScreenTimeMinutes}m/${status.dailyLimitMinutes}m (${status.usagePercent}%), stage=${status.stage.label}, enforcedNow=${status.enforcedNow}, activeAddictionLocks=${status.activeAddictionLocksCount}."
+                "Strike Mode ${if (status.enabled) "enabled" else "disabled"}: ${status.todayScreenTimeMinutes}m/${status.dailyLimitMinutes}m (${status.usagePercent}%), stage=${status.stage.label}, enforcedNow=${status.enforcedNow}, activeAddictionLocks=${status.activeAddictionLocksCount}, directBack=$directBack."
             )
     }
 
     private suspend fun handleGetStrikeStatus(ctx: Context): JSONObject {
+        val repo = GuardianRepository.getInstance(ctx)
         val status = StrikeModeEngine.evaluateStrike(ctx)
-        val recent = GuardianRepository.getInstance(ctx).db.strikeEventDao().getRecent(10)
+        val directBack = repo.dataStore.getSnapshot().appBlockDirectBack
+        val recent = repo.db.strikeEventDao().getRecent(10)
         val eventsArr = JSONArray().apply {
             recent.forEach { e ->
                 put(
@@ -778,10 +1034,11 @@ object GuardianToolRegistry {
         }
         return status.toJson()
             .put("success", true)
+            .put("appBlockDirectBack", directBack)
             .put("recentEvents", eventsArr)
             .put(
                 "message",
-                "Strike Mode ${if (status.enabled) "ON" else "OFF"}: ${status.todayScreenTimeMinutes}m / ${status.dailyLimitMinutes}m (${status.usagePercent}%), stage=${status.stage.label}, enforcedNow=${status.enforcedNow}, activeAddictionLocks=${status.activeAddictionLocksCount} (${status.addictedAppsDetected.joinToString().ifBlank { "none" }})."
+                "Strike Mode ${if (status.enabled) "ON" else "OFF"}: ${status.todayScreenTimeMinutes}m / ${status.dailyLimitMinutes}m (${status.usagePercent}%), stage=${status.stage.label}, enforcedNow=${status.enforcedNow}, activeAddictionLocks=${status.activeAddictionLocksCount} (${status.addictedAppsDetected.joinToString().ifBlank { "none" }}), directBack=$directBack."
             )
     }
 
@@ -872,7 +1129,6 @@ object GuardianToolRegistry {
         val missingHint = buildString {
             if (!snap.monitoringEnabled) append(" Master Guardian monitoring is OFF.")
             if (!sec.accessibilityEnabled) append(" WARNING: Accessibility Service is OFF so Reels/Shorts cannot be intercepted yet.")
-            if (!sec.overlayGranted) append(" Draw Over Other Apps permission is OFF (recommended so blocking overlay shows over YouTube/TikTok on HyperOS/MIUI).")
         }
         return JSONObject()
             .put("success", true)
@@ -932,10 +1188,10 @@ object GuardianToolRegistry {
                 is Number -> raw.toInt().coerceIn(0, 3)
                 else -> when (raw?.toString()?.trim()?.lowercase(Locale.ROOT)?.replace('-', '_')?.replace(' ', '_')) {
                     "0", "home", "home_feed", "redirect" -> GuardianConstants.RESPONSE_HOME_FEED_REDIRECT
-                    "1", "back", "navigate_back" -> GuardianConstants.RESPONSE_BACK
+                    "1", "back", "navigate_back", "direct_back", "1_step_back", "single_back", "no_overlay" -> GuardianConstants.RESPONSE_BACK
                     "2", "pause", "mindful", "mindful_pause", "overlay" -> GuardianConstants.RESPONSE_PAUSE_MINDFUL
                     "3", "hard", "hard_block", "block" -> GuardianConstants.RESPONSE_HARD_BLOCK
-                    else -> return errorJson("Invalid response_mode '$raw'. Use mindful_pause, hard_block, home_feed, or back.")
+                    else -> return errorJson("Invalid response_mode '$raw'. Use direct_back, home_feed, or hard_block.")
                 }
             }
         } else {
@@ -945,30 +1201,30 @@ object GuardianToolRegistry {
         repo.dataStore.update { prefs ->
             // When enabling Reels blocker, also ensure master monitoring is enabled
             if (args.optBoolean("enabled", false)) {
-                prefs[com.arkitak.guardian.data.GuardianKeys.MONITORING_ENABLED] = true
-                prefs[com.arkitak.guardian.data.GuardianKeys.REELS_BLOCKER_ENABLED] = true
+                prefs[GuardianKeys.MONITORING_ENABLED] = true
+                prefs[GuardianKeys.REELS_BLOCKER_ENABLED] = true
             } else if (args.has("enabled")) {
-                prefs[com.arkitak.guardian.data.GuardianKeys.REELS_BLOCKER_ENABLED] = args.optBoolean("enabled")
+                prefs[GuardianKeys.REELS_BLOCKER_ENABLED] = args.optBoolean("enabled")
             }
             if (parsedMode != null) {
-                prefs[com.arkitak.guardian.data.GuardianKeys.REELS_RESPONSE_MODE] = parsedMode
+                prefs[GuardianKeys.REELS_RESPONSE_MODE] = parsedMode
             }
-            if (args.has("youtube_shorts")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_YOUTUBE_ENABLED] = args.optBoolean("youtube_shorts")
-            if (args.has("instagram_reels")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_INSTAGRAM_ENABLED] = args.optBoolean("instagram_reels")
-            if (args.has("tiktok")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_TIKTOK_ENABLED] = args.optBoolean("tiktok")
-            if (args.has("facebook_reels")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_FACEBOOK_ENABLED] = args.optBoolean("facebook_reels")
-            if (args.has("snapchat_spotlight")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_SNAPCHAT_ENABLED] = args.optBoolean("snapchat_spotlight")
-            if (args.has("browser_shorts")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_BROWSER_SHORTS_ENABLED] = args.optBoolean("browser_shorts")
-            if (args.has("allow_instagram_inbox")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_ALLOW_IG_INBOX] = args.optBoolean("allow_instagram_inbox")
-            if (args.has("daily_limit")) prefs[com.arkitak.guardian.data.GuardianKeys.REELS_DAILY_LIMIT] = args.optInt("daily_limit", 0).coerceIn(0, 500)
+            if (args.has("youtube_shorts")) prefs[GuardianKeys.REELS_YOUTUBE_ENABLED] = args.optBoolean("youtube_shorts")
+            if (args.has("instagram_reels")) prefs[GuardianKeys.REELS_INSTAGRAM_ENABLED] = args.optBoolean("instagram_reels")
+            if (args.has("tiktok")) prefs[GuardianKeys.REELS_TIKTOK_ENABLED] = args.optBoolean("tiktok")
+            if (args.has("facebook_reels")) prefs[GuardianKeys.REELS_FACEBOOK_ENABLED] = args.optBoolean("facebook_reels")
+            if (args.has("snapchat_spotlight")) prefs[GuardianKeys.REELS_SNAPCHAT_ENABLED] = args.optBoolean("snapchat_spotlight")
+            if (args.has("browser_shorts")) prefs[GuardianKeys.REELS_BROWSER_SHORTS_ENABLED] = args.optBoolean("browser_shorts")
+            if (args.has("allow_instagram_inbox")) prefs[GuardianKeys.REELS_ALLOW_IG_INBOX] = args.optBoolean("allow_instagram_inbox")
+            if (args.has("daily_limit")) prefs[GuardianKeys.REELS_DAILY_LIMIT] = args.optInt("daily_limit", 0).coerceIn(0, 500)
         }
         return handleGetReelsStatus(ctx)
     }
 
     private fun responseModeLabel(mode: Int): String = when (mode) {
         GuardianConstants.RESPONSE_HOME_FEED_REDIRECT -> "Home Feed Redirect"
-        GuardianConstants.RESPONSE_BACK -> "Navigate Back"
-        GuardianConstants.RESPONSE_PAUSE_MINDFUL -> "Mindful Pause"
+        GuardianConstants.RESPONSE_BACK -> "1-Step Back (No Overlay)"
+        GuardianConstants.RESPONSE_PAUSE_MINDFUL -> "1-Step Back (No Overlay)"
         else -> "Hard Block"
     }
 

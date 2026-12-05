@@ -57,7 +57,11 @@ object KeepAlive {
     }
 
     fun wasKilledSilently(c: Context): Boolean =
-        prefs(c).getBoolean(KEY_ALIVE, false) && !JarvisConversationService.isServiceRunning() && !isUserStopped(c) && !isSnoozed(c)
+        prefs(c).getBoolean(KEY_ALIVE, false) &&
+            !JarvisConversationService.isServiceRunning() &&
+            !isUserStopped(c) &&
+            !isSnoozed(c) &&
+            !com.jarvis.assistant.offline.SleepMode.isSleeping(c)
 
     /** Records (and, at most once per 10 minutes, shows a popup for) a silent kill, with the likely reasons that can be checked. */
     fun reportSilentKill(c: Context) {
@@ -118,6 +122,7 @@ object KeepAlive {
 
     /** ARKITAK stays off (no 1-minute restarts) for [durationMs], then wakes itself. Returns the wake-up time. */
     fun startSnooze(c: Context, durationMs: Long): Long {
+        com.jarvis.assistant.offline.SleepMode.endSilent(c)
         val until = System.currentTimeMillis() + durationMs
         prefs(c).edit().putLong(KEY_SNOOZE_UNTIL, until).apply()
         cancelWatchdog(c)
@@ -174,7 +179,25 @@ object KeepAlive {
         if (isUserStopped(c)) return false
         if (isSnoozed(c)) return false
         if (JarvisConversationService.isServiceRunning()) return true
+        if (com.jarvis.assistant.offline.SleepMode.isSleeping(c)) {
+            return startSleepService(c, reason)
+        }
         return startWithAction(c, reason, JarvisConversationService.ACTION_ENTER_STANDBY)
+    }
+
+    private fun startSleepService(c: Context, reason: String): Boolean {
+        return try {
+            ContextCompat.startForegroundService(
+                c.applicationContext,
+                Intent(c.applicationContext, JarvisConversationService::class.java)
+                    .setAction(JarvisConversationService.ACTION_ENTER_SLEEP)
+            )
+            Log.i(TAG, "Sleep service restored ($reason)")
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not restore Sleep Mode service from background ($reason): ${e.message}")
+            false
+        }
     }
 
     /**
@@ -285,6 +308,7 @@ class BootReceiver : BroadcastReceiver() {
         com.jarvis.assistant.panic.PanicController.restoreOnBoot(context, lockedBoot = false)
         com.jarvis.assistant.thermal.ThermalGuard.ensureScheduled(context)
         KeepAlive.resumeSnoozeAfterBoot(context)
+        com.jarvis.assistant.offline.SleepMode.resumeAfterBoot(context)
         KeepAlive.ensureRunning(context, "boot")
         if (!KeepAlive.isUserStopped(context)) KeepAlive.scheduleWatchdog(context)
         com.jarvis.assistant.remote.TelegramRemoteService.ensure(context)

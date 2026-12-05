@@ -145,9 +145,9 @@ class SecurityAndToolRegistryTest {
     }
 
     @Test
-    fun allNineteenGuardianAgentToolsValidateExecuteAndAuditProperly() = runBlocking {
-        assertEquals(19, GuardianToolRegistry.TOOL_NAMES.size)
-        assertEquals(19, GuardianToolRegistry.declarations().size)
+    fun allTwentyOneGuardianAgentToolsValidateExecuteAndAuditProperly() = runBlocking {
+        assertEquals(21, GuardianToolRegistry.TOOL_NAMES.size)
+        assertEquals(21, GuardianToolRegistry.declarations().size)
 
         // 1. guardian_get_dashboard
         val dash = GuardianToolRegistry.handle(GuardianToolRegistry.TOOL_GET_DASHBOARD, context)
@@ -180,6 +180,59 @@ class SecurityAndToolRegistryTest {
         val listBlocked = GuardianToolRegistry.handle(GuardianToolRegistry.TOOL_GET_BLOCKED_APPS, context)
         assertTrue(listBlocked.optBoolean("success"))
         assertTrue(listBlocked.getInt("blockedCount") >= 1)
+        assertTrue(listBlocked.optBoolean("appBlockDirectBack", false))
+
+        // 5b. guardian_configure_app_blocker (toggle direct_back_mode, quotas & require confirmation for disable/allowlist)
+        val unconfirmedDisableAppBlocker = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_APP_BLOCKER,
+            context,
+            JSONObject().put("enabled", false)
+        )
+        assertFalse(unconfirmedDisableAppBlocker.optBoolean("success"))
+        assertTrue(unconfirmedDisableAppBlocker.optBoolean("requires_confirmation"))
+
+        val pauseOverlayMode = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_APP_BLOCKER,
+            context,
+            JSONObject()
+                .put("direct_back_mode", false)
+                .put("app_name", "YouTube")
+                .put("daily_limit_minutes", 45)
+        )
+        assertTrue(pauseOverlayMode.optBoolean("success"))
+        assertFalse(pauseOverlayMode.getBoolean("appBlockDirectBack"))
+
+        val restoreDirectBack = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_APP_BLOCKER,
+            context,
+            JSONObject().put("direct_back_mode", true)
+        )
+        assertTrue(restoreDirectBack.optBoolean("success"))
+        assertTrue(restoreDirectBack.getBoolean("appBlockDirectBack"))
+
+        // 5c. guardian_configure_protection (keyword + safesearch + unconfirmed disable guard)
+        val addKwRes = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_PROTECTION,
+            context,
+            JSONObject().put("add_keyword", "betting_test").put("safe_search_enforced", true)
+        )
+        assertTrue(addKwRes.optBoolean("success"))
+        assertEquals("betting_test", addKwRes.getString("addedKeyword"))
+
+        val removeKwUnconfirmed = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_PROTECTION,
+            context,
+            JSONObject().put("remove_keyword", "betting_test")
+        )
+        assertFalse(removeKwUnconfirmed.optBoolean("success"))
+        assertTrue(removeKwUnconfirmed.optBoolean("requires_confirmation"))
+
+        val removeKwConfirmed = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_PROTECTION,
+            context,
+            JSONObject().put("remove_keyword", "betting_test").put("confirmed", true)
+        )
+        assertTrue(removeKwConfirmed.optBoolean("success"))
 
         // 6. guardian_unblock_app (requires confirmed=true)
         val unconfirmedUnblock = GuardianToolRegistry.handle(
@@ -218,11 +271,16 @@ class SecurityAndToolRegistryTest {
         val actStrike = GuardianToolRegistry.handle(
             GuardianToolRegistry.TOOL_ACTIVATE_STRIKE_MODE,
             context,
-            JSONObject().put("daily_limit_minutes", 240).put("restricted_categories", GuardianAppCategory.SOCIAL_MEDIA.name)
+            JSONObject()
+                .put("daily_limit_minutes", 240)
+                .put("restricted_categories", GuardianAppCategory.SOCIAL_MEDIA.name)
+                .put("direct_back_mode", true)
         )
         assertTrue(actStrike.optBoolean("success"))
+        assertTrue(actStrike.getBoolean("appBlockDirectBack"))
         val strikeStatus = GuardianToolRegistry.handle(GuardianToolRegistry.TOOL_GET_STRIKE_MODE_STATUS, context)
         assertEquals(240, strikeStatus.getInt("dailyLimitMinutes"))
+        assertTrue(strikeStatus.getBoolean("appBlockDirectBack"))
 
         // 12, 13, 14. website rules: get, add (valid + invalid), remove (requires confirmed=true)
         val invalidSite = GuardianToolRegistry.handle(
@@ -279,13 +337,22 @@ class SecurityAndToolRegistryTest {
         assertFalse(disableUnconfirmed.optBoolean("success"))
         assertTrue(disableUnconfirmed.optBoolean("requires_confirmation"))
 
-        val reEnableMindful = GuardianToolRegistry.handle(
+        val disableConfirmed = GuardianToolRegistry.handle(
             GuardianToolRegistry.TOOL_CONFIGURE_REELS_BLOCKER,
             context,
-            JSONObject().put("enabled", true).put("response_mode", "mindful_pause")
+            JSONObject().put("enabled", false).put("confirmed", true)
         )
-        assertTrue(reEnableMindful.optBoolean("success"))
-        assertEquals(com.arkitak.guardian.core.GuardianConstants.RESPONSE_PAUSE_MINDFUL, reEnableMindful.getInt("responseMode"))
+        assertTrue(disableConfirmed.optBoolean("success"))
+        assertFalse(disableConfirmed.getBoolean("enabled"))
+
+        val reEnableDirectBack = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_REELS_BLOCKER,
+            context,
+            JSONObject().put("enabled", true).put("response_mode", "direct_back")
+        )
+        assertTrue(reEnableDirectBack.optBoolean("success"))
+        assertEquals(com.arkitak.guardian.core.GuardianConstants.RESPONSE_BACK, reEnableDirectBack.getInt("responseMode"))
+        assertEquals("1-Step Back (No Overlay)", reEnableDirectBack.getString("responseModeLabel"))
 
         // 16. guardian_get_usage_report
         val badReport = GuardianToolRegistry.handle(

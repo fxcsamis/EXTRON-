@@ -52,6 +52,30 @@ internal object CoreToolDeclarations {
             })
         },
 
+        // sleep_mode
+        JSONObject().apply {
+            put("name", "sleep_mode")
+            put(
+                "description",
+                "Switches ARKITAK between low-power Sleep Mode and awake mode. In Sleep Mode, ONLY the microphone, wake listener, floating avatar overlay, and high-power locks/monitors turn off; Telegram remote, Guardian, Accessibility, Life Monitor, Scheduled Tasks, and SMS stay active so remote commands run super-fast. Distinct from go_offline_mode (which stops ARKITAK completely)."
+            )
+            put("parameters", JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", JSONObject().apply {
+                    put("action", JSONObject().apply {
+                        put("type", "STRING")
+                        put("enum", JSONArray().put("on").put("off").put("status"))
+                        put("description", "on = enter Sleep Mode, off = wake up, status = check Sleep Mode state.")
+                    })
+                    put("minutes", JSONObject().apply {
+                        put("type", "INTEGER")
+                        put("description", "Optional Sleep Mode duration in minutes (0 or omitted = stay in Sleep Mode until woken).")
+                    })
+                })
+                put("required", JSONArray().put("action"))
+            })
+        },
+
         // change_voice
         JSONObject().apply {
             put("name", "change_voice")

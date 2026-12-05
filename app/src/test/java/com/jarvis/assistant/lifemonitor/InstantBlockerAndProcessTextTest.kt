@@ -117,10 +117,31 @@ class InstantBlockerAndProcessTextTest {
         )
 
         var homeCalled = false
+        var backCalled = false
+        val directIntercepted = AppBlocker.interceptIfBlocked(
+            context = app,
+            packageName = "com.google.android.youtube",
+            performHome = { homeCalled = true },
+            performBack = { backCalled = true }
+        )
+        assertTrue(directIntercepted)
+        assertTrue("Direct Auto-Back default should trigger back without Paused screen", backCalled)
+        assertFalse(homeCalled)
+
+        // When user disables Direct Auto-Back, fallback block screen launches cleanly
+        val configRes = GuardianToolRegistry.handle(
+            GuardianToolRegistry.TOOL_CONFIGURE_APP_BLOCKER,
+            app,
+            JSONObject().put("direct_back_mode", false).put("confirmed", true)
+        )
+        assertTrue(configRes.optBoolean("success"))
+        AppBlocker.clearAllCooldowns()
+
         val intercepted = AppBlocker.interceptIfBlocked(
             context = app,
             packageName = "com.google.android.youtube",
-            performHome = { homeCalled = true }
+            performHome = { homeCalled = true },
+            performBack = { backCalled = true }
         )
         assertTrue(intercepted)
         assertTrue(homeCalled)

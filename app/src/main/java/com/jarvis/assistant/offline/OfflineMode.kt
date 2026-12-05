@@ -39,29 +39,46 @@ object OfflineMode {
     private const val CHANNEL = "arkitak_offline"
     private const val NOTIF_ID = 7342
 
+    private val _isOfflineFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val isOfflineFlow: kotlinx.coroutines.flow.StateFlow<Boolean> = _isOfflineFlow
+
     private fun p(c: Context) = c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun until(c: Context): Long = p(c).getLong(K_UNTIL, 0L)
 
-    fun isOffline(c: Context): Boolean = until(c) > System.currentTimeMillis()
+    fun isOffline(c: Context): Boolean {
+        val on = until(c) > System.currentTimeMillis()
+        if (_isOfflineFlow.value != on) _isOfflineFlow.value = on
+        return on
+    }
+
+    fun refreshFlow(c: Context): Boolean = isOffline(c)
 
     fun untilText(c: Context): String =
         SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(until(c)))
 
     /** Starts offline mode for [durationMs]. Returns the end time (epoch ms). Voice is stopped by [stopVoice]. */
     fun start(c: Context, durationMs: Long): Long {
+        SleepMode.endSilent(c)
         val until = KeepAlive.startSnooze(c, durationMs)
         p(c).edit().putLong(K_UNTIL, until).apply()
+        _isOfflineFlow.value = true
         showNotification(c, until)
         return until
     }
 
-    fun end(c: Context) {
+    /** Clears offline mode silently without waking voice (used when switching to Sleep Mode). */
+    fun endSilent(c: Context) {
         p(c).edit().remove(K_UNTIL).apply()
+        _isOfflineFlow.value = false
         try {
             NotificationManagerCompat.from(c.applicationContext).cancel(NOTIF_ID)
         } catch (e: Exception) { com.jarvis.assistant.util.Swallow.log("OfflineMode", e) }
         KeepAlive.endSnooze(c)
+    }
+
+    fun end(c: Context) {
+        endSilent(c)
         KeepAlive.activateAfterSnooze(c, "offline-ended")
         KeepAlive.scheduleWatchdog(c)
     }

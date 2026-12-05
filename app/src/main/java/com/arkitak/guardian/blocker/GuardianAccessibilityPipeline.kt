@@ -70,7 +70,7 @@ object GuardianAccessibilityPipeline {
         if (isWindowChange) {
             AppBlocker.recordForegroundTransition(context, pkg)
         }
-        if (AppBlocker.interceptIfBlocked(context, pkg, performHome)) {
+        if (AppBlocker.interceptIfBlocked(context, pkg, performHome = performHome, performBack = performBack)) {
             return
         }
 

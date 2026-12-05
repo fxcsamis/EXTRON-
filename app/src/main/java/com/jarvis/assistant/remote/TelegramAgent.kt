@@ -9,6 +9,7 @@ import com.jarvis.assistant.chat.ChatLlm
 import com.jarvis.assistant.data.preferences.AppPreferences
 import com.jarvis.assistant.longmem.ChatProxy
 import com.jarvis.assistant.offline.OfflineMode
+import com.jarvis.assistant.offline.SleepMode
 import com.jarvis.assistant.terminal.SecretRedactor
 import com.jarvis.assistant.terminal.TerminalAgent
 import com.jarvis.assistant.terminal.TerminalHub
@@ -99,6 +100,8 @@ object TelegramAgent {
 - calls                      the calls ARKITAK handled
 - llm           which AI brain #2 is used
 - mirror on/off copy background chats here
+- sleep [on|off|status|30 min] toggle low-power Sleep Mode (mic/avatar off, fast Telegram ready)
+- offline [off|status] manage full Offline Mode
 - panic / disarm activate or disarm owner anti-theft Panic Mode"""
 
     internal fun parse(command: String): Cmd {
@@ -122,6 +125,9 @@ object TelegramAgent {
         if (parsed.name == "offline" &&
             parsed.arg.lowercase(Locale.ROOT) in setOf("off", "end", "disable", "status", "")
         ) {
+            return true
+        }
+        if (parsed.name == "sleep" && isSleepCommandArg(parsed.arg)) {
             return true
         }
         return parsed.name in setOf(
@@ -342,7 +348,46 @@ object TelegramAgent {
                 "status", "" -> if (OfflineMode.isOffline(app)) "Offline mode is ON until ${OfflineMode.untilText(app)}." else "Offline mode is OFF."
                 else -> null
             }
+            "sleep" -> handleSleepCommand(app, c.arg)
             else -> null
+        }
+    }
+
+    private fun isSleepCommandArg(rawArg: String): Boolean {
+        val norm = rawArg.trim().lowercase(Locale.ROOT)
+        if (norm in setOf("", "on", "mode", "mode on", "off", "wake", "wake up", "end", "disable", "status")) {
+            return true
+        }
+        return Regex("^(\\d+)\\s*(ঘণ্টা|ঘন্টা|ghonta|ghanta|hours?|hrs?|h|মিনিট|minutes?|mins?|m)$").matches(norm)
+    }
+
+    private fun handleSleepCommand(app: Context, rawArg: String): String? {
+        val norm = rawArg.trim().lowercase(Locale.ROOT)
+        if (!isSleepCommandArg(norm)) return null
+        return when (norm) {
+            "status" -> if (SleepMode.isSleeping(app)) {
+                "Sleep Mode is ON (${SleepMode.untilText(app)}). Mic & floating avatar are off; Telegram & core engines stay active."
+            } else {
+                "Sleep Mode is OFF."
+            }
+            "off", "wake", "wake up", "end", "disable" -> {
+                SleepMode.wake(app, startVoice = false)
+                "Sleep Mode turned OFF; ARKITAK is awake."
+            }
+            "", "on", "mode", "mode on" -> {
+                SleepMode.enter(app, 0L)
+                "Sleep Mode is ON. Mic, floating avatar & heavy background drains are OFF; Telegram & all core engines stay active for instant commands."
+            }
+            else -> {
+                val m = Regex("^(\\d+)\\s*(ঘণ্টা|ঘন্টা|ghonta|ghanta|hours?|hrs?|h|মিনিট|minutes?|mins?|m)$").find(norm)
+                    ?: return null
+                val n = m.groupValues[1].toLongOrNull() ?: return null
+                val unit = m.groupValues[2]
+                val isHour = unit.startsWith("h") || unit.startsWith("g") || unit.startsWith("ঘ")
+                val minutes = (if (isHour) n * 60 else n).coerceIn(1L, 7L * 24 * 60)
+                SleepMode.enter(app, minutes * 60_000L)
+                "Sleep Mode is ON until ${SleepMode.untilText(app)} ($minutes min). Mic & avatar are OFF; Telegram & core engines stay active."
+            }
         }
     }
 
@@ -631,16 +676,19 @@ object TelegramAgent {
         val svc = when {
             !JarvisConversationService.isServiceRunning() -> "not running"
             JarvisConversationService.isSilentTask.value -> "running silent Telegram task"
+            JarvisConversationService.isSleepMode.value -> "sleep mode (mic & avatar off; fast Telegram ready)"
             JarvisConversationService.isSessionOn.value -> "awake (live session on)"
             JarvisConversationService.isStandby.value -> "standby (a task wakes it)"
             else -> "running"
         }
+        val sleepInfo = if (SleepMode.isSleeping(app)) "ON (${SleepMode.untilText(app)})" else "OFF"
         val qSize = synchronized(silentLock) { (if (activeSilentTask != null) 1 else 0) + silentQueue.size }
         val ts = TerminalAgent.state
         val running = TerminalHub.running.value
         val chats = ChatProxy.handleTool(app, JSONObject().put("action", "list")).optString("message")
         return "ARKITAK service: $svc (Telegram task queue: $qSize)\n" +
             "Voice state: ${JarvisConversationService.currentVoiceAppState()}\n" +
+            "Sleep Mode: $sleepInfo\n" +
             "Terminal agent: ${ts.status.name}" + (if (ts.goal.isNotBlank()) " (step ${ts.step}: ${ts.goal.take(80)})" else "") + "\n" +
             "Terminal command: ${running?.command?.take(80) ?: "none"}\n" +
             "Remote voice: ${if (JarvisConversationService.remoteVoice) "speaks aloud" else "silent"}\n" +

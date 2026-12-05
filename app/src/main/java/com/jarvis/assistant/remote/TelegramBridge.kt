@@ -9,6 +9,7 @@ import android.util.Log
 import com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService
 import com.jarvis.assistant.chat.ChatLlm
 import com.jarvis.assistant.offline.OfflineMode
+import com.jarvis.assistant.offline.SleepMode
 import com.jarvis.assistant.shizuku.ShizukuGrant
 import com.jarvis.assistant.shizuku.ShizukuManager
 import com.jarvis.assistant.util.PermissionHelper
@@ -1544,6 +1545,7 @@ object TelegramBridge {
         val panicArmed = try { com.jarvis.assistant.panic.PanicController.isArmed(app) } catch (_: Exception) { false }
         val panicPinSet = try { com.jarvis.assistant.panic.PanicPinStore.hasPin(app) } catch (_: Exception) { false }
         val offlineOn = try { OfflineMode.isOffline(app) } catch (_: Exception) { false }
+        val sleepOn = try { SleepMode.isSleeping(app) } catch (_: Exception) { false }
         val a11yOn = JarvisAccessibilityService.instance != null
         val deviceAdminOn = try { com.jarvis.assistant.util.ScreenPowerController.isDeviceAdminActive(app) } catch (_: Exception) { false }
         val allFilesOn = try { com.jarvis.assistant.util.PhoneAccess.allFilesGranted(app) } catch (_: Exception) { false }
@@ -1561,6 +1563,7 @@ object TelegramBridge {
             "CRITICAL TOOL RULE: NEVER output literal placeholder text like '*(Delegating task to ARKITAK...)*' — actually invoke the `delegate_to_arkitak` function tool!\n\n" +
             "LIVE PHONE STATUS (never expose internal secrets):\n" +
             "- Remote Execution: ALWAYS READY\n" +
+            "- Sleep Mode: ${if (sleepOn) "ON (mic, avatar & heavy drains off; Telegram & core engines active for instant execution)" else "OFF"}\n" +
             "- Offline Mode: ${if (offlineOn) "ON" else "OFF"} (ARKITAK wakes/pauses it automatically for Telegram tasks)\n" +
             "- Device Lock Screen State: ${if (lockSnap.isLocked) "LOCKED" else "UNLOCKED"}\n" +
             "- Phone Lock PIN saved in ARKITAK Vault: ${if (lockSnap.hasSavedPhonePin) "YES" else "NO"}\n" +

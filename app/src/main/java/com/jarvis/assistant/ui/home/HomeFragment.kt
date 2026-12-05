@@ -270,6 +270,8 @@ class HomeFragment : Fragment() {
         // Sync theme with settings
         setOrbTheme(preferences.appTheme, preferences.customThemeColor)
         updateHomeHeaderAndVoiceStatus()
+        com.jarvis.assistant.offline.SleepMode.refreshFlow(requireContext())
+        com.jarvis.assistant.offline.OfflineMode.refreshFlow(requireContext())
 
         if (PermissionHelper.hasLocationPermission(requireContext())) {
             val nowMs = System.currentTimeMillis()
@@ -417,15 +419,38 @@ class HomeFragment : Fragment() {
                 }
 
                 launch {
-                    combine(
+                    val voiceTriple = combine(
                         viewModel.isSessionOn,
                         viewModel.isMicMuted,
-                        viewModel.conversationState,
-                        com.jarvis.assistant.background.JarvisConversationService.isStandby
-                    ) { isOn, isMuted, state, isStandby ->
-                        HomeStatusState(isOn, isMuted, state, isStandby)
+                        viewModel.conversationState
+                    ) { isOn, isMuted, state -> Triple(isOn, isMuted, state) }
+                    val modeTriple = combine(
+                        com.jarvis.assistant.background.JarvisConversationService.isStandby,
+                        viewModel.isSleepMode,
+                        viewModel.isOfflineMode
+                    ) { isStandby, isSleeping, isOffline -> Triple(isStandby, isSleeping, isOffline) }
+                    combine(voiceTriple, modeTriple) { (isOn, isMuted, state), (isStandby, isSleeping, isOffline) ->
+                        HomeStatusState(isOn, isMuted, state, isStandby, isSleeping, isOffline)
                     }.distinctUntilChanged().collect { status ->
-                        if (!status.isOn) {
+                        if (status.isOffline) {
+                            setOrbState("idle")
+                            binding.tvListeningStatus.text = "OFFLINE MODE • VOICE OFF"
+                            binding.tvListeningStatus.setTextColor(Color.parseColor("#F59E0B"))
+                            binding.tvHoldHint.text = "Text chat & SMS active • Voice off until ${com.jarvis.assistant.offline.OfflineMode.untilText(requireContext())}"
+                            binding.tvHoldHint.visibility = View.VISIBLE
+                            binding.dotStatusGlow.backgroundTintList = ColorStateList.valueOf(
+                                Color.parseColor("#F59E0B")
+                            )
+                        } else if (status.isSleeping) {
+                            setOrbState("idle")
+                            binding.tvListeningStatus.text = "SLEEP MODE • MIC & AVATAR OFF"
+                            binding.tvListeningStatus.setTextColor(Color.parseColor("#38BDF8"))
+                            binding.tvHoldHint.text = "Telegram & engines active • Tap mic or orb to wake"
+                            binding.tvHoldHint.visibility = View.VISIBLE
+                            binding.dotStatusGlow.backgroundTintList = ColorStateList.valueOf(
+                                Color.parseColor("#38BDF8")
+                            )
+                        } else if (!status.isOn) {
                             setOrbState("idle")
                             binding.tvListeningStatus.text = "ARKITAK OFF • TAP TO START"
                             binding.tvListeningStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.text_subtle))
@@ -695,5 +720,7 @@ private data class HomeStatusState(
     val isOn: Boolean,
     val isMuted: Boolean,
     val state: ConversationState,
-    val isStandby: Boolean
+    val isStandby: Boolean,
+    val isSleeping: Boolean,
+    val isOffline: Boolean
 )

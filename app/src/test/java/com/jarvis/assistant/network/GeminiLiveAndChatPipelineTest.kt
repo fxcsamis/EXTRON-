@@ -141,6 +141,9 @@ class GeminiLiveAndChatPipelineTest {
             toolsArray = dummyTools
         ).getJSONObject("setup")
         assertTrue(full.has("realtime_input_config"))
+        val vad = full.getJSONObject("realtime_input_config").getJSONObject("automatic_activity_detection")
+        assertEquals("START_SENSITIVITY_HIGH", vad.getString("start_of_speech_sensitivity"))
+        assertEquals("END_SENSITIVITY_HIGH", vad.getString("end_of_speech_sensitivity"))
         assertTrue(full.has("context_window_compression"))
         assertTrue(full.has("session_resumption"))
         assertTrue(full.getJSONObject("generation_config").has("thinking_config"))
@@ -323,5 +326,77 @@ class GeminiLiveAndChatPipelineTest {
         adapter.onBindViewHolder(holder, 2)
         assertEquals(0xFFEF4444.toInt(), tickView.currentTextColor)
         assertEquals("✕", tickView.text.toString())
+    }
+
+    @Test
+    fun voiceAudioFallbackBuildsValidWavAndDeliversSpokenTurnReply() = kotlinx.coroutines.runBlocking {
+        // 1. WAV container wrapping of raw 16kHz PCM produces a valid RIFF/WAVE header
+        val pcm = ByteArray(6400) { idx -> ((idx * 17) and 0x7F).toByte() }
+        val wav = GeminiText.pcm16kToWavBytes(pcm)
+        assertEquals(44 + pcm.size, wav.size)
+        assertEquals('R'.code.toByte(), wav[0])
+        assertEquals('I'.code.toByte(), wav[1])
+        assertEquals('W'.code.toByte(), wav[8])
+        assertEquals('A'.code.toByte(), wav[9])
+
+        // 2. Multimodal answerAudioUtterance sends inlineData audio/wav when transcript is empty
+        var seenAudioMime = ""
+        GeminiText.postOverrideForTest = { _, _, payload ->
+            val parts = payload.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+            seenAudioMime = parts.getJSONObject(0).getJSONObject("inlineData").getString("mimeType")
+            GeminiText.HttpPostResponse(
+                200,
+                """{"candidates":[{"content":{"parts":[{"text":"আমি শুনেছি, এখনই করে দিচ্ছি।"}]}}]}"""
+            )
+        }
+        try {
+            val audioReply = GeminiText.answerAudioUtterance(
+                ctx = app,
+                apiKey = "AIzaTestVoiceKey",
+                system = "Sys",
+                history = emptyList(),
+                pcm16k = pcm,
+                transcriptHint = "",
+                tools = JSONArray()
+            ) { _, _ -> JSONObject().put("success", true) }
+            assertEquals("audio/wav", seenAudioMime)
+            assertEquals("আমি শুনেছি, এখনই করে দিচ্ছি।", audioReply.text)
+        } finally {
+            GeminiText.postOverrideForTest = null
+        }
+
+        // 3. JarvisConversationService.scheduleVoiceRestFallback recovers silent Live voice turn into chatRepository
+        app.chatRepository.clearHistory()
+        JarvisConversationService.voiceRestOverrideForTest = { _, _, _, receivedPcm, hint ->
+            assertEquals(pcm.size, receivedPcm.size)
+            assertEquals("", hint)
+            GeminiText.Reply("হ্যাঁ শুনছি, বলো কী সাহায্য করতে পারি?", null)
+        }
+        val seq = 42L
+        val field = JarvisConversationService::class.java.getDeclaredField("activeVoiceTurnSeq").apply {
+            isAccessible = true
+        }
+        (field.get(null) as java.util.concurrent.atomic.AtomicLong).set(seq)
+
+        JarvisConversationService.scheduleVoiceRestFallback(
+            ctx = app,
+            apiKey = "AIzaTestVoiceKey",
+            transcriptHint = "",
+            pcmAudio = pcm,
+            voiceSeq = seq,
+            delayMs = 10L
+        )
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (app.chatRepository.turns.value.isEmpty() && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(15L)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val recovered = app.chatRepository.turns.value
+        assertEquals(1, recovered.size)
+        assertEquals("🎤 Voice message", recovered.first().userTranscript)
+        assertEquals("হ্যাঁ শুনছি, বলো কী সাহায্য করতে পারি?", recovered.first().jarvisResponse)
+        assertEquals(ChatTurn.STATUS_SUCCESS, recovered.first().resolvedStatus)
     }
 }

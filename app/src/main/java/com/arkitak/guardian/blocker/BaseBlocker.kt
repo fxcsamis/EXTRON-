@@ -35,7 +35,7 @@ open class BaseBlocker(private val defaultCooldownMs: Long = 1_200L) {
         cooldowns.remove(key)
     }
 
-    fun clearAllCooldowns() {
+    open fun clearAllCooldowns() {
         cooldowns.clear()
     }
 }

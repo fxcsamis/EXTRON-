@@ -557,4 +557,190 @@ object GeminiText {
         }
         Reply(null, "Could not look at the screen. $lastError")
     }
+
+    /**
+     * Converts raw 16kHz 16-bit mono PCM audio into a valid RIFF/WAV byte array for Gemini `audio/wav` inlineData.
+     */
+    internal fun pcm16kToWavBytes(pcm16k: ByteArray, sampleRate: Int = 16000): ByteArray {
+        val dataSize = pcm16k.size
+        val out = ByteArray(44 + dataSize)
+        val byteRate = sampleRate * 2
+        val totalDataLen = 36 + dataSize
+        out[0] = 'R'.code.toByte(); out[1] = 'I'.code.toByte(); out[2] = 'F'.code.toByte(); out[3] = 'F'.code.toByte()
+        out[4] = (totalDataLen and 0xff).toByte(); out[5] = ((totalDataLen shr 8) and 0xff).toByte()
+        out[6] = ((totalDataLen shr 16) and 0xff).toByte(); out[7] = ((totalDataLen shr 24) and 0xff).toByte()
+        out[8] = 'W'.code.toByte(); out[9] = 'A'.code.toByte(); out[10] = 'V'.code.toByte(); out[11] = 'E'.code.toByte()
+        out[12] = 'f'.code.toByte(); out[13] = 'm'.code.toByte(); out[14] = 't'.code.toByte(); out[15] = ' '.code.toByte()
+        out[16] = 16; out[17] = 0; out[18] = 0; out[19] = 0
+        out[20] = 1; out[21] = 0
+        out[22] = 1; out[23] = 0
+        out[24] = (sampleRate and 0xff).toByte(); out[25] = ((sampleRate shr 8) and 0xff).toByte()
+        out[26] = ((sampleRate shr 16) and 0xff).toByte(); out[27] = ((sampleRate shr 24) and 0xff).toByte()
+        out[28] = (byteRate and 0xff).toByte(); out[29] = ((byteRate shr 8) and 0xff).toByte()
+        out[30] = ((byteRate shr 16) and 0xff).toByte(); out[31] = ((byteRate shr 24) and 0xff).toByte()
+        out[32] = 2; out[33] = 0
+        out[34] = 16; out[35] = 0
+        out[36] = 'd'.code.toByte(); out[37] = 'a'.code.toByte(); out[38] = 't'.code.toByte(); out[39] = 'a'.code.toByte()
+        out[40] = (dataSize and 0xff).toByte(); out[41] = ((dataSize shr 8) and 0xff).toByte()
+        out[42] = ((dataSize shr 16) and 0xff).toByte(); out[43] = ((dataSize shr 24) and 0xff).toByte()
+        System.arraycopy(pcm16k, 0, out, 44, dataSize)
+        return out
+    }
+
+    /**
+     * Multimodal audio REST fallback for spoken turns that did not receive a Gemini Live answer.
+     * Supports tool calling identically to typed chat.
+     */
+    suspend fun answerAudioUtterance(
+        ctx: Context,
+        apiKey: String,
+        system: String,
+        history: List<Pair<String, String>>,
+        pcm16k: ByteArray,
+        transcriptHint: String = "",
+        tools: JSONArray,
+        maxToolRounds: Int = 6,
+        temperature: Float = 0.45f,
+        toolExecutor: suspend (name: String, args: JSONObject) -> JSONObject
+    ): ToolChatReply = withContext(Dispatchers.IO) {
+        if (transcriptHint.isNotBlank() || pcm16k.size < 3200) {
+            val cleanPrompt = transcriptHint.ifBlank { "Hello" }
+            return@withContext chatWithTools(
+                ctx = ctx,
+                apiKey = apiKey,
+                system = system,
+                turns = history + ("user" to cleanPrompt),
+                tools = tools,
+                maxToolRounds = maxToolRounds,
+                temperature = temperature,
+                toolExecutor = toolExecutor
+            )
+        }
+
+        val wavBytes = pcm16kToWavBytes(pcm16k)
+        val audioPart = JSONObject().put(
+            "inlineData",
+            JSONObject()
+                .put("mimeType", "audio/wav")
+                .put("data", Base64.encodeToString(wavBytes, Base64.NO_WRAP))
+        )
+        val contents = JSONArray()
+        for ((role, text) in history) {
+            contents.put(
+                JSONObject()
+                    .put("role", role)
+                    .put("parts", JSONArray().put(JSONObject().put("text", text)))
+            )
+        }
+        contents.put(
+            JSONObject()
+                .put("role", "user")
+                .put(
+                    "parts",
+                    JSONArray()
+                        .put(audioPart)
+                        .put(
+                            JSONObject().put(
+                                "text",
+                                "Listen to this spoken user voice message and respond directly in the same language (or call any required tools first). If the audio is completely unintelligible silence/noise, say briefly that you could not hear clearly."
+                            )
+                        )
+                )
+        )
+
+        val models = LinkedHashSet<String>()
+        models.add(model(ctx, apiKey) {})
+        models.addAll(FALLBACK_MODELS)
+        val modelList = models.toList()
+
+        val executedRecords = ArrayList<ToolCallRecord>()
+        var mi = 0
+        var round = 0
+        var retriesThisRound = 0
+        var disableThinking = true
+        var lastError = "no answer"
+
+        while (round < maxToolRounds && mi < modelList.size) {
+            val activeModel = modelList[mi]
+            val payload = buildToolsBody(system, contents, tools, temperature, disableThinking)
+            try {
+                val resp = executePost("$BASE/models/$activeModel:generateContent", apiKey, payload)
+                val body = resp.body
+                val msg = apiMessage(body)
+                when {
+                    resp.code in 200..299 -> {
+                        val parts = try { extractCandidateParts(body) } catch (_: Exception) { null }
+                        if (parts == null || parts.length() == 0) {
+                            lastError = "$activeModel returned empty candidate"
+                            retriesThisRound++
+                            if (retriesThisRound >= 2) break
+                            delay(400L)
+                            continue
+                        }
+                        val calls = extractFunctionCalls(parts)
+                        if (calls.isEmpty()) {
+                            val finalText = extractText(body)
+                            if (!finalText.isNullOrBlank()) {
+                                return@withContext ToolChatReply(finalText.trim(), null, executedRecords)
+                            }
+                            lastError = "$activeModel returned no text"
+                            retriesThisRound++
+                            if (retriesThisRound >= 2) break
+                            delay(400L)
+                            continue
+                        }
+                        contents.put(JSONObject().put("role", "model").put("parts", parts))
+                        val responseParts = JSONArray()
+                        round++
+                        retriesThisRound = 0
+                        for ((toolName, toolArgs) in calls) {
+                            val toolResult = try {
+                                toolExecutor(toolName, toolArgs)
+                            } catch (t: Throwable) {
+                                JSONObject().put("success", false).put("error", t.message ?: t.javaClass.simpleName)
+                            }
+                            executedRecords += ToolCallRecord(toolName, toolArgs, toolResult)
+                            responseParts.put(
+                                JSONObject().put(
+                                    "functionResponse",
+                                    JSONObject().put("name", toolName).put("response", toolResult)
+                                )
+                            )
+                        }
+                        contents.put(JSONObject().put("role", "user").put("parts", responseParts))
+                    }
+                    resp.code == 401 || resp.code == 403 || (resp.code == 400 && msg.contains("API key", ignoreCase = true)) ->
+                        return@withContext ToolChatReply(null, "The Gemini API key was rejected (HTTP ${resp.code}): $msg", executedRecords)
+                    resp.code == 400 && disableThinking && msg.contains("thinking", ignoreCase = true) -> {
+                        disableThinking = false
+                    }
+                    resp.code == 404 -> {
+                        lastError = "model $activeModel not found"
+                        clearCachedAutoModel(ctx)
+                        mi++
+                        retriesThisRound = 0
+                    }
+                    resp.code == 429 || resp.code >= 500 -> {
+                        lastError = "HTTP ${resp.code}: $msg"
+                        retriesThisRound++
+                        if (retriesThisRound >= 2) {
+                            mi++
+                            retriesThisRound = 0
+                        } else delay(1_000L * retriesThisRound)
+                    }
+                    else -> {
+                        lastError = "HTTP ${resp.code}: $msg"
+                        mi++
+                        retriesThisRound = 0
+                    }
+                }
+            } catch (e: IOException) {
+                lastError = "network problem: ${e.message ?: e.javaClass.simpleName}"
+                retriesThisRound++
+                if (retriesThisRound >= 2) break
+                delay(1_000L)
+            }
+        }
+        ToolChatReply(null, "Could not answer voice message ($lastError).", executedRecords)
+    }
 }

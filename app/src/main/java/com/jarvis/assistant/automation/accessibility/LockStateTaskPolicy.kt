@@ -58,6 +58,8 @@ object LockStateTaskPolicy {
         "voice_auth_status",
         "cooling_decision",
         "snooze_arkitak",
+        "sleep_mode",
+        "go_offline_mode",
         "vault_list",
         "unlock_phone",
         "toggle_torch",

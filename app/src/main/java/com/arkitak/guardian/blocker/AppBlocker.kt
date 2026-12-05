@@ -30,9 +30,15 @@ object AppBlocker : BaseBlocker(defaultCooldownMs = 1_000L) {
 
     private val lastAppCooldownEnds = ConcurrentHashMap<String, Long>()
     private val lastActiveForegroundPackage = ConcurrentHashMap<String, String>()
+    private val lastDirectBackExitAtMs = ConcurrentHashMap<String, Long>()
 
     @Volatile
     internal var packageMinutesOverrideForTest: ((String) -> Int)? = null
+
+    override fun clearAllCooldowns() {
+        super.clearAllCooldowns()
+        lastDirectBackExitAtMs.clear()
+    }
 
     fun recordForegroundTransition(context: Context, packageName: String, nowMs: Long = System.currentTimeMillis()) {
         val pkg = packageName.trim()
@@ -233,6 +239,7 @@ object AppBlocker : BaseBlocker(defaultCooldownMs = 1_000L) {
         context: Context,
         packageName: String,
         performHome: () -> Unit,
+        performBack: () -> Unit = performHome,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
         val decision = evaluateApp(context, packageName, nowMs)
@@ -240,15 +247,30 @@ object AppBlocker : BaseBlocker(defaultCooldownMs = 1_000L) {
         if (isInCooldown(packageName)) return true
         markCooldown(packageName)
 
-        GuardianRepository.getInstance(context).dataStore.incrementTodayCounter("blocked_apps_events", 1, nowMs)
+        val repo = GuardianRepository.getInstance(context)
+        repo.dataStore.incrementTodayCounter("blocked_apps_events", 1, nowMs)
         GuardianAuditLogger.logBlockingAsync(
             context = context,
-            domainType = if (decision.source == "STRIKE_MODE") "STRIKE_MODE" else "APP",
+            domainType = if (decision.source == "STRIKE_MODE" || decision.source == "STRIKE_ADDICTION_LOCK") "STRIKE_MODE" else "APP",
             target = packageName,
             action = "BLOCKED_${decision.source}",
             source = "ACCESSIBILITY",
             details = decision.reason
         )
+
+        val snap = repo.dataStore.getHotSnapshot()
+        if (snap.appBlockDirectBack) {
+            GuardianOverlayManager.dismiss()
+            val prevBackAt = lastDirectBackExitAtMs[packageName] ?: 0L
+            if (prevBackAt > 0L && (nowMs - prevBackAt) in 850L..2_400L) {
+                lastDirectBackExitAtMs.remove(packageName)
+                runCatching { performHome() }
+            } else {
+                lastDirectBackExitAtMs[packageName] = nowMs
+                runCatching { performBack() }
+            }
+            return true
+        }
 
         runCatching { performHome() }
         launchBlockScreen(

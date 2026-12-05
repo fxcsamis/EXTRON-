@@ -283,6 +283,8 @@ class MainActivity : AppCompatActivity() {
     private fun autoStartOnOpen() {
         if (autoStartedThisLaunch) return
         autoStartedThisLaunch = true
+        // Preserve intentional Sleep Mode until the user explicitly taps mic/orb or chooses Wake.
+        if (com.jarvis.assistant.offline.SleepMode.isSleeping(this) || JarvisConversationService.isSleepMode.value) return
         // Opening the app yourself ends a "stay off for N hours" snooze.
         com.jarvis.assistant.background.KeepAlive.endSnooze(this)
         // First run only: offer the terminal setup (Termux connection, permissions).
@@ -443,7 +445,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun handleMicOrOrbClick() {
-        if (!JarvisConversationService.isSessionOn.value) {
+        if (JarvisConversationService.isSleepMode.value ||
+            com.jarvis.assistant.offline.SleepMode.isSleeping(this) ||
+            !JarvisConversationService.isSessionOn.value
+        ) {
             checkPermissionsAndStart()
         } else if (JarvisConversationService.conversationState.value == ConversationState.SPEAKING) {
             JarvisConversationService.interruptPlayback()
@@ -500,10 +505,24 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    combine(viewModel.isMicMuted, viewModel.conversationState, viewModel.isSessionOn) { isMuted, state, isOn ->
-                        Triple(isMuted, state, isOn)
-                    }.distinctUntilChanged().collect { (isMuted, state, isOn) ->
-                        if (!isOn) {
+                    combine(
+                        viewModel.isMicMuted,
+                        viewModel.conversationState,
+                        viewModel.isSessionOn,
+                        viewModel.isSleepMode
+                    ) { isMuted, state, isOn, isSleep ->
+                        QuadDockState(isMuted, state, isOn, isSleep)
+                    }.distinctUntilChanged().collect { (isMuted, state, isOn, isSleep) ->
+                        if (isSleep) {
+                            binding.ivTabMic.setImageResource(R.drawable.ic_mic_mute_jarvis)
+                            binding.ivTabMic.imageTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#38BDF8"))
+                            binding.tvTabMic.setTextColor(android.graphics.Color.parseColor("#38BDF8"))
+                            binding.pillTabMic.setBackgroundResource(R.drawable.bg_dock_mic_off)
+                            binding.pillTabMic.animate().cancel()
+                            binding.pillTabMic.alpha = 0.9f
+                            binding.pillTabMic.scaleX = 1f
+                            binding.pillTabMic.scaleY = 1f
+                        } else if (!isOn) {
                             binding.ivTabMic.setImageResource(R.drawable.ic_mic_jarvis)
                             binding.ivTabMic.imageTintList = ColorStateList.valueOf(android.graphics.Color.parseColor("#94A3B8"))
                             binding.tvTabMic.setTextColor(android.graphics.Color.parseColor("#94A3B8"))
@@ -554,4 +573,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    private data class QuadDockState(
+        val isMuted: Boolean,
+        val state: ConversationState,
+        val isOn: Boolean,
+        val isSleep: Boolean
+    )
 }

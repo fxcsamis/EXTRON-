@@ -92,6 +92,10 @@ class JarvisConversationService : Service() {
         const val ACTION_START_CONVERSATION = "com.jarvis.assistant.START_CONVERSATION"
         const val ACTION_STOP_ALL = "com.jarvis.assistant.STOP_ALL"
         const val ACTION_ENTER_STANDBY = "com.jarvis.assistant.ENTER_STANDBY"
+        const val ACTION_ENTER_SLEEP = "com.jarvis.assistant.ENTER_SLEEP"
+        const val ACTION_EXIT_SLEEP = "com.jarvis.assistant.EXIT_SLEEP"
+        const val EXTRA_SLEEP_DURATION_MS = "sleep_duration_ms"
+        const val EXTRA_WAKE_TO_VOICE = "wake_to_voice"
         /** App was opened by the user: mic on, short "ARKITAK, welcome back" greeting. */
         const val ACTION_WELCOME_BACK = "com.jarvis.assistant.WELCOME_BACK"
         /** Overheating alert from the cooling system; the text is read out and the user answers by voice. */
@@ -117,6 +121,9 @@ class JarvisConversationService : Service() {
 
         private val _isStandby = MutableStateFlow(false)
         val isStandby: StateFlow<Boolean> = _isStandby.asStateFlow()
+
+        private val _isSleepMode = MutableStateFlow(false)
+        val isSleepMode: StateFlow<Boolean> = _isSleepMode.asStateFlow()
 
         private val _isSilentTask = MutableStateFlow(false)
         val isSilentTask: StateFlow<Boolean> = _isSilentTask.asStateFlow()
@@ -243,7 +250,8 @@ class JarvisConversationService : Service() {
             val s = activeInstance ?: return "ARKITAK service is not running"
             val recent = com.jarvis.assistant.util.DebugLog.since(System.currentTimeMillis() - 30 * 60_000L)
                 .filter { it.kind == "wake" }.takeLast(4).joinToString(" | ") { it.text.take(70) }
-            return "standby=${_isStandby.value}, listener=" + (if (s.voskSpeechService != null) "running" else "STOPPED") +
+            return "sleep=${_isSleepMode.value}, standby=${_isStandby.value}, listener=" +
+                (if (s.voskSpeechService != null) "running" else "STOPPED") +
                 (if (recent.isNotEmpty()) "; last: $recent" else "")
         }
 
@@ -355,23 +363,33 @@ class JarvisConversationService : Service() {
         private val seqToTurnIdMap = java.util.concurrent.ConcurrentHashMap<Long, String>()
         @Volatile private var liveRespondedTurnSeq: Long = 0L
         @Volatile private var activeTypedTurnId: String = ""
+        private val activeVoiceTurnSeq = java.util.concurrent.atomic.AtomicLong(0L)
+        @Volatile private var liveRespondedVoiceTurnSeq: Long = 0L
+        @Volatile private var voiceRestFallbackJob: Job? = null
         private val companionIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         @Volatile private var typedRestFallbackJob: Job? = null
 
         @Volatile
         internal var typedRestOverrideForTest: (suspend (String, String, List<Pair<String, String>>) -> com.jarvis.assistant.terminal.GeminiText.Reply)? = null
         @Volatile
+        internal var voiceRestOverrideForTest: (suspend (String, String, List<Pair<String, String>>, ByteArray, String) -> com.jarvis.assistant.terminal.GeminiText.Reply)? = null
+        @Volatile
         internal var apiKeyOverrideForTest: String? = null
 
         internal fun resetTestHooksForTest() {
             typedRestOverrideForTest = null
+            voiceRestOverrideForTest = null
             apiKeyOverrideForTest = null
             typedRestFallbackJob?.cancel()
             typedRestFallbackJob = null
+            voiceRestFallbackJob?.cancel()
+            voiceRestFallbackJob = null
             pendingTextPayloads.clear()
             seqToTurnIdMap.clear()
             activeTypedTurnSeq.set(0L)
             liveRespondedTurnSeq = 0L
+            activeVoiceTurnSeq.set(0L)
+            liveRespondedVoiceTurnSeq = 0L
             activeTypedTurnId = ""
         }
 
@@ -567,7 +585,116 @@ class JarvisConversationService : Service() {
             }
         }
 
+        internal fun scheduleVoiceRestFallback(
+            ctx: Context,
+            apiKey: String,
+            transcriptHint: String,
+            pcmAudio: ByteArray,
+            voiceSeq: Long,
+            delayMs: Long
+        ) {
+            if (apiKey.isBlank() && voiceRestOverrideForTest == null) return
+            if (transcriptHint.isBlank() && pcmAudio.size < 3200) return
+            val appCtx = ctx.applicationContext
+            val scope = activeInstance?.serviceScope ?: companionIoScope
+            voiceRestFallbackJob?.cancel()
+            voiceRestFallbackJob = scope.launch(Dispatchers.IO) {
+                if (delayMs > 0L) delay(delayMs)
+                if (activeVoiceTurnSeq.get() != voiceSeq || liveRespondedVoiceTurnSeq >= voiceSeq) return@launch
+                if (activeInstance?.audioPlayer?.isPlaying() == true || activeInstance?.tts?.isSpeaking == true) return@launch
+
+                val app = appCtx as? JarvisApp
+                val cleanTranscript = transcriptHint.trim()
+                val history = try {
+                    app?.chatRepository?.turns?.value
+                        ?.takeLast(4)
+                        ?.flatMap { turn ->
+                            buildList {
+                                if (turn.userTranscript.isNotBlank() &&
+                                    turn.userTranscript != "(Audio query)" &&
+                                    turn.userTranscript != "Spoken user query"
+                                ) {
+                                    add("user" to turn.userTranscript)
+                                }
+                                if (turn.jarvisResponse.isNotBlank() &&
+                                    turn.jarvisResponse != "(Audio response)"
+                                ) {
+                                    add("model" to turn.jarvisResponse)
+                                }
+                            }
+                        }.orEmpty()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val systemPrompt = buildFallbackSystemPrompt(appCtx)
+                val reply = try {
+                    val override = voiceRestOverrideForTest
+                    if (override != null) {
+                        override(apiKey, systemPrompt, history, pcmAudio, cleanTranscript)
+                    } else {
+                        val toolReply = com.jarvis.assistant.terminal.GeminiText.answerAudioUtterance(
+                            ctx = appCtx,
+                            apiKey = apiKey,
+                            system = systemPrompt,
+                            history = history,
+                            pcm16k = pcmAudio,
+                            transcriptHint = cleanTranscript,
+                            tools = com.jarvis.assistant.automation.tools.ArkitakToolCatalog.allFunctionDeclarationsArray()
+                        ) { toolName, toolArgs ->
+                            com.jarvis.assistant.automation.tools.ArkitakToolDispatcher.execute(
+                                ctx = appCtx,
+                                name = toolName,
+                                args = toolArgs,
+                                origin = com.jarvis.assistant.automation.tools.ArkitakToolDispatcher.Origin.REST_CHAT,
+                                ownerVerified = true,
+                                hooks = activeInstance?.serviceDispatcherHooks ?: defaultDispatcherHooks
+                            )
+                        }
+                        com.jarvis.assistant.terminal.GeminiText.Reply(toolReply.text, toolReply.error)
+                    }
+                } catch (e: Exception) {
+                    com.jarvis.assistant.terminal.GeminiText.Reply(null, e.message ?: "Voice fallback failed")
+                }
+
+                if (activeVoiceTurnSeq.get() != voiceSeq || liveRespondedVoiceTurnSeq >= voiceSeq) return@launch
+                val answer = reply.text?.trim()
+                if (!answer.isNullOrBlank()) {
+                    liveRespondedVoiceTurnSeq = voiceSeq
+                    activeInstance?.thinkingTimeoutJob?.cancel()
+                    activeInstance?.thinkingTimeoutJob = null
+                    activeInstance?.lastResponseTimedOut = false
+                    val userLabel = cleanTranscript.ifBlank { "🎤 Voice message" }
+                    _liveUserTranscript.value = userLabel
+                    _liveAssistantResponse.value = answer
+                    if (_conversationState.value == ConversationState.THINKING) {
+                        _conversationState.value = ConversationState.IDLE
+                    }
+                    activeInstance?.updateNotification()
+                    app?.chatRepository?.addTurn(
+                        userText = userLabel,
+                        jarvisText = answer,
+                        status = com.jarvis.assistant.data.model.ChatTurn.STATUS_SUCCESS
+                    )
+                    try { app?.memoryManager?.addShortTermTurn(userLabel, answer) } catch (_: Exception) {}
+                    try { com.jarvis.assistant.data.preferences.CommanderProfile.recordTopicThread(appCtx, userLabel, answer) } catch (_: Exception) {}
+                    if (!_isSilentTask.value && !SilentTaskPolicy.isAudioSuppressed()) {
+                        activeInstance?.speakReplyViaTts(answer)
+                    }
+                }
+            }
+        }
+
         private val defaultDispatcherHooks = object : com.jarvis.assistant.automation.tools.ArkitakToolDispatcher.ServiceHooks {}
+
+        @Volatile
+        internal var silentTaskRestOverrideForTest: (
+            suspend (
+                apiKey: String,
+                systemPrompt: String,
+                taskText: String,
+                dispatcher: suspend (String, JSONObject) -> JSONObject
+            ) -> com.jarvis.assistant.terminal.GeminiText.ToolChatReply
+        )? = null
 
         fun sendTextMessage(text: String) {
             val ctx = activeInstance?.applicationContext ?: try {
@@ -738,6 +865,10 @@ class JarvisConversationService : Service() {
     private var activeLiveSessionTitle: String = ""
     @Volatile
     private var activeLiveSessionExplicitTitle: Boolean = false
+    @Volatile
+    private var isSystemPromptedTurn = false
+    @Volatile
+    private var liveReceivedTurnContent = false
 
     private val serviceDispatcherHooks = object : com.jarvis.assistant.automation.tools.ArkitakToolDispatcher.ServiceHooks {
         override fun flushAudioPlayback() { audioPlayer?.flush() }
@@ -752,6 +883,12 @@ class JarvisConversationService : Service() {
             serviceScope.launch {
                 delay(delayMs)
                 withContext(Dispatchers.Main) { fullStop() }
+            }
+        }
+        override fun scheduleDelayedEnterSleep(delayMs: Long, durationMs: Long) {
+            serviceScope.launch {
+                delay(delayMs)
+                withContext(Dispatchers.Main) { enterSleepMode(durationMs = durationMs) }
             }
         }
         override fun minimizeToHomeAndStandby(): Boolean {
@@ -827,14 +964,14 @@ class JarvisConversationService : Service() {
     private var lastVerifiedFlowPrompt = ""
     private var autonomousLoopJob: Job? = null
     private val MAX_AUTONOMOUS_STEPS = 25
-    // Mic voice-activity tuning. With software noise cancellation active, require solid speech onset
-    // and tolerate natural mid-sentence pauses (~1.15s) so background noise doesn't cut speech short.
-    private val VAD_MIN_THRESHOLD = 0.055f
-    private val VAD_NOISE_MULTIPLIER = 1.95f
-    private val VAD_START_FRAMES = 6
-    private val VAD_MIN_UTTERANCE_FRAMES = 10
-    private val VAD_SILENCE_END_MS = 1150L
-    private val VAD_INTERWORD_BUFFER_MS = 900L
+    // Mic voice-activity tuning. With software noise cancellation active, allow normal/soft speech onset
+    // reliably while still gating ambient floor and ending turns promptly after pauses (~850ms).
+    private val VAD_MIN_THRESHOLD = 0.032f
+    private val VAD_NOISE_MULTIPLIER = 1.75f
+    private val VAD_START_FRAMES = 4
+    private val VAD_MIN_UTTERANCE_FRAMES = 8
+    private val VAD_SILENCE_END_MS = 850L
+    private val VAD_INTERWORD_BUFFER_MS = 850L
     // Loop guard: once tripped, ALL automation tools are refused until the user speaks again.
     @Volatile
     private var autonomousHardStop = false
@@ -1080,12 +1217,14 @@ class JarvisConversationService : Service() {
 
     // Two-LLM silent remote task + voice confirmation state
     @Volatile private var wasStandbyBeforeSilentTask = false
+    @Volatile private var wasSleepingBeforeSilentTask = false
     @Volatile private var activeSilentTaskId = ""
     @Volatile private var silentTaskSteps = 0
     private val silentTaskActions = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val silentTaskErrors = java.util.Collections.synchronizedList(mutableListOf<String>())
     @Volatile private var silentTaskFinished = false
     private var silentTaskWatchdogJob: Job? = null
+    private var silentFastTaskJob: Job? = null
     @Volatile private var promptedVoiceRequestId: String? = null
     @Volatile private var activeVoiceTelegramTaskId: String? = null
     @Volatile private var activeVoiceTelegramRequest: com.jarvis.assistant.remote.PendingTelegramRequest? = null
@@ -1112,7 +1251,10 @@ class JarvisConversationService : Service() {
         activeInstance = this
         com.jarvis.assistant.audio.auth.VoiceCryptoStore.initializeOnStartup(applicationContext, preferences)
         com.jarvis.assistant.audio.auth.SdCardStateMonitor.registerRuntimeMonitor(applicationContext)
-        if (!KeepAlive.isSnoozed(this) && !SilentTaskPolicy.isOverlaySuppressed()) MicAnchor.show(this) // visible window BEFORE the mic start (Android 14+ rule)
+        _isSleepMode.value = com.jarvis.assistant.offline.SleepMode.isSleeping(this)
+        if (!KeepAlive.isSnoozed(this) && !SilentTaskPolicy.isOverlaySuppressed() && !_isSleepMode.value) {
+            MicAnchor.show(this) // visible window BEFORE the mic start (Android 14+ rule)
+        }
         createChannel()
         initTts()
         headsetAudioRouter = com.jarvis.assistant.audio.HeadsetAudioRouter(applicationContext)
@@ -1122,21 +1264,34 @@ class JarvisConversationService : Service() {
                 com.jarvis.assistant.automation.agent.AgentTaskEngine.taskState,
                 JarvisApp.isAppForeground,
                 _isSessionOn,
-                _isStandby
-            ) { snapshot, appForeground, sessionOn, standbyOn ->
-                snapshot to (JarvisApp.instance.preferences.taskOverlayMode == "always" || (!appForeground && (sessionOn || standbyOn)))
-            }.collect { (snapshot, showIdleAvatar) ->
-                val shown = taskProgressOverlay?.update(snapshot, showIdleAvatar) == true
-                if (snapshot != null && !shown && overlayPermissionWarningTaskId != snapshot.taskId) {
-                    overlayPermissionWarningTaskId = snapshot.taskId
-                    _events.emit("Task progress is shown inside ARKITAK Home. Allow Display over other apps if you want the floating task panel over Instagram, Spotify, and Chrome.")
+                _isStandby,
+                _isSleepMode
+            ) { snapshot, appForeground, sessionOn, standbyOn, sleepMode ->
+                val showIdleAvatar = !sleepMode && (
+                    JarvisApp.instance.preferences.taskOverlayMode == "always" ||
+                        (!appForeground && (sessionOn || standbyOn))
+                )
+                Triple(if (sleepMode) null else snapshot, showIdleAvatar, sleepMode)
+            }.collect { (snapshot, showIdleAvatar, sleepMode) ->
+                if (sleepMode && snapshot == null) {
+                    taskProgressOverlay?.remove()
+                } else {
+                    val shown = taskProgressOverlay?.update(snapshot, showIdleAvatar) == true
+                    if (snapshot != null && !shown && overlayPermissionWarningTaskId != snapshot.taskId) {
+                        overlayPermissionWarningTaskId = snapshot.taskId
+                        _events.emit("Task progress is shown inside ARKITAK Home. Allow Display over other apps if you want the floating task panel over Instagram, Spotify, and Chrome.")
+                    }
                 }
             }
         }
         serviceScope.launch(Dispatchers.Main.immediate) {
             var previousAvailability: List<Any>? = null
             while (isActive) {
-                delay(900L)
+                delay(if (_isSleepMode.value) 5_000L else 900L)
+                if (_isSleepMode.value) {
+                    previousAvailability = null
+                    continue
+                }
                 if (_isSessionOn.value &&
                     (!PermissionHelper.hasRecordAudioPermission(this@JarvisConversationService) ||
                         !PermissionHelper.hasNotificationPermission(this@JarvisConversationService))) {
@@ -1162,7 +1317,8 @@ class JarvisConversationService : Service() {
                     prefs.taskOverlayEdge,
                     appForeground,
                     _isSessionOn.value,
-                    _isStandby.value
+                    _isStandby.value,
+                    _isSleepMode.value
                 )
                 if (availability != previousAvailability) {
                     previousAvailability = availability
@@ -1224,23 +1380,28 @@ class JarvisConversationService : Service() {
 
     private fun ensureMicrophoneForegroundService() {
         val notification = buildNotification()
-        if (SilentTaskPolicy.isSilentTaskActive || _isSilentTask.value) {
+        if (SilentTaskPolicy.isSilentTaskActive || _isSilentTask.value || _isSleepMode.value) {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 val playBit = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                val combined = playBit or locationServiceTypeBit()
+                val combined = if (_isSleepMode.value && !SilentTaskPolicy.isSilentTaskActive && !_isSilentTask.value) {
+                    playBit
+                } else {
+                    playBit or locationServiceTypeBit()
+                }
                 try {
                     startForeground(NOTIFICATION_ID, notification, combined)
                 } catch (_: Exception) {
                     try {
                         startForeground(NOTIFICATION_ID, notification, playBit)
                     } catch (e: Exception) {
-                        Log.w("JarvisService", "silent startForeground failed: ${e.message}")
+                        Log.w("JarvisService", "non-mic startForeground failed: ${e.message}")
                     }
                 }
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
             micForegroundOk = false
+            if (_isSleepMode.value) MicRecovery.clear(this)
             return
         }
         val micBit = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
@@ -1382,25 +1543,41 @@ class JarvisConversationService : Service() {
             SilentTaskPolicy.isSilentTaskActive = true
             _isSilentTask.value = true
         }
+        val wakeIntent = action == ACTION_START_CONVERSATION ||
+            action == ACTION_WELCOME_BACK ||
+            action == ACTION_REMOTE_TASK ||
+            action == ACTION_EXIT_SLEEP
+        if (action == ACTION_ENTER_SLEEP) {
+            _isSleepMode.value = true
+        } else if (action == ACTION_STOP_ALL || wakeIntent) {
+            com.jarvis.assistant.offline.SleepMode.endSilent(this)
+            _isSleepMode.value = false
+        } else if (com.jarvis.assistant.offline.SleepMode.isSleeping(this) && action != ACTION_REMOTE_SILENT_TASK) {
+            _isSleepMode.value = true
+        }
+
         micRetryCount = 0
         ensureMicrophoneForegroundService()
 
         // While "stay off for N hours" is active, ignore automatic/system restarts (null intent from START_STICKY,
         // standby pings). Only a deliberate user action ends snooze; ACTION_REMOTE_SILENT_TASK runs once silently
         // without permanently cancelling snooze.
-        val userAction = action == ACTION_START_CONVERSATION || action == ACTION_WELCOME_BACK || action == ACTION_REMOTE_TASK
+        val userAction = action == ACTION_START_CONVERSATION || action == ACTION_WELCOME_BACK || action == ACTION_REMOTE_TASK || action == ACTION_EXIT_SLEEP
         if (KeepAlive.isSnoozed(this)) {
             if (userAction) {
                 KeepAlive.endSnooze(this)
-            } else if (action != ACTION_STOP_ALL && action != ACTION_REMOTE_SILENT_TASK) {
+            } else if (action != ACTION_STOP_ALL && action != ACTION_REMOTE_SILENT_TASK && action != ACTION_ENTER_SLEEP) {
                 Log.i("JarvisService", "snoozed: ignoring automatic restart ($action)")
                 fullStop()
                 return START_NOT_STICKY
             }
         }
 
-        acquireWakeLock()
-        startThermalLoop()
+        val enteringOrInSleep = action == ACTION_ENTER_SLEEP || (_isSleepMode.value && !wakeIntent && action != ACTION_REMOTE_SILENT_TASK)
+        if (!enteringOrInSleep && action != ACTION_STOP_ALL) {
+            acquireWakeLock()
+            if (!_isSleepMode.value) startThermalLoop()
+        }
         if (action != ACTION_STOP_ALL) KeepAlive.markServiceAlive(this, true)
 
         if (action != ACTION_STOP_ALL && action != ACTION_REMOTE_SILENT_TASK) {
@@ -1411,11 +1588,21 @@ class JarvisConversationService : Service() {
         when (action) {
             ACTION_START_CONVERSATION -> {
                 if (!SilentTaskPolicy.isAudioSuppressed()) com.jarvis.assistant.audio.JarvisSoundEffects.playWakeSound()
+                MicAnchor.show(this)
                 beginActiveConversation()
             }
             ACTION_WELCOME_BACK -> {
                 if (!SilentTaskPolicy.isAudioSuppressed()) com.jarvis.assistant.audio.JarvisSoundEffects.playWakeSound()
+                MicAnchor.show(this)
                 beginActiveConversation(wakeTriggered = true, welcomeBack = true)
+            }
+            ACTION_ENTER_SLEEP -> {
+                val durMs = intent?.getLongExtra(EXTRA_SLEEP_DURATION_MS, 0L) ?: 0L
+                enterSleepMode(durationMs = durMs)
+            }
+            ACTION_EXIT_SLEEP -> {
+                val wakeToVoice = intent?.getBooleanExtra(EXTRA_WAKE_TO_VOICE, true) ?: true
+                exitSleepMode(wakeToVoice = wakeToVoice)
             }
             ACTION_THERMAL_ALERT -> handleThermalAlert(intent?.getStringExtra(EXTRA_ALERT_TEXT).orEmpty())
             ACTION_REMOTE_TASK -> handleRemoteTask(intent?.getStringExtra(EXTRA_REMOTE_TEXT).orEmpty())
@@ -1425,6 +1612,8 @@ class JarvisConversationService : Service() {
             )
             ACTION_ENTER_STANDBY -> enterStandby(announce = false)
             ACTION_STOP_ALL -> {
+                com.jarvis.assistant.offline.SleepMode.endSilent(this)
+                _isSleepMode.value = false
                 KeepAlive.setUserStopped(this, true)
                 KeepAlive.cancelWatchdog(this)
                 fullStop()
@@ -1433,7 +1622,11 @@ class JarvisConversationService : Service() {
             else -> {
                 // System restarted service or restarted after recents removal
                 if (!_isSessionOn.value && !_isStandby.value && !_isSilentTask.value) {
-                    enterStandby(announce = false)
+                    if (_isSleepMode.value || com.jarvis.assistant.offline.SleepMode.isSleeping(this)) {
+                        enterSleepMode()
+                    } else {
+                        enterStandby(announce = false)
+                    }
                 }
             }
         }
@@ -1696,6 +1889,8 @@ class JarvisConversationService : Service() {
                                         val explicitNow = com.jarvis.assistant.data.preferences.CommanderProfile.isExplicitTitle(applicationContext)
                                         val ownerTitle = com.jarvis.assistant.data.preferences.CommanderProfile.effectiveTitle(applicationContext, preferences.userName)
                                         val titleRule = if (explicitNow) " Address them strictly as '$ownerTitle' (NEVER 'Sami' or any other name)." else ""
+                                        isSystemPromptedTurn = true
+                                        liveReceivedTurnContent = false
                                         liveWebSocket?.sendClientContent(
                                             if (alertText != null) alertText else if (welcomeBack) "ARKITAK was just reopened. Greet the user once with a short \"ARKITAK, welcome back\"$titleRule and then wait for their request."
                                             else "Hey ARKITAK"
@@ -1708,8 +1903,11 @@ class JarvisConversationService : Service() {
                         private var audioChunksReceivedInTurn = 0
 
                         override fun onAudioDataReceived(pcmData: ByteArray) {
+                            liveReceivedTurnContent = true
                             liveRespondedTurnSeq = maxOf(liveRespondedTurnSeq, activeTypedTurnSeq.get())
+                            liveRespondedVoiceTurnSeq = maxOf(liveRespondedVoiceTurnSeq, activeVoiceTurnSeq.get())
                             typedRestFallbackJob?.cancel()
+                            voiceRestFallbackJob?.cancel()
                             thinkingTimeoutJob?.cancel()
                             thinkingTimeoutJob = null
                             lastResponseTimedOut = false
@@ -1768,8 +1966,11 @@ class JarvisConversationService : Service() {
                             if (suppressAudioUntilTurnComplete || !priorityController.shouldAcceptResponseForActiveTurn()) {
                                 return
                             }
+                            liveReceivedTurnContent = true
                             liveRespondedTurnSeq = maxOf(liveRespondedTurnSeq, activeTypedTurnSeq.get())
+                            liveRespondedVoiceTurnSeq = maxOf(liveRespondedVoiceTurnSeq, activeVoiceTurnSeq.get())
                             typedRestFallbackJob?.cancel()
+                            voiceRestFallbackJob?.cancel()
                             priorityController.markResponseGeneration()
                             thinkingTimeoutJob?.cancel()
                             thinkingTimeoutJob = null
@@ -1802,6 +2003,7 @@ class JarvisConversationService : Service() {
                             lastUserSpeechDetectedTime = System.currentTimeMillis()
                             val trimmed = textChunk.trim()
                             if (trimmed.isNotEmpty()) {
+                                isSystemPromptedTurn = false
                                 if ((audioPlayer?.isPlaying() == true || tts?.isSpeaking == true || _conversationState.value == ConversationState.SPEAKING) &&
                                     priorityController.activeLevel() != ConversationPriorityController.PriorityLevel.OWNER_LIVE_VOICE
                                 ) {
@@ -2022,9 +2224,30 @@ class JarvisConversationService : Service() {
                                 return
                             }
 
+                            val capturedVoiceAudio = synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.toByteArray() }
                             val userUtterance = currentTurnUserText.toString().trim()
                             if (userUtterance.isNotEmpty()) {
                                 app.memoryManager.learnPreferencesFromConversation(userUtterance)
+                            }
+                            if (!_isSilentTask.value && !isSystemPromptedTurn && hasActualSpeechInThisTurn &&
+                                !strangerTurnActive && !liveReceivedTurnContent && !hasExecutedCommandInCurrentTurn &&
+                                assistantTurnText.isEmpty() && pendingTypedUserText.isBlank() &&
+                                (userUtterance.isNotEmpty() || capturedVoiceAudio.size >= 4800)
+                            ) {
+                                Log.w("JarvisService", "Gemini Live completed turn without audio/text/tool output; recovering voice turn via REST")
+                                val recoverySeq = activeVoiceTurnSeq.incrementAndGet()
+                                currentTurnUserText.clear()
+                                _liveUserTranscript.value = ""
+                                synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.reset() }
+                                scheduleVoiceRestFallback(
+                                    ctx = applicationContext,
+                                    apiKey = preferences.apiKey.trim(),
+                                    transcriptHint = userUtterance,
+                                    pcmAudio = capturedVoiceAudio,
+                                    voiceSeq = recoverySeq,
+                                    delayMs = 0L
+                                )
+                                return
                             }
                             val promptedId = promptedVoiceRequestId
                             if (!_isSilentTask.value && promptedId != null && userUtterance.isNotEmpty()) {
@@ -2200,6 +2423,7 @@ class JarvisConversationService : Service() {
                                             Log.i("JarvisService", "Auto-resuming task after speech playback ended (attempt $attempt)")
                                             autoResumeAwaitingResponse = true
                                             isAutonomousContinuationTurn = true
+                                            isSystemPromptedTurn = true
                                             synchronized(autonomousAudioLock) {
                                                 autonomousAudioBuffer.clear()
                                                 autonomousAudioBufferBytes = 0
@@ -2330,8 +2554,11 @@ class JarvisConversationService : Service() {
                         }
 
                         override fun onToolCall(callId: String, name: String, args: JSONObject) {
+                            liveReceivedTurnContent = true
                             liveRespondedTurnSeq = maxOf(liveRespondedTurnSeq, activeTypedTurnSeq.get())
+                            liveRespondedVoiceTurnSeq = maxOf(liveRespondedVoiceTurnSeq, activeVoiceTurnSeq.get())
                             typedRestFallbackJob?.cancel()
+                            voiceRestFallbackJob?.cancel()
                             com.jarvis.assistant.util.DebugLog.add("tool_call", "$name $args")
                             val isLeaseActive = false // a tool call that arrives while a voice is speaking waits for THAT voice to be verified
                             val hasNoIncomingSpeech = !hasSpeechInCurrentUtterance && currentTurnUserText.isEmpty()
@@ -2361,8 +2588,11 @@ class JarvisConversationService : Service() {
                         }
 
                         override fun onToolCallBatch(calls: List<com.jarvis.assistant.automation.tools.ToolBatchExecutor.BatchToolCall>) {
+                            liveReceivedTurnContent = true
                             liveRespondedTurnSeq = maxOf(liveRespondedTurnSeq, activeTypedTurnSeq.get())
+                            liveRespondedVoiceTurnSeq = maxOf(liveRespondedVoiceTurnSeq, activeVoiceTurnSeq.get())
                             typedRestFallbackJob?.cancel()
+                            voiceRestFallbackJob?.cancel()
                             com.jarvis.assistant.util.DebugLog.add("tool_call_batch", "${calls.size} calls: ${calls.joinToString { it.name }}")
                             val hasNoIncomingSpeech = !hasSpeechInCurrentUtterance && currentTurnUserText.isEmpty()
                             val isOwnerVerifiedOrAutonomous = isCurrentTurnOwnerVoiceVerified || hasNoIncomingSpeech || isAutonomousTaskRunning
@@ -2386,7 +2616,7 @@ class JarvisConversationService : Service() {
         audioRecorder = if (silentTask || SilentTaskPolicy.isMicSuppressed()) {
             null
         } else {
-            AudioRecorder { chunk, amplitude, frequencyData ->
+            AudioRecorder(preferCommunicationSource = { headsetAudioRouter?.isHeadsetConnected() == true }) { chunk, amplitude, frequencyData ->
             if (_isSessionOn.value) {
                 val now = System.currentTimeMillis()
 
@@ -2504,8 +2734,8 @@ class JarvisConversationService : Service() {
 
                 // Dynamic voice threshold + speech-formant filter (prevents low rumble / hiss from triggering VAD)
                 var voiceThreshold = maxOf(VAD_MIN_THRESHOLD, ambientNoiseFloor * VAD_NOISE_MULTIPLIER)
-                if (mediaMode) voiceThreshold = minOf(voiceThreshold, 0.075f)
-                val isVocalSpectrum = frequencyData.mid >= 0.020f || amplitude > voiceThreshold * 1.45f
+                if (mediaMode) voiceThreshold = minOf(voiceThreshold, 0.065f)
+                val isVocalSpectrum = frequencyData.mid >= 0.012f || amplitude > voiceThreshold * 1.25f
 
                 if (amplitude > voiceThreshold && isVocalSpectrum) {
                     consecutiveVoicedFrames++
@@ -2518,6 +2748,9 @@ class JarvisConversationService : Service() {
                         if (!hasSpeechInCurrentUtterance) {
                             // The user started talking over a playing video/music: lower it so the voice is clear.
                             if (mediaMode && currentFocusRequest == null) requestAudioDuckFocus()
+                            isSystemPromptedTurn = false
+                            liveReceivedTurnContent = false
+                            voiceRestFallbackJob?.cancel()
                             currentTurnUserText.clear()
                             currentTurnAssistantText.clear()
                             _liveUserTranscript.value = ""
@@ -2693,8 +2926,10 @@ class JarvisConversationService : Service() {
                                 } else {
                                     if (!hasSignalledUtteranceEnd) {
                                         hasSignalledUtteranceEnd = true
+                                        isSystemPromptedTurn = false
                                         pendingTypedUserText = ""
                                         priorityController.onVoiceUtteranceCompleteForResponse()
+                                        liveWebSocket?.sendAudioStreamEnd()
                                         suppressAudioUntilTurnComplete = false
                                         val spokenSoFar = currentTurnUserText.toString().trim()
                                         if (spokenSoFar.isNotEmpty() && spokenSoFar != lastTrainingHandledText) {
@@ -2775,6 +3010,19 @@ class JarvisConversationService : Service() {
                                                 liveWebSocket?.sendMediaChunk(snapshot)
                                             }
                                         }
+                                        if (!trainingMode && !suppressAudioUntilTurnComplete && !_isSilentTask.value) {
+                                            val capturedAudio = synchronized(currentUtteranceAudioStream) { currentUtteranceAudioStream.toByteArray() }
+                                            val vSeq = activeVoiceTurnSeq.incrementAndGet()
+                                            val fallbackDelay = if (liveWebSocket?.isSessionReady() == true) 5_500L else 600L
+                                            scheduleVoiceRestFallback(
+                                                ctx = applicationContext,
+                                                apiKey = preferences.apiKey.trim(),
+                                                transcriptHint = spokenSoFar,
+                                                pcmAudio = capturedAudio,
+                                                voiceSeq = vSeq,
+                                                delayMs = fallbackDelay
+                                            )
+                                        }
                                     }
                                     setConversationState(ConversationState.THINKING)
                                     thinkingTimeoutJob?.cancel()
@@ -2785,7 +3033,6 @@ class JarvisConversationService : Service() {
                                             setConversationState(ConversationState.IDLE)
                                             lastResponseTimedOut = true
                                             updateNotification()
-                                            serviceScope.launch { _events.emit("ARKITAK did not receive a reply. Check the connection and repeat your request.") }
                                         }
                                     }
                                 }
@@ -2949,6 +3196,87 @@ class JarvisConversationService : Service() {
             }
         }
         activeToolJob = job
+    }
+
+    private suspend fun authorizeAndPrecheckSilentTool(
+        name: String,
+        args: JSONObject
+    ): JSONObject? {
+        val trainingOn = com.jarvis.assistant.audio.auth.VoiceTrainingSessionManager.isTrainingActive(applicationContext)
+        if (trainingOn && name != "voice_auth_status" &&
+            (name in com.jarvis.assistant.audio.auth.VoicePermissionPolicy.SENSITIVE_TOOLS ||
+                name in setOf("open_app", "open_website", "browse_and_extract", "search_in_chrome", "click_ui_element", "type_text", "scroll_screen", "press_key", "execute_tool_batch", "plan_and_execute"))
+        ) {
+            return JSONObject()
+                .put("success", false)
+                .put("message", "Voice Training Mode is active. Say \"Voice training done\" or \"Cancel voice training\" before running device or sensitive actions.")
+        }
+
+        val isSensitiveTool = name in com.jarvis.assistant.audio.auth.VoicePermissionPolicy.SENSITIVE_TOOLS ||
+            (name == "panic_mode" && args.optString("action", "").lowercase(Locale.ROOT) in setOf("arm", "disarm"))
+        if (isSensitiveTool) {
+            val avail = com.jarvis.assistant.audio.auth.VoiceSecurityGate.checkAvailability(applicationContext, preferences)
+            if (!avail.allowed) {
+                silentTaskErrors.add(avail.message)
+                return JSONObject()
+                    .put("success", false)
+                    .put("message", avail.message)
+                    .put("profile_unavailable", avail.profileUnavailable)
+                    .put("requires_native_fallback", avail.requiresNativeFallback)
+            }
+        }
+
+        val skipExplicitUnlockConfirm = name == "unlock_phone"
+        if (!skipExplicitUnlockConfirm && com.jarvis.assistant.remote.SensitiveRemoteToolPolicy.isSensitive(name)) {
+            val taskKey = activeSilentTaskId
+            val approvalKey = "$taskKey:$name"
+            if (!approvedTelegramSensitiveTools.contains(approvalKey)) {
+                val argSummary = args.toString().take(160)
+                val confirmed = com.jarvis.assistant.remote.TelegramBridge.requestSensitiveToolConfirmation(
+                    applicationContext, taskKey, name, argSummary
+                )
+                if (!confirmed) {
+                    silentTaskErrors.add("Sensitive tool '$name' was not confirmed in Telegram.")
+                    return JSONObject().apply {
+                        put("success", false)
+                        put("verified", false)
+                        put("message", "Cancelled: the owner did not confirm '$name' with YES in Telegram.")
+                    }
+                }
+                approvedTelegramSensitiveTools.add(approvalKey)
+            }
+        }
+
+        val lockRequired = com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.requiresUnlockedPhone(name) &&
+            com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.isDeviceLocked(applicationContext)
+        if (lockRequired) {
+            com.jarvis.assistant.remote.TelegramBridge.updateThinkingPhase(
+                com.jarvis.assistant.remote.TelegramBridge.ThinkingPhase.PROCESSING,
+                "Unlocking phone"
+            )
+            val unlockRes = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+                com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy
+                    .ensureUnlockedForToolIfNeeded(applicationContext, name)
+            }
+            if (unlockRes == null || !unlockRes.ok) {
+                val errMsg = unlockRes?.message
+                    ?: "Phone is locked and automatic unlock timed out for '$name'."
+                silentTaskErrors.add(errMsg)
+                return JSONObject().apply {
+                    put("success", false)
+                    put("locked", true)
+                    put("needs_unlock", true)
+                    put("message", errMsg)
+                }
+            }
+            silentTaskActions.add("unlock_phone (auto)")
+        }
+
+        com.jarvis.assistant.remote.TelegramBridge.updateThinkingPhase(
+            phaseForTool(name),
+            detailForTool(name, args)
+        )
+        return null
     }
 
     private suspend fun executeSingleToolUnlocked(
@@ -3866,6 +4194,48 @@ class JarvisConversationService : Service() {
                             serviceScope.launch {
                                 delay(7_000L)
                                 withContext(Dispatchers.Main) { fullStop() }
+                            }
+                        }
+                    }
+
+                    "sleep_mode" -> {
+                        val act = args.optString("action", "on").trim().lowercase(Locale.ROOT)
+                        when (act) {
+                            "off", "wake", "disable" -> {
+                                com.jarvis.assistant.offline.SleepMode.endSilent(this@JarvisConversationService)
+                                _isSleepMode.value = false
+                                result.put("success", true)
+                                result.put("sleeping", false)
+                                result.put("message", "Sleep Mode turned OFF; ARKITAK is awake.")
+                            }
+                            "status" -> {
+                                val on = _isSleepMode.value || com.jarvis.assistant.offline.SleepMode.isSleeping(this@JarvisConversationService)
+                                result.put("success", true)
+                                result.put("sleeping", on)
+                                result.put("message", if (on) "Sleep Mode is ON (${com.jarvis.assistant.offline.SleepMode.untilText(this@JarvisConversationService)}). Mic & avatar off; Telegram & core engines active." else "Sleep Mode is OFF.")
+                            }
+                            else -> {
+                                val minutes = args.optInt("minutes", 0).coerceIn(0, 7 * 24 * 60)
+                                val durMs = if (minutes > 0) minutes * 60_000L else 0L
+                                val until = com.jarvis.assistant.offline.SleepMode.markSleepState(this@JarvisConversationService, durMs)
+                                val untilLabel = if (until > 0L) {
+                                    java.text.SimpleDateFormat("hh:mm a", Locale.getDefault()).format(java.util.Date(until))
+                                } else {
+                                    "manually woken"
+                                }
+                                result.put("success", true)
+                                result.put("sleeping", true)
+                                result.put("message", "Entering Sleep Mode ($untilLabel). Mic, floating avatar and heavy background drains will shut down while Telegram, Guardian and core engines stay active for instant remote execution. Say one very short confirmation sentence.")
+                                serviceScope.launch {
+                                    delay(if (_isSilentTask.value) 150L else 4_500L)
+                                    withContext(Dispatchers.Main) {
+                                        if (!_isSilentTask.value) {
+                                            enterSleepMode(durationMs = durMs)
+                                        } else {
+                                            wasSleepingBeforeSilentTask = true
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -4941,6 +5311,23 @@ class JarvisConversationService : Service() {
         }
     }
 
+    private fun speakReplyViaTts(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty() || SilentTaskPolicy.isAudioSuppressed() || preferences.isSilentExecutionMode) return
+        val t = tts ?: return
+        try {
+            audioPlayer?.flush(interrupted = false)
+            priorityController.beginPlayback(ConversationPriorityController.PlaybackKind.TTS)
+            val hasBengali = clean.any { it in '\u0980'..'\u09FF' }
+            val bn = Locale("bn", "BD")
+            val targetLocale = if (hasBengali && t.isLanguageAvailable(bn) >= TextToSpeech.LANG_AVAILABLE) bn else Locale.US
+            t.language = targetLocale
+            t.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "voice_fallback_reply")
+        } catch (e: Exception) {
+            com.jarvis.assistant.util.Swallow.log("JarvisConversationService", e)
+        }
+    }
+
     private fun processPendingToolCalls(verified: Boolean) {
         val drained = mutableListOf<PendingToolCall>()
         var pending = pendingToolCalls.poll()
@@ -5297,7 +5684,10 @@ class JarvisConversationService : Service() {
             autonomousStepCount = 0
             autonomousTaskGoal = ""
         }
+        voiceRestFallbackJob?.cancel()
         synchronized(turnFinalizeLock) {
+            isSystemPromptedTurn = false
+            liveReceivedTurnContent = false
             synchronized(currentTurnUserText) {
                 currentTurnUserText.clear()
                 currentTurnUserText.append(clean)
@@ -5381,6 +5771,7 @@ class JarvisConversationService : Service() {
         val capturedTurnId: String
         val capturedSeq: Long
         val executedToolInTurn: Boolean
+        val systemPrompted = isSystemPromptedTurn
         synchronized(turnFinalizeLock) {
             val rawReply = synchronized(currentTurnAssistantText) { currentTurnAssistantText.toString().trim() }
             reply = rawReply.replace(Regex("\\s+"), " ")
@@ -5391,9 +5782,13 @@ class JarvisConversationService : Service() {
             capturedSeq = activeTypedTurnSeq.get()
             executedToolInTurn = hasExecutedCommandInCurrentTurn
             if (reply.isEmpty() && query.isEmpty() && !hasSpeechInCurrentUtterance && !hasExecutedCommandInCurrentTurn && capturedTurnId.isBlank()) {
+                isSystemPromptedTurn = false
+                liveReceivedTurnContent = false
                 return
             }
             pendingTypedUserText = ""
+            isSystemPromptedTurn = false
+            liveReceivedTurnContent = false
             ownerCheckPassed = !preferences.isOwnerVoiceEnabled ||
                 !preferences.hasOwnerVoiceProfile() ||
                 isCurrentTurnOwnerVoiceVerified
@@ -5429,7 +5824,11 @@ class JarvisConversationService : Service() {
         }
 
         if (reply.isNotEmpty() && app != null && ownerCheckPassed) {
-            val userLabel = query.ifEmpty { "Spoken user query" }
+            val userLabel = when {
+                query.isNotEmpty() -> query
+                systemPrompted -> ""
+                else -> "🎤 Voice message"
+            }
             completeOrAddTypedTurn(
                 app = app,
                 turnId = capturedTurnId,
@@ -5438,13 +5837,15 @@ class JarvisConversationService : Service() {
                 jarvisText = reply,
                 status = com.jarvis.assistant.data.model.ChatTurn.STATUS_SUCCESS
             )
-            app.memoryManager.addShortTermTurn(
-                userText = userLabel,
-                jarvisText = reply
-            )
-            try {
-                com.jarvis.assistant.data.preferences.CommanderProfile.recordTopicThread(applicationContext, userLabel, reply)
-            } catch (_: Exception) {}
+            if (userLabel.isNotBlank()) {
+                app.memoryManager.addShortTermTurn(
+                    userText = userLabel,
+                    jarvisText = reply
+                )
+                try {
+                    com.jarvis.assistant.data.preferences.CommanderProfile.recordTopicThread(applicationContext, userLabel, reply)
+                } catch (_: Exception) {}
+            }
             refreshCachedSystemPromptAsync()
         } else if (capturedTurnId.isNotBlank() && app != null) {
             val liveResponded = liveRespondedTurnSeq >= capturedSeq
@@ -5947,7 +6348,80 @@ class JarvisConversationService : Service() {
     // Lifecycle plumbing
     // ---------------------------------------------------------------------
 
+    /**
+     * Low-power Sleep Mode: stops ONLY microphone, Vosk wake listener, floating avatar overlay,
+     * and high-power locks/polling loops while keeping [TelegramRemoteService] and all core
+     * background engines online so Telegram requests execute directly and super-fast.
+     */
+    private fun enterSleepMode(durationMs: Long = 0L) {
+        com.jarvis.assistant.longmem.MemoryMaintenance.extractSoon(applicationContext)
+        com.jarvis.assistant.offline.SleepMode.markSleepState(this, durationMs)
+        _isSleepMode.value = true
+        abandonAudioDuckFocus()
+        isPendingBackgroundTransition = false
+
+        stopActiveConversation()
+        exitStandbyListening()
+
+        wakeHealthJob?.cancel()
+        wakeHealthJob = null
+        thermalLoopJob?.cancel()
+        thermalLoopJob = null
+        inactivityJob?.cancel()
+        inactivityJob = null
+        micWatchdogJob?.cancel()
+        micWatchdogJob = null
+        duckWatchJob?.cancel()
+        duckWatchJob = null
+
+        recordingCallback?.let { cb ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+                        ?.unregisterAudioRecordingCallback(cb)
+                } catch (_: Throwable) {}
+            }
+        }
+        recordingCallback = null
+
+        try {
+            com.jarvis.assistant.vision.ScreenCaptureManager.getInstance().stopCapture()
+        } catch (_: Throwable) {}
+        try {
+            com.jarvis.assistant.gaming.GamingModeEngine.getInstance(this).stopMonitor()
+        } catch (_: Throwable) {}
+
+        MicAnchor.hide(this)
+        taskProgressOverlay?.remove()
+        try { tts?.stop() } catch (_: Exception) {}
+        releaseWakeLock()
+        ensureMicrophoneForegroundService()
+        updateNotification()
+        try {
+            com.jarvis.assistant.remote.TelegramRemoteService.ensure(this)
+        } catch (_: Throwable) {}
+        Log.i("JarvisService", "Entered Sleep Mode: mic, avatar, wakeLock & wifiLock released; Telegram & core engines ready")
+    }
+
+    private fun exitSleepMode(wakeToVoice: Boolean = true) {
+        com.jarvis.assistant.offline.SleepMode.endSilent(this)
+        _isSleepMode.value = false
+        acquireWakeLock()
+        startThermalLoop()
+        ensureMicrophoneForegroundService()
+        updateNotification()
+        if (wakeToVoice && PermissionHelper.hasAllRequiredPermissions(this)) {
+            MicAnchor.show(this)
+            com.jarvis.assistant.audio.JarvisSoundEffects.playWakeSound()
+            beginActiveConversation(wakeTriggered = true)
+        } else {
+            MicAnchor.show(this)
+            enterStandby(announce = false)
+        }
+    }
+
     private fun fullStop() {
+        _isSleepMode.value = false
         stopActiveConversation()
         exitStandbyListening()
         _isStandby.value = false
@@ -5995,6 +6469,7 @@ class JarvisConversationService : Service() {
         abandonAudioDuckFocus()
         // Reaching onDestroy means the service ended on purpose (a system kill never gets here).
         KeepAlive.markServiceAlive(this, false)
+        _isSleepMode.value = false
         MicAnchor.hide(this)
         taskProgressOverlayJob?.cancel()
         taskProgressOverlayJob = null
@@ -6108,7 +6583,8 @@ class JarvisConversationService : Service() {
             )
             return
         }
-        wasStandbyBeforeSilentTask = _isStandby.value
+        wasSleepingBeforeSilentTask = _isSleepMode.value || com.jarvis.assistant.offline.SleepMode.isSleeping(this)
+        wasStandbyBeforeSilentTask = _isStandby.value && !wasSleepingBeforeSilentTask
         activeSilentTaskId = taskId.ifBlank { "tg-${System.currentTimeMillis()}" }
         silentTaskSteps = 0
         silentTaskActions.clear()
@@ -6123,7 +6599,7 @@ class JarvisConversationService : Service() {
         } catch (_: Exception) {
             com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.DeviceLockSnapshot(false, false, false)
         }
-        val note = "[SILENT REMOTE TASK] The owner sent this via Telegram while offline/away/app-closed. " +
+        val note = "[SILENT REMOTE TASK] The owner sent this via Telegram while voice is in Sleep Mode / away / app-closed. " +
             "Device lock state: ${if (lockSnap.isLocked) "LOCKED" else "UNLOCKED"} | " +
             "Phone Vault PIN saved: ${if (lockSnap.hasSavedPhonePin) "YES" else "NO"} | " +
             "Accessibility: ${if (lockSnap.accessibilityReady) "ON" else "OFF"}. " +
@@ -6141,8 +6617,99 @@ class JarvisConversationService : Service() {
                 finishSilentRemoteTask(false, "Timed out after 180 seconds before completion.")
             }
         }
-        pendingAlertText = note
-        beginActiveConversation(wakeTriggered = true, silentTask = true)
+
+        val apiKey = (apiKeyOverrideForTest?.trim() ?: preferences.apiKey.trim())
+        if (apiKey.isBlank() && silentTaskRestOverrideForTest == null) {
+            finishSilentRemoteTask(false, "ARKITAK Main LLM Gemini API key is not configured in Settings. Chat LLM cannot replace Main LLM tasks.")
+            return
+        }
+
+        silentFastTaskJob?.cancel()
+        silentFastTaskJob = serviceScope.launch(Dispatchers.IO) {
+            val fastSystem = buildSilentFastSystemPrompt(lockSnap)
+            val toolDispatcher: suspend (String, JSONObject) -> JSONObject = { toolName, toolArgs ->
+                silentTaskSteps++
+                silentTaskActions.add(toolName)
+                com.jarvis.assistant.remote.TelegramBridge.updateThinkingPhase(
+                    phaseForTool(toolName),
+                    detailForTool(toolName, toolArgs)
+                )
+                val gateFailure = authorizeAndPrecheckSilentTool(toolName, toolArgs)
+                if (gateFailure != null) {
+                    gateFailure
+                } else {
+                    com.jarvis.assistant.automation.tools.ArkitakToolDispatcher.execute(
+                        ctx = applicationContext,
+                        name = toolName,
+                        args = toolArgs,
+                        origin = com.jarvis.assistant.automation.tools.ArkitakToolDispatcher.Origin.REMOTE_BRIDGE,
+                        ownerVerified = true,
+                        hooks = serviceDispatcherHooks
+                    ).also { toolRes ->
+                        if (!toolRes.optBoolean("success", true)) {
+                            val errMsg = toolRes.optString("message").ifBlank { toolRes.optString("error") }
+                            if (errMsg.isNotBlank()) silentTaskErrors.add("$toolName: $errMsg")
+                        }
+                    }
+                }
+            }
+
+            val fastReply = try {
+                val override = silentTaskRestOverrideForTest
+                if (override != null) {
+                    override(apiKey, fastSystem, text, toolDispatcher)
+                } else {
+                    com.jarvis.assistant.terminal.GeminiText.chatWithTools(
+                        ctx = applicationContext,
+                        apiKey = apiKey,
+                        system = fastSystem,
+                        turns = listOf("user" to note),
+                        tools = com.jarvis.assistant.automation.tools.ArkitakToolCatalog.allFunctionDeclarationsArray(),
+                        maxToolRounds = 6,
+                        temperature = 0.2f,
+                        toolExecutor = toolDispatcher
+                    )
+                }
+            } catch (e: Exception) {
+                com.jarvis.assistant.terminal.GeminiText.ToolChatReply(null, e.message ?: "Fast silent task failed")
+            }
+
+            if (silentTaskFinished || !_isSilentTask.value) return@launch
+
+            val fastText = fastReply.text?.trim().orEmpty()
+            if (fastReply.error == null && fastText.isNotEmpty()) {
+                val ok = silentTaskErrors.isEmpty() || lastDelegatedPlanOutcome?.toRemoteTaskOutcome()?.success == true
+                finishSilentRemoteTask(ok, fastText)
+                return@launch
+            }
+
+            Log.i("JarvisService", "Fast REST silent task falling back to Live WebSocket (${fastReply.error ?: "empty reply"})")
+            withContext(Dispatchers.Main) {
+                if (!silentTaskFinished && _isSilentTask.value) {
+                    pendingAlertText = note
+                    beginActiveConversation(wakeTriggered = true, silentTask = true)
+                }
+            }
+        }
+    }
+
+    private suspend fun buildSilentFastSystemPrompt(
+        lockSnap: com.jarvis.assistant.automation.accessibility.LockStateTaskPolicy.DeviceLockSnapshot
+    ): String {
+        val ownerSection = try {
+            com.jarvis.assistant.security.DeveloperInfo.ownerIdentityPromptSection(includeSensitiveDob = false)
+        } catch (_: Exception) { "" }
+        val appMem = try {
+            (application as? JarvisApp)?.memoryManager?.getSystemPromptContext().orEmpty().take(1200)
+        } catch (_: Exception) { "" }
+        return buildString {
+            appendLine("You are ARKITAK executing an urgent silent remote Telegram command directly in the background.")
+            appendLine("Execute immediately via tools with zero chatter, zero filler, zero audio/UI assumptions.")
+            appendLine("Device state: ${if (lockSnap.isLocked) "LOCKED" else "UNLOCKED"} | Accessibility: ${if (lockSnap.accessibilityReady) "ON" else "OFF"} | Vault PIN: ${if (lockSnap.hasSavedPhonePin) "SAVED" else "NONE"}.")
+            appendLine("Rules: Use lock-safe tools (`device_status`, `control_device_setting`, `lock_screen`, `send_file_to_telegram`, `file_manager`, `panic_mode`, `set_alarm`, `set_timer`, `guardian_*`, `life_activity_monitor`, `routine_scheduler`, `memory_*`, `public_api`, `sleep_mode`, `shizuku*`, `run_remote_command`) without unlocking. Chain tools intelligently if needed. Reply concisely in 1-3 factual sentences summarizing what was done.")
+            if (ownerSection.isNotBlank()) appendLine(ownerSection)
+            if (appMem.isNotBlank()) appendLine(appMem)
+        }
     }
 
     private fun finishSilentRemoteTask(success: Boolean, rawText: String) {
@@ -6150,6 +6717,8 @@ class JarvisConversationService : Service() {
         silentTaskFinished = true
         silentTaskWatchdogJob?.cancel()
         silentTaskWatchdogJob = null
+        silentFastTaskJob?.cancel()
+        silentFastTaskJob = null
         val finishedId = activeSilentTaskId
         val delegated = lastDelegatedPlanOutcome
         lastDelegatedPlanOutcome = null
@@ -6174,7 +6743,11 @@ class JarvisConversationService : Service() {
                 rawText = rawText
             )
         }
-        val restoreStandby = wasStandbyBeforeSilentTask && !KeepAlive.isUserStopped(this) && !KeepAlive.isSnoozed(this)
+        val restoreSleep = (wasSleepingBeforeSilentTask || com.jarvis.assistant.offline.SleepMode.isSleeping(this)) &&
+            !KeepAlive.isUserStopped(this) &&
+            !KeepAlive.isSnoozed(this)
+        val restoreStandby = !restoreSleep && wasStandbyBeforeSilentTask && !KeepAlive.isUserStopped(this) && !KeepAlive.isSnoozed(this)
+        wasSleepingBeforeSilentTask = false
         wasStandbyBeforeSilentTask = false
         _isSilentTask.value = false
         SilentTaskPolicy.isSilentTaskActive = false
@@ -6190,11 +6763,13 @@ class JarvisConversationService : Service() {
             Log.w("JarvisService", "silentTaskOutcomeListener failed: ${e.message}")
         }
         serviceScope.launch(Dispatchers.Main) {
-            if (restoreStandby) {
-                stopActiveConversation()
-                enterStandby(announce = false)
-            } else {
-                fullStop()
+            when {
+                restoreSleep -> enterSleepMode()
+                restoreStandby -> {
+                    stopActiveConversation()
+                    enterStandby(announce = false)
+                }
+                else -> fullStop()
             }
         }
     }
@@ -6287,6 +6862,10 @@ class JarvisConversationService : Service() {
         super.onTaskRemoved(rootIntent)
         Log.i("JarvisService", "onTaskRemoved: App removed from recents. Keeping service alive in foreground.")
         KeepAlive.scheduleWatchdog(this, 60_000L)
+        if (_isSleepMode.value || com.jarvis.assistant.offline.SleepMode.isSleeping(this)) {
+            enterSleepMode()
+            return
+        }
         acquireWakeLock()
         ensureMicrophoneForegroundService()
         updateNotification()
@@ -6316,7 +6895,8 @@ class JarvisConversationService : Service() {
 
     internal fun buildNotification(): android.app.Notification {
         val (title, text) = when {
-            _isSilentTask.value -> "ARKITAK (Telegram)" to "Running background task"
+            _isSilentTask.value -> "ARKITAK (Telegram)" to "Running fast background task"
+            _isSleepMode.value -> "ARKITAK • Sleep Mode" to "Mic & avatar off • Telegram & core engines ready"
             _isStandby.value -> "ARKITAK is in the background" to "Say \"Hey ARKITAK\" to wake me up"
             _isSessionOn.value && !_connectionStatus.value.equals("LIVE", ignoreCase = true) ->
                 "ARKITAK is reconnecting" to "Connection: ${_connectionStatus.value}. Requests may not be heard yet."
@@ -6336,7 +6916,7 @@ class JarvisConversationService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(com.jarvis.assistant.R.drawable.ic_stat_arkitak)
             .setContentTitle(title)
             .setContentText(text)
@@ -6346,10 +6926,24 @@ class JarvisConversationService : Service() {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .addAction(0, "Stop", PendingIntent.getService(
-                this, 0, Intent(this, JarvisConversationService::class.java).setAction(ACTION_STOP_ALL),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            ))
-            .build()
+        if (_isSleepMode.value) {
+            builder.addAction(
+                0,
+                "Wake",
+                PendingIntent.getService(
+                    this,
+                    2,
+                    Intent(this, JarvisConversationService::class.java)
+                        .setAction(ACTION_EXIT_SLEEP)
+                        .putExtra(EXTRA_WAKE_TO_VOICE, false),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+        }
+        builder.addAction(0, "Stop", PendingIntent.getService(
+            this, 0, Intent(this, JarvisConversationService::class.java).setAction(ACTION_STOP_ALL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        ))
+        return builder.build()
     }
 }

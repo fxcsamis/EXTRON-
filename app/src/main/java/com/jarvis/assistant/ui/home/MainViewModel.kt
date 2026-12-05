@@ -10,6 +10,8 @@ import com.jarvis.assistant.background.JarvisConversationService
 import com.jarvis.assistant.data.model.ChatTurn
 import com.jarvis.assistant.data.model.ConversationState
 import com.jarvis.assistant.data.preferences.AppPreferences
+import com.jarvis.assistant.offline.OfflineMode
+import com.jarvis.assistant.offline.SleepMode
 import com.jarvis.assistant.util.PermissionHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +46,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences: AppPreferences = (application as JarvisApp).preferences
 
     val isSessionOn: StateFlow<Boolean> = JarvisConversationService.isSessionOn
+    val isSleepMode: StateFlow<Boolean> = JarvisConversationService.isSleepMode
+    val isOfflineMode: StateFlow<Boolean> = OfflineMode.isOfflineFlow
     val conversationState: StateFlow<ConversationState> = JarvisConversationService.conversationState
     val audioLevel: StateFlow<Float> = JarvisConversationService.audioLevel
     val audioFrequency: StateFlow<com.jarvis.assistant.audio.AudioFrequencyData> = JarvisConversationService.audioFrequency
@@ -94,10 +98,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeServiceStatus() {
         viewModelScope.launch {
             combine(
+                JarvisConversationService.isSleepMode,
+                OfflineMode.isOfflineFlow,
                 JarvisConversationService.isStandby,
                 JarvisConversationService.connectionStatus
-            ) { standby, liveStatus -> if (standby) "STANDBY" else liveStatus }
-                .collect { _connectionStatus.value = it }
+            ) { sleeping, offline, standby, liveStatus ->
+                when {
+                    offline -> "OFFLINE"
+                    sleeping -> "SLEEP"
+                    standby -> "STANDBY"
+                    else -> liveStatus
+                }
+            }.collect { _connectionStatus.value = it }
         }
     }
 
@@ -116,6 +128,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _personalityName.value = preferences.personality
         _isMicMuted.value = preferences.isMicMuted
         JarvisConversationService.setMicMuted(preferences.isMicMuted)
+        val context = getApplication<Application>()
+        SleepMode.refreshFlow(context)
+        OfflineMode.refreshFlow(context)
+    }
+
+    fun enterSleepMode(minutes: Int = 0) {
+        val durMs = if (minutes > 0) minutes * 60_000L else 0L
+        SleepMode.enter(getApplication(), durMs)
+        viewModelScope.launch {
+            _eventFlow.emit("Sleep Mode ON (Mic & avatar off; Telegram ready)")
+        }
+    }
+
+    fun wakeFromSleep(startVoice: Boolean = true) {
+        val context = getApplication<Application>()
+        if (startVoice && !PermissionHelper.hasAllRequiredPermissions(context)) {
+            viewModelScope.launch {
+                _eventFlow.emit("Please allow all permissions in Settings to activate ARKITAK.")
+            }
+            return
+        }
+        if (startVoice && preferences.apiKey.trim().isBlank()) {
+            viewModelScope.launch {
+                _eventFlow.emit("Please configure your Gemini API Key in Settings first.")
+            }
+            return
+        }
+        SleepMode.wake(context, startVoice = startVoice)
+        viewModelScope.launch {
+            _eventFlow.emit("ARKITAK waking up")
+        }
     }
 
     fun turnOffSession() {
@@ -126,10 +169,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleSession() {
+        val context = getApplication<Application>()
+        if (JarvisConversationService.isSleepMode.value || SleepMode.isSleeping(context)) {
+            wakeFromSleep(startVoice = true)
+            return
+        }
         if (JarvisConversationService.isSessionOn.value) {
             turnOffSession()
         } else {
-            val context = getApplication<Application>()
             if (!PermissionHelper.hasAllRequiredPermissions(context)) {
                 viewModelScope.launch {
                     _eventFlow.emit("Please allow all permissions in Settings to activate ARKITAK.")
@@ -142,6 +189,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _eventFlow.emit("Please configure your Gemini API Key in Settings first.")
                 }
                 return
+            }
+            if (OfflineMode.isOffline(context)) {
+                OfflineMode.endSilent(context)
             }
             sendServiceAction(JarvisConversationService.ACTION_START_CONVERSATION)
         }

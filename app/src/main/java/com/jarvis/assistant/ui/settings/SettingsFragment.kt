@@ -148,6 +148,11 @@ class SettingsFragment : Fragment() {
                     ctx.checkSelfPermission(android.Manifest.permission.SEND_SMS) ==
                     android.content.pm.PackageManager.PERMISSION_GRANTED
 
+                val sleepOn = com.jarvis.assistant.offline.SleepMode.isSleeping(ctx)
+                val sleepUntilText = if (sleepOn) com.jarvis.assistant.offline.SleepMode.untilText(ctx) else ""
+                val offlineOn = com.jarvis.assistant.offline.OfflineMode.isOffline(ctx)
+                val offlineUntilText = if (offlineOn) com.jarvis.assistant.offline.OfflineMode.untilText(ctx) else ""
+
                 val gamingPrefs = com.jarvis.assistant.gaming.data.GamingPreferencesStore.getInstance(ctx)
                 val gMode = gamingPrefs.activeRunMode.value
                 val gOverlay = gamingPrefs.overlayConfig.value
@@ -173,7 +178,11 @@ class SettingsFragment : Fragment() {
                     hasSmsPerms = hasSmsPerms,
                     gamingModeLabel = gMode.label,
                     privModeName = privMode.displayName,
-                    overlaySummary = "${gOverlay.layoutMode.label} • ${gOverlay.presentationMode.label} • ${if (gOverlay.enabled) "ON" else "OFF"}"
+                    overlaySummary = "${gOverlay.layoutMode.label} • ${gOverlay.presentationMode.label} • ${if (gOverlay.enabled) "ON" else "OFF"}",
+                    sleepOn = sleepOn,
+                    sleepUntilText = sleepUntilText,
+                    offlineOn = offlineOn,
+                    offlineUntilText = offlineUntilText
                 )
             }
             val bind = _binding ?: return@launch
@@ -266,6 +275,27 @@ class SettingsFragment : Fragment() {
 
             bind.tvGamingHubStatus.text = "Mode: ${snapshot.gamingModeLabel} • Backend: ${snapshot.privModeName}"
             bind.tvOverlayCustomizerStatus.text = snapshot.overlaySummary
+
+            when {
+                snapshot.offlineOn -> {
+                    bind.tvSleepOfflineBadge.text = "OFFLINE"
+                    bind.tvSleepOfflineBadge.setTextColor(Color.parseColor("#F59E0B"))
+                    bind.tvSleepOfflineBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
+                    bind.tvSleepOfflineStatus.text = "Offline until ${snapshot.offlineUntilText} • Voice & LLM stopped"
+                }
+                snapshot.sleepOn -> {
+                    bind.tvSleepOfflineBadge.text = "SLEEP"
+                    bind.tvSleepOfflineBadge.setTextColor(Color.parseColor("#38BDF8"))
+                    bind.tvSleepOfflineBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge)
+                    bind.tvSleepOfflineStatus.text = "Sleep (${snapshot.sleepUntilText}) • Mic/avatar off, Telegram ON"
+                }
+                else -> {
+                    bind.tvSleepOfflineBadge.text = "ACTIVE"
+                    bind.tvSleepOfflineBadge.setTextColor(Color.parseColor("#10B981"))
+                    bind.tvSleepOfflineBadge.setBackgroundResource(R.drawable.bg_jarvis_status_badge_green)
+                    bind.tvSleepOfflineStatus.text = "Active • Voice, avatar & Telegram ON"
+                }
+            }
         }
     }
 
@@ -289,7 +319,11 @@ class SettingsFragment : Fragment() {
         val hasSmsPerms: Boolean,
         val gamingModeLabel: String,
         val privModeName: String,
-        val overlaySummary: String
+        val overlaySummary: String,
+        val sleepOn: Boolean,
+        val sleepUntilText: String,
+        val offlineOn: Boolean,
+        val offlineUntilText: String
     )
 
     private fun setupClickListeners() {
@@ -324,6 +358,10 @@ class SettingsFragment : Fragment() {
             preferences.isSilentExecutionMode = isChecked
             val msg = if (isChecked) "Silent Execution Mode Enabled" else "Silent Execution Mode Disabled"
             com.jarvis.assistant.ui.popup.HudPopup.toast(requireContext(), msg)
+        }
+
+        binding.rowSleepOfflineMode.setOnClickListener {
+            showSleepOfflineModeDialog()
         }
 
         // Section 2: System & Intelligence Data
@@ -698,6 +736,57 @@ class SettingsFragment : Fragment() {
                 val chosen = languages[which]
                 preferences.language = chosen
                 binding.tvCurrentLanguage.text = chosen
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showSleepOfflineModeDialog() {
+        val ctx = requireContext()
+        val offlineOn = com.jarvis.assistant.offline.OfflineMode.isOffline(ctx)
+        val sleepOn = !offlineOn && com.jarvis.assistant.offline.SleepMode.isSleeping(ctx)
+        val currentIdx = when {
+            offlineOn -> 3
+            sleepOn -> 1
+            else -> 0
+        }
+        val items = arrayOf(
+            "Active Voice Mode (Mic, Avatar & Telegram ON)",
+            "Sleep Mode — Until Woken (Mic & Avatar OFF, Fast Telegram ON)",
+            "Sleep Mode — 1 Hour (Mic & Avatar OFF, Fast Telegram ON)",
+            "Offline Mode — 30 Minutes (Full Voice & AI OFF)",
+            "Offline Mode — 2 Hours (Full Voice & AI OFF)"
+        )
+        com.jarvis.assistant.ui.popup.HudDialogBuilder(ctx)
+            .setTitle("Power & Sleep Mode")
+            .setSingleChoiceItems(items, currentIdx) { dialog, which ->
+                when (which) {
+                    0 -> {
+                        if (offlineOn) com.jarvis.assistant.offline.OfflineMode.end(ctx)
+                        else com.jarvis.assistant.offline.SleepMode.wake(ctx, startVoice = true)
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(ctx, "ARKITAK Active Mode enabled")
+                    }
+                    1 -> {
+                        com.jarvis.assistant.offline.SleepMode.enter(ctx, 0L)
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(ctx, "Sleep Mode ON (Mic & avatar off, Telegram active)")
+                    }
+                    2 -> {
+                        com.jarvis.assistant.offline.SleepMode.enter(ctx, 60 * 60_000L)
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(ctx, "Sleep Mode ON for 1 hour")
+                    }
+                    3 -> {
+                        com.jarvis.assistant.offline.OfflineMode.start(ctx, 30 * 60_000L)
+                        com.jarvis.assistant.offline.OfflineMode.stopVoice(ctx)
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(ctx, "Offline Mode ON for 30 minutes")
+                    }
+                    4 -> {
+                        com.jarvis.assistant.offline.OfflineMode.start(ctx, 120 * 60_000L)
+                        com.jarvis.assistant.offline.OfflineMode.stopVoice(ctx)
+                        com.jarvis.assistant.ui.popup.HudPopup.toast(ctx, "Offline Mode ON for 2 hours")
+                    }
+                }
+                loadUserData()
                 dialog.dismiss()
             }
             .setNegativeButton("Cancel", null)

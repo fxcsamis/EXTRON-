@@ -141,10 +141,10 @@ class GeminiLiveWebSocket(
                 if (profile == SetupProfile.FULL) {
                     put("realtime_input_config", JSONObject().apply {
                         put("automatic_activity_detection", JSONObject().apply {
-                            put("start_of_speech_sensitivity", "START_SENSITIVITY_LOW")
-                            put("end_of_speech_sensitivity", "END_SENSITIVITY_LOW")
-                            put("prefix_padding_ms", 220)
-                            put("silence_duration_ms", 1200)
+                            put("start_of_speech_sensitivity", "START_SENSITIVITY_HIGH")
+                            put("end_of_speech_sensitivity", "END_SENSITIVITY_HIGH")
+                            put("prefix_padding_ms", 250)
+                            put("silence_duration_ms", 700)
                         })
                     })
                 }
@@ -820,6 +820,19 @@ class GeminiLiveWebSocket(
             webSocket?.send(json)
         } catch (e: Exception) {
             Log.e(TAG, "Error sending audio chunk: ${e.message}")
+        }
+    }
+
+    /** Explicitly signals end-of-speech to Gemini Live so server VAD never stalls after local pause detection. */
+    fun sendAudioStreamEnd(): Boolean {
+        if (!isConnected.get() || !isSetupComplete.get()) return false
+        return try {
+            val sent = webSocket?.send("{\"realtimeInput\":{\"audioStreamEnd\":true}}") == true
+            Log.d(TAG, "Sent realtimeInput.audioStreamEnd (sent=$sent)")
+            sent
+        } catch (e: Exception) {
+            Log.e(TAG, "Error sending audioStreamEnd: ${e.message}")
+            false
         }
     }
 
